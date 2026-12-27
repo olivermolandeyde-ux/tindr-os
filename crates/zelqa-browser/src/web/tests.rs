@@ -4399,3 +4399,78 @@ fn scripts_are_told_how_an_element_looks() {
         Some("rgb(0, 0, 255)")
     );
 }
+
+#[test]
+fn a_picture_gives_a_box_its_form() {
+    // An icon written out in the sheet: its form, in the colour behind the box.
+    let css = "body { margin: 0 } i { display: block; width: 40px; height: 20px; background-color: #00f;\
+               -webkit-mask: url(\"data:image/svg+xml;utf8,<svg xmlns=\\\"http://www.w3.org/2000/svg\\\" width='20' height='20' fill='%23000'><path d='M0 0h20v20H0z'/></svg>\") no-repeat 20px 0 }";
+    let mut sheets = Sheets::default();
+    sheets.add(css);
+    let doc = parse_page("<i></i>");
+    let (fonts, pictures) = (Rc::default(), Pictures::default());
+    let show = || show_with(&doc.root, &sheets, (&fonts, &pictures), 800, 600);
+    // Until it is here nothing is seen of the box.
+    assert!(
+        show()
+            .layout
+            .paints
+            .iter()
+            .all(|p| matches!(p, Paint::Cut(_)))
+    );
+    let source = pictures.wants().expect("it is asked for");
+    assert!(
+        source.contains("xmlns=\"http") && source.ends_with("</svg>"),
+        "{source}"
+    );
+    let file = super::letters::inside(&source).expect("it is written out");
+    let pix = super::out::drawn_file(&file).expect("it is a drawing");
+    assert!(pix.px.iter().all(|p| p >> 24 == 255), "drawn to its edges");
+    assert!(pictures.take(&source, Some(pix)));
+    let shown = show();
+    let tile = shown.layout.paints.iter().find_map(|p| match p {
+        Paint::Tiles { rect, tint, .. } => Some((*rect, *tint)),
+        _ => None,
+    });
+    assert_eq!(
+        tile,
+        Some((PxRect::new(20, 0, 20, 20), Some(Color::rgb(0, 0, 255))))
+    );
+    let mut px = vec![0u32; 40 * 20];
+    let mut c = zelqa_gfx::Canvas::new(&mut px, 40, 20).expect("a canvas");
+    let light = zelqa_design::Appearance::Light.palette();
+    crate::render::paint(
+        &mut c,
+        &shown.layout,
+        light,
+        Color::rgb(255, 255, 255),
+        |_| None,
+    );
+    assert_eq!((px[5], px[30], px[19 * 40 + 39]), (0xff_ffff, 0xff, 0xff));
+}
+
+#[test]
+fn addresses_are_read_as_sheets_write_them() {
+    use super::pictures::{address, told};
+    for (said, want) in [
+        ("url(a.png)", "a.png"),
+        ("no-repeat url( 'a b.png' ) 0 0", "a b.png"),
+        (r#"url("a\"b\3c c\).png")"#, "a\"b<c).png"),
+        (r"url(a\)b.png)", "a)b.png"),
+    ] {
+        assert_eq!(address(said).as_deref(), Some(want), "{said}");
+    }
+    assert_eq!(address("none"), None);
+    let told = told(
+        r#"url("a\"b.png"), url(data:x,y), url(c.png)"#,
+        "http://x/s.css",
+    );
+    assert_eq!(
+        told,
+        "url(\"http://x/s.css\u{1}a\\\"b.png\"), url(data:x,y), url(http://x/s.css\u{1}c.png)"
+    );
+    assert_eq!(
+        super::letters::inside("data:,a%20b%zz%C3%A5").as_deref(),
+        Some("a b%zzå".as_bytes())
+    );
+}

@@ -194,6 +194,10 @@ fn holds(q: &Query, width: f32, height: f32) -> bool {
 }
 
 impl Sheets {
+    pub fn count(&self) -> usize {
+        self.rules.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
     }
@@ -740,7 +744,7 @@ fn feature(text: &str, out: &mut Vec<Asked>) {
                     | ("hover" | "any-hover", "hover")
                     | ("pointer" | "any-pointer", "fine")
                     | ("orientation", "landscape")
-                    | ("scripting", "none")
+                    | ("scripting", "enabled")
                     | ("display-mode", "browser")
                     | ("forced-colors", "none")
             )),

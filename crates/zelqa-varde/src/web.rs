@@ -20,7 +20,7 @@ use zelqa_browser::web::letters::{Fonts, Name};
 use zelqa_browser::web::out::{Shown, show_filled};
 use zelqa_browser::web::pictures::{FROM, Pictures, Pix};
 use zelqa_browser::web::sheet::{Beside, Sheets};
-use zelqa_browser::web::style::{Styled, styled};
+use zelqa_browser::web::style::{Styled, Which, looked_at, styled};
 use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
 use zelqa_gfx::TextFace;
 use zelqa_page::{Answer, Ask, Scripts, Wish};
@@ -92,6 +92,9 @@ pub(crate) enum Wished {
     Did(Did),
 }
 
+/// How many elements a script may ask of before all are looked at.
+const ASKS_ONE_BY_ONE: usize = 4;
+
 /// How the page looks for its scripts, with the style there was when this was made.
 struct Measured {
     sheets: Rc<Sheets>,
@@ -149,6 +152,13 @@ impl zelqa_page::Measure for Measured {
             (*of, *styles, *page) = (version, BTreeMap::new(), root());
         }
         let page = page.as_ref()?;
+        // One that asks of many is told of all: each by itself takes a look at the page.
+        if styles.len() == ASKS_ONE_BY_ONE && beside.is_none() {
+            let all = looked_at(page, &self.sheets, &self.fonts, self.size, Which::All);
+            for (key, one) in all {
+                styles.insert((key, String::new()), Some(Rc::new(one)));
+            }
+        }
         let one = styles
             .entry((key, part.to_string()))
             .or_insert_with(|| {

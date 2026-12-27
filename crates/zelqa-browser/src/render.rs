@@ -319,6 +319,7 @@ pub fn paint_at(
                 step,
                 begins,
                 seen: part,
+                tint,
             } => {
                 let r = shift(*rect);
                 let (Some(seen), Some(pix)) = (intersect(r, clip), layout.pictures.get(*which))
@@ -326,6 +327,8 @@ pub fn paint_at(
                     continue;
                 };
                 let by = |p: (i32, i32)| (p.0.saturating_mul(k), p.1.saturating_mul(k));
+                let tinted = tint.map(|ink| pix.tinted(ink));
+                let pix = tinted.as_ref().unwrap_or(pix);
                 paint_tiles(
                     c,
                     pix,

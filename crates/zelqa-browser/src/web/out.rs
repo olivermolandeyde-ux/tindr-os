@@ -262,7 +262,11 @@ impl<'a> Painter<'a> {
     }
 
     fn panel(&mut self, look: &Look, rect: PxRect, inside: &Inside) {
-        if look.masked || look.in_words {
+        if look.masked {
+            self.through(look, rect, inside);
+            return;
+        }
+        if look.in_words {
             return;
         }
         let ink = |i: Ink| {
@@ -336,7 +340,7 @@ impl<'a> Painter<'a> {
             );
         }
         for n in (0..look.blends.len()).rev() {
-            self.ground_layer(look, n, (rect, round), inside);
+            self.ground_layer(look, n, (rect, round), inside, None);
         }
         if lines {
             if let Paint::Box { fill, .. } = &mut paint {
@@ -346,7 +350,32 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// One of the blends and pictures behind what a box holds.
+    /// The colour of a box, seen only where the picture it is painted through is.
+    #[inline(never)]
+    fn through(&mut self, look: &Look, rect: PxRect, inside: &Inside) {
+        let Some(mask) = &look.mask else {
+            return;
+        };
+        if look.paper.a == 0 {
+            return;
+        }
+        let mut own = look.clone();
+        own.blends.clone_from(&mask.layers);
+        own.sizes.clone_from(&mask.sizes);
+        own.places.clone_from(&mask.places);
+        own.again.clone_from(&mask.again);
+        // Counted from the edges of all of the box.
+        (own.begins_in, own.seen_in) = (vec![BoxPart::Border], Vec::new());
+        let round = rounded(look, rect);
+        for n in 0..own.blends.len() {
+            if own.blends[n].picture.is_some() {
+                self.ground_layer(&own, n, (rect, round), inside, Some(look.paper));
+            }
+        }
+    }
+
+    /// One of the blends and pictures behind what a box holds; with `tint` only the form
+    /// of a picture, in that colour.
     #[inline(never)]
     fn ground_layer(
         &mut self,
@@ -354,6 +383,7 @@ impl<'a> Painter<'a> {
         n: usize,
         (rect, round): (PxRect, Round),
         inside: &Inside,
+        tint: Option<Ink>,
     ) {
         fn nth<T: Clone>(all: &[T], n: usize) -> Option<T> {
             all.get(n % all.len().max(1)).cloned()
@@ -481,7 +511,11 @@ impl<'a> Painter<'a> {
                 size: (size[0], size[1]),
                 step: (step[0], step[1]),
                 begins: (begins[0], begins[1]),
-                seen: (inside.fade.clamp(0.0, 1.0) * 255.0) as u8,
+                seen: match tint {
+                    Some(ink) => ink.faded(inside.fade).a,
+                    None => (inside.fade.clamp(0.0, 1.0) * 255.0) as u8,
+                },
+                tint: tint.map(color),
             };
             self.push(paint, &cut);
             return;
@@ -1125,6 +1159,13 @@ impl<'a> Painter<'a> {
     fn mark(&mut self, mark: &Mark, inside: &Inside, linked: bool) {
         match mark {
             Mark::Name(at, y) => self.name(*at, inside.y + y),
+            Mark::Place { at, x, y, w, h } => {
+                let key = self.dom.nodes[*at].el.key;
+                if key != 0 {
+                    let rect = PxRect::new(inside.x + x, inside.y + y, *w, *h);
+                    self.layout.places.push((key, rect));
+                }
+            }
             Mark::Back { x, y, w, h, look } => {
                 if !look.hidden {
                     let rect = PxRect::new(inside.x + x, inside.y + y, *w, *h);
@@ -1593,6 +1634,11 @@ pub fn drawn_file(file: &[u8]) -> Option<Pix> {
         (None, Some(h), Some((bw, bh))) => (h * bw / bh, h),
         (w, h, shape) => shape.unwrap_or((w.unwrap_or(DRAWN_UNSAID), h.unwrap_or(150.0))),
     };
+    // One that has not said what part of it is shown shows as much as it is large.
+    if shape.is_none() {
+        let all = alloc::format!("0 0 {w} {h}");
+        drawing.attrs.push(("viewbox".into(), all));
+    }
     // Small ones, icons and names most often, are drawn larger than they say they are.
     let drawn = (DRAWN_AT_MOST / w.max(h)).min((DRAWN_SHARP / w.max(h)).clamp(1.0, 4.0));
     let wide = (w as i32).clamp(1, DRAWN_AT_MOST as i32);

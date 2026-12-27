@@ -265,9 +265,31 @@ fn chosen<'r>(
 
 /// The bytes in an address that is itself the file.
 pub fn inside(address: &str) -> Option<Vec<u8>> {
+    /// Bytes as addresses have them, `%` and two digits for what they cannot hold.
+    fn unwritten(data: &str) -> Vec<u8> {
+        let (all, mut at) = (data.as_bytes(), 0);
+        let digit = |at: usize| (*all.get(at)? as char).to_digit(16).map(|d| d as u8);
+        let mut out = Vec::with_capacity(all.len());
+        while let Some(&b) = all.get(at) {
+            match (b, digit(at + 1), digit(at + 2)) {
+                (b'%', Some(a), Some(b)) => {
+                    out.push(a << 4 | b);
+                    at += 3;
+                }
+                _ => {
+                    out.push(b);
+                    at += 1;
+                }
+            }
+        }
+        out
+    }
     let (head, data) = address.split_once(',')?;
-    if !head.contains("base64") || data.len() > MOST_INSIDE {
+    if data.len() > MOST_INSIDE {
         return None;
+    }
+    if !head.to_ascii_lowercase().contains("base64") {
+        return Some(unwritten(data));
     }
     let mut out = Vec::with_capacity(data.len() * 3 / 4);
     let (mut held, mut bits) = (0u32, 0);

@@ -46,6 +46,15 @@ pub struct Shade {
     pub inside: bool,
 }
 
+/// What a box is painted through: pictures, as they stand behind boxes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Mask {
+    pub layers: Vec<Blend>,
+    pub sizes: Vec<Spread>,
+    pub places: Vec<[Place; 2]>,
+    pub again: Vec<[Again; 2]>,
+}
+
 /// How large a picture behind a box is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Spread {
@@ -329,8 +338,9 @@ pub struct Look {
     pub below: bool,
     /// A table whose first row says how wide its columns are.
     pub fixed: bool,
-    /// Painted through a picture, which would give it its form.
+    /// Painted through a picture, which gives it its form.
     pub masked: bool,
+    pub mask: Option<Rc<Mask>>,
     pub shades: Vec<Shade>,
     pub layer: Option<i32>,
     pub sign: Sign,
@@ -453,6 +463,7 @@ impl Look {
             below: false,
             fixed: false,
             masked: false,
+            mask: None,
             shades: Vec::new(),
             layer: None,
             sign: Sign::Dot,
@@ -1233,6 +1244,37 @@ fn sized_as(value: &str, units: &Units) -> Spread {
     Spread::Said([part(0), part(1)])
 }
 
+/// `mask` and its parts, which are said as those of `background` are.
+fn mask(look: &mut Look, name: &str, raw: &str, value: &str, units: &Units) {
+    let own = Rc::make_mut(look.mask.get_or_insert_with(Rc::default));
+    let each = || split_top(value, ',').into_iter().take(16);
+    match name.strip_prefix("-webkit-").unwrap_or(name) {
+        "mask-size" => own.sizes = each().map(|v| sized_as(v, units)).collect(),
+        "mask-position" => own.places = each().map(|v| placed_at(v, units)).collect(),
+        "mask-repeat" => own.again = each().map(goes_on).collect(),
+        "mask-image" => own.layers = blends(raw, value, units, Ink::BLACK),
+        _ => {
+            *own = Mask {
+                layers: blends(raw, value, units, Ink::BLACK),
+                ..Mask::default()
+            };
+            for layer in each() {
+                let bare: Vec<&str> = split_top(layer, ' ')
+                    .into_iter()
+                    .filter(|w| !w.contains("gradient(") && !w.starts_with("url("))
+                    .collect();
+                let bare = bare.join(" ").replace('/', " / ");
+                let mut halves = bare.split('/');
+                own.places
+                    .push(placed_at(halves.next().unwrap_or(""), units));
+                own.sizes.push(sized_as(halves.next().unwrap_or(""), units));
+                own.again.push(goes_on(&bare));
+            }
+        }
+    }
+    look.masked = own.layers.iter().any(|l| l.picture.is_some());
+}
+
 fn goes_on(value: &str) -> [Again; 2] {
     let mut said = value.split_ascii_whitespace().filter_map(|w| {
         Some(match w {
@@ -1977,9 +2019,16 @@ fn set(
         }
         "-webkit-text-fill-color" => look.ink = color(value).unwrap_or(look.ink),
         "box-shadow" => look.shades = shades(value, units, current),
-        "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" => {
-            look.masked = value.contains('(');
-        }
+        "mask"
+        | "mask-image"
+        | "mask-size"
+        | "mask-position"
+        | "mask-repeat"
+        | "-webkit-mask"
+        | "-webkit-mask-image"
+        | "-webkit-mask-size"
+        | "-webkit-mask-position"
+        | "-webkit-mask-repeat" => mask(look, name, raw, value, units),
         "z-index" => {
             let far = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
             match value.parse::<i64>() {

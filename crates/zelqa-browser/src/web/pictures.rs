@@ -28,6 +28,21 @@ pub struct Pix {
     pub px: Vec<u32>,
 }
 
+impl Pix {
+    /// The same form, all of one colour.
+    pub fn tinted(&self, ink: zelqa_design::Color) -> Pix {
+        let one = |p: &u32| {
+            let a = p >> 24;
+            let part = |v: u8| (u32::from(v) * a + 127) / 255;
+            a << 24 | part(ink.r) << 16 | part(ink.g) << 8 | part(ink.b)
+        };
+        Pix {
+            px: self.px.iter().map(one).collect(),
+            ..*self
+        }
+    }
+}
+
 #[derive(Debug)]
 enum State {
     Asked,
@@ -96,16 +111,58 @@ impl Pictures {
     }
 }
 
+/// Where a string in a sheet that begins at `text` ends: at its quote, unless there is a
+/// `\\` before that, or with none at what closes `url(`.
+fn end_of(text: &str, quote: Option<char>) -> usize {
+    let mut past = false;
+    for (at, c) in text.char_indices() {
+        if core::mem::take(&mut past) {
+            continue;
+        }
+        match (c, quote) {
+            ('\\', _) => past = true,
+            (')', None) => return at,
+            (c, Some(quote)) if c == quote => return at,
+            _ => {}
+        }
+    }
+    text.len()
+}
+
 /// The address in `url(…)`, the first there is in a value.
-pub fn address(value: &str) -> Option<&str> {
+pub fn address(value: &str) -> Option<String> {
     let at = value.find("url(").or_else(|| value.find("URL("))?;
     let inner = value[at + 4..].trim_start();
     let quote = inner.chars().next().filter(|c| matches!(c, '"' | '\''));
-    let found = match quote {
-        Some(quote) => inner[1..].split(quote).next()?,
-        None => inner.split(')').next()?.trim(),
-    };
-    (!found.is_empty()).then_some(found)
+    let inner = &inner[quote.map_or(0, char::len_utf8)..];
+    let found = &inner[..end_of(inner, quote)];
+    let found = if quote.is_none() { found.trim() } else { found };
+    // `\"` is a quote, a line that goes on after `\` is one, and `\3c ` is a letter by its
+    // number.
+    let mut out = String::with_capacity(found.len());
+    let mut rest = found;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let digits = rest
+            .bytes()
+            .take(6)
+            .take_while(u8::is_ascii_hexdigit)
+            .count();
+        if digits > 0 {
+            let number = u32::from_str_radix(&rest[..digits], 16).unwrap_or(0);
+            out.extend(char::from_u32(number));
+            rest = &rest[digits..];
+            rest = rest
+                .strip_prefix(|c: char| c.is_ascii_whitespace())
+                .unwrap_or(rest);
+        } else if let Some(c) = rest.chars().next() {
+            out.extend(Some(c).filter(|c| *c != '\n'));
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out.push_str(rest);
+    (!out.is_empty()).then_some(out)
 }
 
 /// Parts an address in a sheet from that of the sheet, which it is read from.
@@ -130,7 +187,7 @@ pub fn told(value: &str, from: &str) -> String {
             out.push(FROM);
         }
         // Past what is in it, which may name another.
-        let end = rest.find(quote.unwrap_or(')')).unwrap_or(rest.len());
+        let end = end_of(rest, quote);
         out.push_str(&rest[..end]);
         rest = &rest[end..];
     }

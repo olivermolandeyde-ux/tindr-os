@@ -3205,3 +3205,20 @@ element), og hver funksjon ligger nå på den typen standarden sier. Det er 2 60
 Det som ikke kan gjøres (VR, USB, videosamtaler, WebGL, lyd), er utelatt, så sider ser det.
 YouTube viser nå forside og søketreff. Mangler: søkefeltet og menyen til venstre i toppen, og
 avspilling av video. I nettets prøver: 30 filer bedre, 1 verre (`document.write` og rekkefølge).
+
+**Rundt midnatt: samme sammenligning for alle sider.** Et verktøy åpner en side i ZELQA og i
+Chromium, måler alle elementene og viser hvor de først skiller lag. Prøvd på YouTube,
+Wikipedia, VG og Life in Norway. Rettet, alt sammen generelt:
+
+- Navn på attributter ble kuttet ved spesialtegn (`hidden$`, `@click`, `:class`, `[x]`). Vue,
+  Angular, Alpine, Lit og Polymer bruker slike.
+- `mask-image` tegnes: slik lages de fleste ikoner.
+- Bilder skrevet rett inn i siden uten base64 (`data:image/svg+xml,…`) ble aldri vist.
+- Elementer inne i en tekstlinje hadde størrelse 0 for skript.
+- SVG uten `viewBox` ble tegnet for lite.
+- `getComputedStyle` på mange elementer: Wikipedias 8 000 elementer gikk fra over 60 s til
+  under 8 s for hele målingen.
+
+Nettets prøver: 2172 av 5793 deler består (før 1744 av 3868; flere prøver kommer nå så langt
+at de teller). Wikipedia svarte 429 («automatisk»), så derfra hentes ikke mer.
+Mangler: `transform: rotate`, avspilling av video, emoji.

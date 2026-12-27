@@ -116,7 +116,7 @@ impl core::fmt::Debug for Page {
 }
 
 /// How much of what scripts say is kept.
-const MOST_SAID: usize = 200;
+const MOST_SAID: usize = 1000;
 
 impl Host for Page {
     fn now(&mut self) -> f64 {
@@ -126,7 +126,7 @@ impl Host for Page {
         if self.said.len() >= MOST_SAID {
             self.said.pop_front();
         }
-        let text: String = text.chars().take(2000).collect();
+        let text: String = text.chars().take(4000).collect();
         self.said.push_back((String::from(level), text));
     }
 }

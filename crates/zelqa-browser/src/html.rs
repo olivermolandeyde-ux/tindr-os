@@ -601,7 +601,16 @@ fn build(input: &str, lenient: bool, whole: bool) -> Result<Document, HtmlError>
                     continue;
                 }
                 let start = i;
-                while i < bytes.len() && is_name_char(bytes[i]) {
+                // Out in the world a name goes on to what ends it: `@click`, `:class`, `[x]`
+                // and `hidden$` are names that pages find their own meaning in.
+                let ends = |b: u8| is_space(b) || matches!(b, b'/' | b'>' | b'=');
+                while i < bytes.len()
+                    && if lenient {
+                        !ends(bytes[i])
+                    } else {
+                        is_name_char(bytes[i])
+                    }
+                {
                     i += 1;
                 }
                 if i == start || i - start > most_name {

@@ -37,6 +37,7 @@ class Mine extends HTMLElement { static observedAttributes = ['at']; connectedCa
 document.body.insertAdjacentHTML('beforeend', '<my-own id="o" at="1"></my-own>'); customElements.define('my-own', Mine); const o = $('#o'); o.setAttribute('at', 2); o.remove(); say(new Mine().localName, o instanceof Mine);
 const host = document.createElement('div'); const root = host.attachShadow({ mode: 'open' }); root.innerHTML = '<b>skygge</b><slot></slot>'; say(host.shadowRoot === root, root.querySelector('b').textContent, host.innerHTML, root.host === host);
 const r = document.createRange(); r.selectNodeContents(li); say(r.toString()); say(new DOMParser().parseFromString('<p>a<p>b', 'text/html').body.innerHTML);
+li.innerHTML = '<i hidden$="[[x]]" @click="go" :class="{a: 1}" #ref [value]="v" (tap)="t" v-on:x.prevent=1 a"b=2 data-å=3></i>'; say(li.firstChild.getAttributeNames(), li.firstChild.hidden, li.firstChild.getAttribute('@click'), li.firstChild.getAttribute(':class'), li.innerHTML);
 const xs = new XMLSerializer().serializeToString(document.createTextNode('a<b')); say(xs);
 document.write; say(document.all.length > 20, document.forms.length, document.scripts.length, document.currentScript);
 </script></body></html>

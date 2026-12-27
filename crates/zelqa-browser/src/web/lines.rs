@@ -660,13 +660,22 @@ fn back(
     out: &mut Vec<Mark>,
 ) {
     let look = &b.look;
+    let (over, under) = letters(look);
+    let edges = edges(look, w);
+    let y = base - over - edges[0];
+    if let Some(at) = b.at {
+        out.push(Mark::Place {
+            at,
+            x: from + look.drift.0,
+            y: y + look.drift.1,
+            w: (to - from).max(0),
+            h: over + under + edges[0] + edges[2],
+        });
+    }
     let drawn = look.paper.a > 0 || !look.blends.is_empty() || look.border != [0; 4];
     if !drawn || to <= from {
         return;
     }
-    let (over, under) = letters(look);
-    let edges = edges(look, w);
-    let y = base - over - edges[0];
     // One that goes on to the next line has no line at that side.
     let mut look = look.clone();
     if !(begins && ends) && (look.border[1] > 0 || look.border[3] > 0) {

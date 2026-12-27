@@ -8161,3 +8161,31 @@ fn scripts_of_a_page_make_it_fetch_and_answer_a_press() {
     }
     assert!(page_text(&b).contains("Tell 2"), "{}", page_text(&b));
 }
+
+#[test]
+fn scripts_are_told_how_things_look_and_how_large_they_are() {
+    let page = "<style>body { margin: 0 } b { color: rgb(1, 2, 3) } i { padding: 0 3px }\
+                .s { position: relative; margin: 10px; border: 2px solid; width: 50%; height: 40px }\
+                .s p { position: absolute; left: 5px; top: 6px; width: 200px; height: 90px; margin: 0 }</style>\
+                <div><b>ord</b> <i>to</i></div><div class=s><p>x</p></div><u></u>\
+                <script>const all = document.querySelectorAll('div, b, i, p, u'), one = e => getComputedStyle(e).color + getComputedStyle(e).display;\
+                const [d, b, i, s, p] = all, each = [...all].map(one), again = [...all].map(one);\
+                const r = b.getBoundingClientRect(), q = i.getBoundingClientRect();\
+                const said = [each[1], each[2], each.join() === again.join(), r.width > 10 && r.width < 60, q.left > r.right, r.height > 10,\
+                  s.clientWidth - s.offsetWidth, s.clientLeft, s.scrollHeight, p.offsetLeft, p.offsetTop, p.offsetParent === s, getComputedStyle(s).height, getComputedStyle(p).left];\
+                b.style.width = '9px'; b.style.display = 'block'; said.push(b.offsetWidth);\
+                document.querySelector('u').textContent = said.join(' ');</script>";
+    let mut b = nett();
+    let file = (200, page.to_string());
+    b.machine
+        .0
+        .borrow_mut()
+        .pages
+        .insert("https://s.no/mal".into(), file);
+    visit(&mut b, "s.no/mal");
+    waited(&mut b, 200);
+    let said = page_text(&b);
+    let want =
+        "rgb(1, 2, 3)inline rgb(0, 0, 0)inline true true true true -4 2 96 5 6 true 40px 5px 9";
+    assert!(said.contains(want), "{said}");
+}

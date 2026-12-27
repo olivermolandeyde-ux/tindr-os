@@ -989,24 +989,59 @@ fn shades(all: &[super::look::Shade], boxes: bool) -> String {
     all.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
+/// Which elements to look at: one, or a part beside it, or all there are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    One(u32, Option<Beside>),
+    All,
+}
+
 /// How the element with this key looks on the page of `root`, or a part of it.
 pub fn styled(
     root: &Element,
     sheets: &Sheets,
     fonts: &Rc<Fonts>,
-    (wide, high): (i32, i32),
+    window: (i32, i32),
     key: u32,
     beside: Option<Beside>,
 ) -> Option<Styled> {
+    let which = Which::One(key, beside);
+    looked_at(root, sheets, fonts, window, which)
+        .pop()
+        .map(|s| s.1)
+}
+
+/// How the elements asked about look, each with its key. All of them take little longer
+/// than a few do one by one, since the page is gone through only once.
+pub fn looked_at(
+    root: &Element,
+    sheets: &Sheets,
+    fonts: &Rc<Fonts>,
+    (wide, high): (i32, i32),
+    which: Which,
+) -> Vec<(u32, Styled)> {
     let dom = Dom::new(root);
-    let at = dom.nodes.iter().position(|n| n.el.key == key)?;
-    let mut path = Vec::from([at]);
-    while let Some(up) = dom.nodes[path[path.len() - 1]].parent {
-        path.push(up);
+    let mut path = Vec::new();
+    if let Which::One(key, _) = which {
+        let Some(at) = dom.nodes.iter().position(|n| n.el.key == key) else {
+            return Vec::new();
+        };
+        path.push(at);
+        while let Some(up) = dom.nodes[path[path.len() - 1]].parent {
+            path.push(up);
+        }
+        path.reverse();
     }
-    path.reverse();
-    if let Some(top) = path.iter().position(|&n| dom.nodes[n].el.tag == "html") {
-        path.drain(..top);
+    let is_top = |n: usize| dom.nodes[n].el.tag == "html";
+    let top = match which {
+        Which::All => (0..dom.nodes.len()).find(|&n| is_top(n)),
+        Which::One(..) => path.iter().copied().find(|&n| is_top(n)),
+    };
+    let top = top.or(path.first().copied()).unwrap_or(0);
+    let from = path.iter().position(|&n| n == top).unwrap_or(0);
+    path.drain(..from);
+    if dom.nodes.is_empty() {
+        return Vec::new();
     }
     let mut plain = Sheets::default();
     plain.add(PLAIN);
@@ -1039,42 +1074,69 @@ pub fn styled(
         level: Cell::new(0),
         parts: Vec::new(),
     };
-    maker.window.rem = maker.look(path[0], &Look::first(), None).px.max(1.0);
-    let mut said: BTreeMap<String, String> = BTreeMap::new();
-    let mut look = Rc::new(Look::first());
-    let steps = path.iter().map(|&n| (n, None));
-    let steps = steps.chain(beside.map(|b| (at, Some(b))));
+    maker.window.rem = maker.look(top, &Look::first(), None).px.max(1.0);
+    let first = Styled {
+        look: Rc::new(Look::first()),
+        said: BTreeMap::new(),
+    };
+    if which == Which::All {
+        // Parents stand before what is in them.
+        let mut all: Vec<Option<Styled>> = Vec::new();
+        for (n, node) in dom.nodes.iter().enumerate() {
+            let around = node.parent.and_then(|p| all.get(p)?.as_ref());
+            let inside = n == top || around.is_some();
+            all.push(inside.then(|| step(&maker, n, None, around.unwrap_or(&first))));
+        }
+        let keyed = dom.nodes.iter().zip(all);
+        return keyed.filter_map(|(n, s)| Some((n.el.key, s?))).collect();
+    }
+    let Which::One(key, beside) = which else {
+        return Vec::new();
+    };
+    let mut now = first;
     let mut hidden = false;
-    for (n, beside) in steps {
-        let mut own = maker.look(n, &look, beside);
-        hidden |= own.display == Display::None;
-        said.retain(|name, _| HANDED.contains(&name.as_str()));
-        let around = said.clone();
-        let mut all = plain.matching(&dom, n, &super::sheet::Holding::default(), beside);
-        all.extend(sheets.matching(&dom, n, &holding, beside));
-        let own_style = dom.nodes[n].el.attr("style").filter(|_| beside.is_none());
-        let own_style = own_style.map(declarations).unwrap_or_default();
-        for heavy in [false, true] {
-            let all = all.iter().copied().flatten().chain(&own_style);
-            for d in all.filter(|d| d.important == heavy && !d.name.starts_with("--")) {
-                let v = match d.value.contains("var(") {
-                    true => filled(&d.value, &own.names).unwrap_or_default(),
-                    false => d.value.clone(),
-                };
-                match v.trim() {
-                    "initial" => _ = said.remove(&d.name),
-                    "inherit" | "unset" | "" => match around.get(&d.name) {
-                        Some(v) => _ = said.insert(d.name.clone(), v.clone()),
-                        None => _ = said.remove(&d.name),
-                    },
-                    v => _ = said.insert(d.name.clone(), v.to_string()),
-                }
+    for &n in &path {
+        now = step(&maker, n, None, &now);
+        hidden |= now.look.display == Display::None;
+    }
+    if let (Some(_), Some(&at)) = (beside, path.last()) {
+        now = step(&maker, at, beside, &now);
+        if hidden {
+            Rc::make_mut(&mut now.look).display = Display::None;
+        }
+    }
+    Vec::from([(key, now)])
+}
+
+/// How element `n`, or a part beside it, looks in what looks like `around`.
+fn step(maker: &Maker<'_>, n: usize, beside: Option<Beside>, around: &Styled) -> Styled {
+    let dom = maker.dom;
+    let look = maker.look(n, &around.look, beside);
+    let handed = |name: &String| HANDED.contains(&name.as_str());
+    let from = || around.said.iter().filter(|(name, _)| handed(name));
+    let mut said: BTreeMap<String, String> =
+        from().map(|(name, v)| (name.clone(), v.clone())).collect();
+    let none = super::sheet::Holding::default();
+    let mut all = maker.plain.matching(dom, n, &none, beside);
+    all.extend(maker.sheets.matching(dom, n, maker.holding, beside));
+    let own_style = dom.nodes[n].el.attr("style").filter(|_| beside.is_none());
+    let own_style = own_style.map(declarations).unwrap_or_default();
+    for heavy in [false, true] {
+        let all = all.iter().copied().flatten().chain(&own_style);
+        for d in all.filter(|d| d.important == heavy && !d.name.starts_with("--")) {
+            let v = match d.value.contains("var(") {
+                true => filled(&d.value, &look.names).unwrap_or_default(),
+                false => d.value.clone(),
+            };
+            match v.trim() {
+                "initial" => _ = said.remove(&d.name),
+                "inherit" | "unset" | "" => match around.said.get(&d.name) {
+                    Some(v) => _ = said.insert(d.name.clone(), v.clone()),
+                    None => _ = said.remove(&d.name),
+                },
+                v => _ = said.insert(d.name.clone(), v.to_string()),
             }
         }
-        if hidden && beside.is_some() {
-            Rc::make_mut(&mut own).display = Display::None;
-        }
-        look = own;
     }
-    Some(Styled { look, said })
+    Styled { look, said }
 }

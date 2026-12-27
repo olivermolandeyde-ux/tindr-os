@@ -40,6 +40,14 @@ pub enum Mark {
     },
     /// Where an element that is part of a line begins.
     Name(usize, i32),
+    /// Where the part of an element that is on this line stands.
+    Place {
+        at: usize,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
 }
 
 /// A box that has its place.
@@ -1607,7 +1615,7 @@ impl<'b> Frag<'b> {
                     *at += x;
                     *base += y;
                 }
-                Mark::Back { x: at, y: down, .. } => {
+                Mark::Back { x: at, y: down, .. } | Mark::Place { x: at, y: down, .. } => {
                     *at += x;
                     *down += y;
                 }

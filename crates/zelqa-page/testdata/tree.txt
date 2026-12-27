@@ -42,5 +42,6 @@ my-own | true
 true | skygge |  | true
 1<ikke merke>2&
 <p>a</p><p>b</p>
+["hidden$","@click",":class","#ref","[value]","(tap)","v-on:x.prevent","a\"b","data-å"] | false | go | {a: 1} | <i hidden$="[[x]]" @click="go" :class="{a: 1}" #ref="" [value]="v" (tap)="t" v-on:x.prevent="1" a"b="2" data-å="3"></i>
 a&lt;b
 true | 0 | 1 | <SCRIPT>

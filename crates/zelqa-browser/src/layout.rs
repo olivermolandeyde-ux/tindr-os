@@ -231,6 +231,8 @@ pub enum Paint {
         /// Where the first of them begins, from the corner of `rect`: at it or before it.
         begins: (i32, i32),
         seen: u8,
+        /// Only its form counts, and it is all of this colour.
+        tint: Option<Color>,
     },
     Image {
         rect: PxRect,
