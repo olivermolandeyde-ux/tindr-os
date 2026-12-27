@@ -141,7 +141,7 @@ bevisene i `docs/reports/mN.md`, og den løpende statusen i `docs/STATE.md`.
 | 7. Strømbrudd ødelegger aldri filsystemet; atomiske oppdateringer | M8, M15 |
 | 8. Alle apper sandkasset som standard | M4, M14 |
 | 9. Ingen telemetri, reklame eller kontotvang; avinstallering etterlater null filer | M14, M20, M22 |
-| 10. Hele systembildet under 300 MB | M15, M16, M22 |
+| 10. Ingen størrelsesgrense på systembildet (endret 2026-12-27) | M15, M16, M22 |
 
 ## Etter ZELQA 1.0
 - **Automatisk oppdatering og kontoer:** valgfri HTTPS-oppdateringstjeneste og

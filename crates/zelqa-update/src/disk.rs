@@ -47,8 +47,6 @@ mod tests {
         assert_eq!(slot_block(Slot::B), 1 + 32 * 1024 * 1024 / 4096);
         assert!(slot_offset(Slot::A) + SLOT_BYTES <= slot_offset(Slot::B));
         assert_eq!(slot_offset(Slot::B) + SLOT_BYTES, DISK_BYTES);
-        let limit = 300 * 1024 * 1024u64;
-        assert!(DISK_BYTES <= limit);
         let meta_end = crate::ab::META_LBAS[crate::ab::META_COPIES - 1] * 512 + 512;
         assert!(meta_end <= HEADER_BYTES);
     }

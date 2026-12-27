@@ -3,7 +3,7 @@
 
 ZELQA is an original desktop operating system for x86-64 and ARM64, written in Rust from an empty
 directory. It aims to beat macOS, Windows and Linux on the ten promises in AGENTS.md part 7:
-instant start (< 3 s to a usable desktop), small (< 150 MB RAM idle, < 300 MB image), fast
+instant start (< 3 s to a usable desktop), small (< 150 MB RAM idle), fast
 (first frame < 100 ms, 60 fps with 99 % of frames < 16.6 ms, search < 50 ms over 100 000 files),
 and trustworthy (crashes are contained, power loss never corrupts the filesystem, updates are
 atomic with automatic rollback, every app is sandboxed, no telemetry, ads or forced accounts,

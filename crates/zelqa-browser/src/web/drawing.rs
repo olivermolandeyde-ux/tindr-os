@@ -138,6 +138,8 @@ struct Reader<'m, 'a> {
     steps: usize,
     /// How wide and high the measure is that shares are of.
     view: (f32, f32),
+    /// Those that have been read, by their `id`.
+    gradients: BTreeMap<String, Option<Gradient>>,
 }
 
 /// The measure shares of a length that is neither across nor down are of.
@@ -323,7 +325,33 @@ impl Reader<'_, '_> {
         (look, style)
     }
 
-    fn gradient(&self, id: &str, look: &Look, depth: usize) -> Option<Gradient> {
+    /// How element `at` looks where it stands, and the colour said there by an element
+    /// itself. A gradient's colours are those of its own place, not of who uses it.
+    fn standing(&self, at: usize) -> (Rc<Look>, Option<Ink>) {
+        let mut line = Vec::from([at]);
+        while let Some(up) = self.dom().nodes[line[line.len() - 1]].parent {
+            line.push(up);
+        }
+        let mut look = Rc::new(Look::first());
+        let mut color = None;
+        for &here in line.iter().rev() {
+            look = self.maker.look(here, &look, None);
+            let el = self.dom().nodes[here].el;
+            let style = el.attr("style").map(declarations).unwrap_or_default();
+            let ruled = self.maker.said(here).into_iter().flatten().chain(&style);
+            if ruled.into_iter().any(|d| d.name == "color") {
+                color = None;
+            } else if let Some(said) = el
+                .attr("color")
+                .and_then(|c| ink(&c.to_ascii_lowercase(), look.ink))
+            {
+                color = Some(said);
+            }
+        }
+        (look, color)
+    }
+
+    fn gradient(&self, id: &str, depth: usize) -> Option<Gradient> {
         let at = self.named(id)?;
         let el = self.dom().nodes[at].el;
         let radial = match el.tag.as_str() {
@@ -337,7 +365,7 @@ impl Reader<'_, '_> {
             .or_else(|| el.attr("xlink:href"))
             .and_then(|h| h.strip_prefix('#'));
         let other = (depth < 4)
-            .then(|| link.and_then(|id| self.gradient(id, look, depth + 1)))
+            .then(|| link.and_then(|id| self.gradient(id, depth + 1)))
             .flatten();
         let own_measure = match el.attr("gradientunits") {
             Some(v) => v == "userSpaceOnUse",
@@ -388,6 +416,7 @@ impl Reader<'_, '_> {
             ],
         };
         let mut stops = Vec::new();
+        let (look, color) = self.standing(at);
         for child in &self.dom().nodes[at].children {
             let Child::Element(inner) = child else {
                 continue;
@@ -396,7 +425,8 @@ impl Reader<'_, '_> {
             if el.tag != "stop" || stops.len() >= 64 {
                 continue;
             }
-            let own = self.maker.look(*inner, look, None);
+            let own = self.maker.look(*inner, &look, None);
+            let current = color.unwrap_or(own.ink);
             let said = self.maker.said(*inner);
             let style = el.attr("style").map(declarations).unwrap_or_default();
             let value = |name: &str| {
@@ -412,8 +442,8 @@ impl Reader<'_, '_> {
                 .and_then(|v| {
                     let v = v.trim().to_ascii_lowercase();
                     match v.as_str() {
-                        "currentcolor" => Some(own.ink),
-                        v => ink(v, own.ink),
+                        "currentcolor" => Some(current),
+                        v => ink(v, current),
                     }
                 })
                 .unwrap_or(Ink::BLACK);
@@ -457,7 +487,19 @@ impl Reader<'_, '_> {
         made
     }
 
-    fn add(&mut self, at: usize, outline: Rc<Outline>, by: Matrix, style: &Style, look: &Look) {
+    fn named_paint(&mut self, color: &Color) -> Option<Gradient> {
+        let Color::Named(id, _) = color else {
+            return None;
+        };
+        if let Some(held) = self.gradients.get(id) {
+            return held.clone();
+        }
+        let made = self.gradient(id, 0);
+        self.gradients.insert(id.clone(), made.clone());
+        made
+    }
+
+    fn add(&mut self, at: usize, outline: Rc<Outline>, by: Matrix, style: &Style) {
         if style.hidden || outline.0.is_empty() || self.shapes.len() >= MOST_SHAPES {
             return;
         }
@@ -489,11 +531,8 @@ impl Reader<'_, '_> {
                 *dash *= k;
             }
         }
-        let named = |color: &Color| match color {
-            Color::Named(id, _) => self.gradient(id, look, 0),
-            _ => None,
-        };
-        let (fill, stroke) = (named(&style.fill), named(&style.stroke));
+        let fill = self.named_paint(&style.fill);
+        let stroke = self.named_paint(&style.stroke);
         self.shapes.push(Shape {
             outline,
             by,
@@ -544,7 +583,7 @@ impl Reader<'_, '_> {
         match el.tag.as_str() {
             "path" => {
                 let outline = self.outline(at, || Outline::read(el.attr("d").unwrap_or("")));
-                self.add(at, outline, by, &style, &look);
+                self.add(at, outline, by, &style);
             }
             "rect" => {
                 let (rx, ry) = (el.attr("rx"), el.attr("ry"));
@@ -556,12 +595,12 @@ impl Reader<'_, '_> {
                     value("height"),
                     round,
                 ));
-                self.add(at, outline, by, &style, &look);
+                self.add(at, outline, by, &style);
             }
             "circle" => {
                 let r = value("r");
                 let outline = Rc::new(Outline::ellipse((value("cx"), value("cy")), r, r));
-                self.add(at, outline, by, &style, &look);
+                self.add(at, outline, by, &style);
             }
             "ellipse" => {
                 let outline = Rc::new(Outline::ellipse(
@@ -569,7 +608,7 @@ impl Reader<'_, '_> {
                     value("rx"),
                     value("ry"),
                 ));
-                self.add(at, outline, by, &style, &look);
+                self.add(at, outline, by, &style);
             }
             "line" => {
                 let mut outline = Outline::default();
@@ -582,12 +621,12 @@ impl Reader<'_, '_> {
                 // A line has nothing to fill.
                 let mut style = style.clone();
                 style.fill = Color::None;
-                self.add(at, Rc::new(outline), by, &style, &look);
+                self.add(at, Rc::new(outline), by, &style);
             }
             "polyline" | "polygon" => {
                 let text = el.attr("points").unwrap_or("");
                 let outline = self.outline(at, || Outline::points(text, el.tag == "polygon"));
-                self.add(at, outline, by, &style, &look);
+                self.add(at, outline, by, &style);
             }
             "use" => {
                 let link = el.attr("href").or_else(|| el.attr("xlink:href"));
@@ -679,6 +718,7 @@ pub fn read(maker: &Maker<'_>, at: usize, look: &Look, shown: (f32, f32)) -> Dra
         shapes: Vec::new(),
         steps: 0,
         view,
+        gradients: BTreeMap::new(),
     };
     let (_, style) = reader.style(at, look, &Style::default());
     reader.children(at, look, &style, Matrix::default(), 0);

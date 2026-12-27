@@ -137,7 +137,11 @@ impl Pen {
             left += round;
         }
         let mut n = 0;
-        while left >= self.dashes[n % count] && n < 2 * count {
+        // A dash of no length at the very start is a dot, and is not passed over.
+        while left >= self.dashes[n % count]
+            && (self.dashes[n % count] > 0.0 || left > 0.0)
+            && n < 2 * count
+        {
             left -= self.dashes[n % count];
             n += 1;
         }

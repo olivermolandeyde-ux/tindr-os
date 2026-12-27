@@ -3175,3 +3175,52 @@ fn each_limit_of_the_work_of_a_drawing_holds_by_itself() {
     );
     assert_eq!(count(&drawn("", &body, (120, 4)), 0x0000ff), 0);
 }
+
+#[test]
+fn a_drawing_of_no_size_fills_a_sized_row_around_it() {
+    let circle = "<svg viewBox='0 0 24 24'><rect width=24 height=24 fill='#00f'/></svg>";
+    for more in ["", "justify-content:center;align-items:center"] {
+        let body =
+            format!("<div style='width:48px;height:48px;display:flex;{more}'>{circle}</div>");
+        assert_eq!(
+            count(&drawn("", &body, (60, 60)), 0x0000ff),
+            48 * 48,
+            "{more}"
+        );
+    }
+}
+
+#[test]
+fn a_line_of_dots_begins_with_one() {
+    let body = "<svg width=200 height=20 style='display:block'><path d='M5 10h190' stroke='#000' stroke-width=8 stroke-linecap=round stroke-dasharray='0 20'/></svg>";
+    let px = drawn("", body, (200, 20));
+    assert_eq!(px[10 * 200 + 5], 0x000000);
+    assert_eq!(px[10 * 200 + 185], 0x000000);
+}
+
+#[test]
+fn the_colours_of_a_gradient_are_those_where_it_stands() {
+    let body = "<svg width=10 height=10 color='#00f' style='display:block'><defs><linearGradient id=g><stop offset=0 stop-color=currentColor /></linearGradient></defs>\
+                <g style='color:#f00'><rect width=10 height=10 fill='url(#g)'/></g></svg>";
+    assert_eq!(count(&drawn("", body, (10, 10)), 0x0000ff), 100);
+}
+
+#[test]
+fn a_stroke_is_as_clear_as_it_says_and_a_drawing_stands_where_it_is_told() {
+    let body = "<svg width=10 height=10 style='display:block'><rect x=-5 y=-5 width=20 height=20 fill=none stroke='#000' stroke-width=20 stroke-opacity=.5 fill-opacity=1 /></svg>";
+    let grey = drawn("", body, (10, 10))[0] & 255;
+    assert!((126..=129).contains(&grey), "{grey}");
+    for (how, at) in [
+        ("xMinYMid", 0),
+        ("xMidYMid", 5),
+        ("xMaxYMid", 10),
+        ("xMidYMin", 5),
+    ] {
+        let body = format!(
+            "<svg viewBox='0 0 10 10' width=20 height=10 preserveAspectRatio='{how}' style='display:block'><rect width=10 height=10 fill='#00f'/></svg>"
+        );
+        let px = drawn("", &body, (20, 10));
+        let first = (0..20).find(|&x| px[x] == 0x0000ff);
+        assert_eq!(first, Some(at), "{how}");
+    }
+}

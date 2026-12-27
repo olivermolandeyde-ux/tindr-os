@@ -141,7 +141,9 @@ Hvert løfte har en automatisk test eller benchmark. Tidene måles i QEMU med ma
 7. Strømbrudd ødelegger aldri filsystemet. Oppdateringer er atomiske og rulles tilbake automatisk hvis de feiler.
 8. Alle apper er sandkasset som standard og når bare det de har fått tilgang til.
 9. Ingen telemetri, reklame eller kontotvang. Avinstallering etterlater null filer.
-10. Hele systembildet er under 300 MB.
+10. Systembildet har ingen fast størrelsesgrense (Olivers ord, 2026-12-27: det skal kunne bli
+    like stort som et vanlig systembilde, blant annet fordi en KI skal legges inn). Størrelsen
+    skrives ut ved hvert bygg.
 
 ## 8. Regler
 

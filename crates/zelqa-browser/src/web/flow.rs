@@ -1227,9 +1227,6 @@ impl Flow {
             {
                 basis = Some(round(high as f32 * shape) + edges);
             }
-            if kid.sizeless && k.basis.is_auto() {
-                basis = Some(edges);
-            }
             let wants = self.wants(kid);
             let base = basis.unwrap_or(wants.1);
             let high = said(&k.most[0]).unwrap_or(FAR);

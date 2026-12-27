@@ -2746,3 +2746,12 @@ Er en skrift ødelagt, blir teksten stående i våre egne.
 Alternativer: (a) dele alle ord som er bredere enn boksen, (b) gjøre som siden sier. (a) delte
 vanlige norske ord midt i («Sentral/bordet»). Valgt: **(b)**, med ett unntak: et ord som er
 bredere enn hele vinduet deles, for vi kan ikke rulle sidelengs.
+
+## No limit on the size of the system image (2026-12-27)
+
+Oliver: "vi har ikke krav på 300mb, vi har ingen krav der" — the image may become as large as
+a normal system image, not least because a local assistant will be added. The 300 MB
+assertions in `xtask` (`image`, `ab-image-boot`, the host test) and in `zelqa-update` are
+removed; sizes are still printed and everything else those tests check stays. What still
+bounds the system is the A/B layout: each slot is 32 MiB, to be enlarged when it no longer
+fits. A model for an assistant belongs in a file of its own, read when it is wanted.

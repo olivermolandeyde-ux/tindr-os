@@ -2922,3 +2922,7 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
 - **Tredje vurdering av SVG-tegningene** (23430fb): 4 og 4. Rettet: budsjettet for tegning målte feil ting og kunne
   brukes opp i sekunder og minne; skjulte lag ble vist; prosent uten `viewBox` regnet mot vinduet; `color`, `em`,
   `pathLength` og arvede koordinater i fargeoverganger; og tegningene leses nå når størrelsen er kjent. Nye tester.
+- **Fjerde vurdering av SVG-tegningene** (700c0df): 5 for utseende, 4 for kode og tester. Rettet: ikoner i en boks med
+  fast størrelse var usynlige, den første prikken i en prikket strek manglet, og `currentColor` i fargeoverganger kom
+  fra feil sted. Nye tester for strekens gjennomsiktighet og plassering, som manglet. Kravet om 300 MB er tatt bort
+  (Olivers ord).
