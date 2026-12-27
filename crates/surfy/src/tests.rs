@@ -462,12 +462,12 @@ fn menus_are_left_out_where_a_page_names_no_main_part() {
     let at = zelqa_fetch::Url::parse("https://sted.no/a").unwrap();
     let story = "Fjellet er høyt og blått. ".repeat(12);
     let page = format!(
-        "<body><a href='#x'>Hopp</a><div role=navigation>Meny</div><aside>Reklame</aside>\
+        "<body><a href='#x'>Hopp til innhold</a><a class=skip-link href='#y'>Videre</a><div role=navigation>Meny</div><aside>Reklame</aside>\
          <p><button>Lukk</button></p><h2><button>Spørsmål</button></h2>\
          <article><p>Første. {story}</p></article><article><p>Andre sak.</p></article></body>"
     );
     let text = crate::text::read(&page, &at).text;
-    for around in ["Hopp", "Meny", "Reklame", "Lukk"] {
+    for around in ["Hopp", "Videre", "Meny", "Reklame", "Lukk"] {
         assert!(!text.contains(around), "{around}: {text}");
     }
     // Both articles, and the heading that is a button.
@@ -683,14 +683,15 @@ fn the_pages_say_what_they_must_to_the_browser() {
     assert!(front.contains("default-src 'none'; style-src 'unsafe-inline'; img-src 'self'"));
     assert!(front.contains("autofocus") && front.contains("src=\"/merke.png\""));
     let none = text("/?q=ingenting");
-    assert!(none.contains("Surfy har lest: <a href=\"https://snl.no/\">snl.no</a> <a"));
+    assert!(none.contains("Surfy har lest: <a href=\"https://snl.no/\">snl.no</a> · <a"));
     assert!(!none.contains("autofocus"));
     assert!(text("/?q=fjell").contains("a:visited{"));
     for path in ["/merke.png", "/favicon.ico"] {
         let got = ask(path);
         let at = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         let png = zelqa_png::decode(&got[at + 4..]).expect("a picture");
-        assert_eq!(png.width(), 128, "{path}");
+        assert_eq!(png.width(), 96, "{path}");
+        assert!(got.len() < crate::icon::MOST_ICON, "{path}");
     }
     assert!(text("/ikon/snl.no/../x").starts_with("HTTP/1.1 404"));
     // A piece from further into a text says that it is.
@@ -702,4 +703,75 @@ fn the_pages_say_what_they_must_to_the_browser() {
     let mut index = Index::default();
     index.add(hit);
     assert!(index.search("fjell", 1)[0].snippet.starts_with("… ord"));
+}
+
+#[test]
+fn links_within_a_page_keep_their_words_unless_they_skip_the_menus() {
+    let at = zelqa_fetch::Url::parse("https://sted.no/a").unwrap();
+    let page = "<body><h2 id=a><a href='#a'>Fjordoverskrift</a></h2>\
+                <p>Se <a href='#h'>historien</a> under.</p><a href='#i'>Skip to content</a></body>";
+    let text = crate::text::read(page, &at).text;
+    assert_eq!(text, "Fjordoverskrift Se historien under.");
+}
+
+#[test]
+fn a_picture_too_wide_or_too_heavy_is_not_kept() {
+    let png = |w: u32, h: u32, fill: fn(usize) -> u8| {
+        let mut rows = Vec::new();
+        for y in 0..h as usize {
+            rows.push(0);
+            rows.extend((0..w as usize * 4).map(|x| fill(y * 7919 + x)));
+        }
+        crate::icon::png_from(w, h, &rows).unwrap()
+    };
+    let flat = |_| 7;
+    assert!(crate::icon::png_of(&png(256, 1, flat)).is_some());
+    assert_eq!(crate::icon::png_of(&png(257, 1, flat)), None);
+    assert_eq!(crate::icon::png_of(&png(1, 257, flat)), None);
+    let heavy = png(200, 200, |i| (i % 251) as u8);
+    assert!(heavy.len() > crate::icon::MOST_ICON && zelqa_png::decode(&heavy).is_ok());
+    assert_eq!(crate::icon::png_of(&heavy), None);
+    let named = crate::server::page("x", &[], 0, &["<i>", "a.no"]);
+    assert!(
+        named.contains("&lt;i&gt;</a> · <a") && !named.contains("<i>"),
+        "{named}"
+    );
+}
+
+#[test]
+fn a_picture_sent_on_to_another_site_is_not_taken() {
+    let (elsewhere, other) = site();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let path = request.split_whitespace().nth(1).unwrap_or("");
+            let (status, more, body) = match path {
+                "/" => (200, String::new(), "<title>Hjem</title><p>fjell</p>"),
+                "/favicon.ico" => (302, format!("Location: {elsewhere}/bilde\r\n"), ""),
+                _ => (404, String::new(), ""),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\n{more}Content-Type: text/html\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let limits = Limits {
+        pages_per_site: 1,
+        delay: Duration::from_millis(1),
+        publish_every: 10,
+        local: true,
+    };
+    let index = crawl(&[format!("{address}/")], limits, &mut |_| {}, &mut |_| {});
+    assert_eq!(index.len(), 1);
+    assert!(index.icon("127.0.0.1").is_none());
+    // It was followed there, so only the check of where it came from kept it out.
+    assert!(!other.lock().unwrap().is_empty());
 }

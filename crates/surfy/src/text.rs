@@ -116,6 +116,24 @@ fn heading(el: &Element) -> bool {
     matches!(el.tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
 }
 
+/// Whether a link within the page is one for getting past the menus.
+fn skips(link: &Element) -> bool {
+    let said = link.text().trim().to_lowercase();
+    let classed = link
+        .attr("class")
+        .is_some_and(|c| c.to_ascii_lowercase().contains("skip"));
+    classed
+        || [
+            "hopp ",
+            "gå til ",
+            "til hovedinnhold",
+            "til innhold",
+            "skip ",
+        ]
+        .iter()
+        .any(|start| said.starts_with(start))
+}
+
 /// The text a reader sees, without menus and what is around the content.
 fn shown(el: &Element, out: &mut String) {
     const LEFT_OUT: &[&str] = &[
@@ -123,7 +141,8 @@ fn shown(el: &Element, out: &mut String) {
         "dialog",
     ];
     // A link to further down the same page is a way past the menus, not something to read.
-    let skip = el.tag == "a" && el.attr("href").is_some_and(|h| h.starts_with('#'));
+    // Other links within the page stay: headings link to themselves, and text to text.
+    let skip = el.tag == "a" && el.attr("href").is_some_and(|h| h.starts_with('#')) && skips(el);
     let menu = el
         .attr("role")
         .is_some_and(|r| ["navigation", "banner", "contentinfo", "dialog"].contains(&r));

@@ -5,7 +5,7 @@ use crate::index::{Hit, Index, words_of};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 const MOST_REQUEST: usize = 8192;
@@ -195,7 +195,10 @@ pub fn page(question: &str, hits: &[Hit], pages: usize, sites: &[&str]) -> Strin
                 // What can be searched, so that nobody wonders why nothing was found.
                 if !sites.is_empty() {
                     body.push_str("<p class=\"sites\">Surfy har lest:");
-                    for site in sites {
+                    for (i, site) in sites.iter().enumerate() {
+                        if i > 0 {
+                            body.push_str(" ·");
+                        }
                         let site = escaped(site);
                         body.push_str(&format!(" <a href=\"https://{site}/\">{site}</a>"));
                     }
@@ -250,8 +253,15 @@ pub fn page(question: &str, hits: &[Hit], pages: usize, sites: &[&str]) -> Strin
 }
 
 /// The sign of Surfy, a planet with a ring, drawn here: four samples to a pixel.
-fn planet() -> Vec<u8> {
-    const SIDE: usize = 128;
+fn planet() -> &'static [u8] {
+    static DRAWN: OnceLock<Vec<u8>> = OnceLock::new();
+    DRAWN.get_or_init(draw_planet)
+}
+
+fn draw_planet() -> Vec<u8> {
+    const SIDE: usize = 96;
+    // The sums are made on a picture of 128, whatever size is drawn.
+    const STEP: f32 = 128.0 / SIDE as f32;
     let mut rows = Vec::with_capacity(SIDE * (1 + SIDE * 4));
     let inside = |x: f32, y: f32| {
         let (dx, dy) = (x - 64.0, y - 64.0);
@@ -268,7 +278,7 @@ fn planet() -> Vec<u8> {
         for x in 0..SIDE {
             let hit = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]
                 .iter()
-                .filter(|s| inside(x as f32 + s.0, y as f32 + s.1))
+                .filter(|s| inside((x as f32 + s.0) * STEP, (y as f32 + s.1) * STEP))
                 .count();
             rows.extend_from_slice(&[0x9c, 0xc4, 0xee, (hit * 255 / 4) as u8]);
         }
@@ -298,7 +308,7 @@ fn answer(request: &str, index: &Index) -> Answer {
         return ("200 OK", "image/png", png.to_vec());
     }
     if path == "/merke.png" || path == "/favicon.ico" {
-        return ("200 OK", "image/png", planet());
+        return ("200 OK", "image/png", planet().to_vec());
     }
     if path != "/" {
         return html("404 Not Found", page("", &[], index.len(), &[]));

@@ -134,7 +134,10 @@ fn icon_of(web: &mut Web, site: &mut Site, page: &Url, said: &[String]) -> Optio
         std::thread::sleep(site.next.saturating_duration_since(Instant::now()));
         let answer = web.get(&address);
         site.next = Instant::now() + site.delay;
+        // Sent elsewhere, it is as if it had pointed elsewhere.
         if let Ok(found) = answer
+            && host_of(&found.address) == site.host
+            && site.rules.allows(&found.address.path)
             && found.response.status == 200
             && let Some(png) = icon::png_of(&found.response.body)
         {

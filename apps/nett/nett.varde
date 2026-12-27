@@ -13,7 +13,6 @@ struct Merke {
 fn surfy() -> String { return "https://surfy.konfidensiell.no/" }
 
 /// The shortcuts of a browser that has not been told any.
-
 fn faste() -> [Merke] {
     return [
         Merke(adresse: surfy(), navn: "Surfy"),
