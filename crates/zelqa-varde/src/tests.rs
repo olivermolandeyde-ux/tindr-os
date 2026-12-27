@@ -5252,9 +5252,9 @@ fn remembered(b: &Bench, name: &str) -> String {
 fn the_start_page_has_shortcuts_and_remembers_what_was_visited() {
     let mut b = nett();
     b.shows("Surfy");
-    b.shows("Søketreffene kommer fra DuckDuckGo");
+    b.shows("Søketreffene kommer fra Surfy");
     assert!(page_text(&b).is_empty(), "no page is shown at the start");
-    for name in ["Konfidensiell", "NRK", "VG", "Wikipedia"] {
+    for name in ["Surfy", "Konfidensiell", "NRK", "VG", "Wikipedia"] {
         b.find(Kind::Button, &format!("side:{name}"));
     }
     visit(&mut b, FORSIDE);
@@ -5301,7 +5301,7 @@ fn what_is_no_address_is_searched_for_and_a_name_becomes_one() {
     visit(&mut b, "blåbær & fløte");
     assert_eq!(
         asked(&b).as_deref(),
-        Some("https://html.duckduckgo.com/html/?q=blåbær+%26+fløte")
+        Some("https://surfy.konfidensiell.no/?q=blåbær+%26+fløte")
     );
 }
 
