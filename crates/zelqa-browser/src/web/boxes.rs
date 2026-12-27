@@ -501,6 +501,14 @@ impl Maker<'_> {
                     natural_wide = 300;
                 }
             }
+        } else if shape.is_none() {
+            if own.width.is_auto() {
+                own.width = Len::px(300.0);
+                natural_wide = 300;
+            }
+            if own.height.is_auto() {
+                own.height = Len::px(150.0);
+            }
         }
         own.ratio = own.ratio.or(shape);
         let mut made = finished(look, Vec::new(), link);

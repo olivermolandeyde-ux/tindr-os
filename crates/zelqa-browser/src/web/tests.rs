@@ -3274,3 +3274,67 @@ fn drawings_that_use_one_another_over_and_over_come_to_an_end() {
     assert!(start.elapsed().as_secs() < limit, "{:?}", start.elapsed());
     assert_eq!(count(&drawn("", last, (20, 20)), 0x0000ff), 81);
 }
+
+#[test]
+fn colours_said_around_a_drawing_reach_into_it() {
+    let body = "<div class=a><svg width=10 height=10 style='display:block'><rect width=10 height=10 /></svg></div>\
+                <p style='margin:0;fill:#f00'><svg width=10 height=10 style='display:block'><rect width=10 height=10 /></svg></p>";
+    let px = drawn(".a { fill: #00f }", body, (10, 20));
+    assert_eq!((count(&px, 0x0000ff), count(&px, 0xff0000)), (100, 100));
+}
+
+#[test]
+fn a_drawing_with_one_side_said_has_the_ordinary_other() {
+    let body =
+        "<svg width=50 style='display:block'><rect width=100% height=100% fill='#00f'/></svg>";
+    assert_eq!(count(&drawn("", body, (400, 160)), 0x0000ff), 50 * 150);
+    let body =
+        "<svg height=40 style='display:block'><rect width=100% height=100% fill='#00f'/></svg>";
+    assert_eq!(count(&drawn("", body, (400, 50)), 0x0000ff), 300 * 40);
+}
+
+#[test]
+fn shares_and_letters_of_shapes_dashes_and_used_symbols() {
+    let body = "<svg width=200 height=100 style='display:block'><rect width=200 height=100 rx=25% fill='#00f'/></svg>";
+    let px = drawn("", body, (200, 100));
+    // The ends are half ovals as high as the box, as other browsers draw them.
+    assert_eq!((px[3 * 200 + 20], px[30 * 200 + 1]), (0xffffff, 0xffffff));
+    assert_eq!(px[50 * 200 + 1], 0x0000ff);
+    let ring = "<svg width=60 height=60 style='display:block'><circle cx=30 cy=30 r=20 fill=none stroke='#000' stroke-width=8 stroke-dasharray=25% /></svg>";
+    let dark = drawn("", ring, (60, 60))
+        .iter()
+        .filter(|&&p| p & 255 < 128)
+        .count();
+    assert!((300..700).contains(&dark), "{dark}");
+    let body = "<p style='font-size:16px;margin:0'><svg width=80 height=60 style='display:block'><symbol id=s viewBox='0 0 10 10'><rect width=10 height=10 fill='#00f'/></symbol><use href=#s width=2em height=2em /></svg></p>";
+    assert_eq!(count(&drawn("", body, (80, 60)), 0x0000ff), 32 * 32);
+}
+
+#[test]
+fn moves_are_made_in_order_and_round_their_middle_and_fills_are_as_clear_as_said() {
+    let body = "<svg width=40 height=40 style='display:block'><rect width=5 height=5 fill='#00f' transform='translate(10 0) scale(2)'/></svg>";
+    let px = drawn("", body, (40, 40));
+    assert_eq!((px[10], px[5]), (0x0000ff, 0xffffff));
+    let body = "<svg width=40 height=40 style='display:block'><g transform='translate(10 0)'><rect width=5 height=5 fill='#00f' transform='scale(2)'/></g></svg>";
+    let px = drawn("", body, (40, 40));
+    assert_eq!((px[10], px[19], px[5]), (0x0000ff, 0x0000ff, 0xffffff));
+    let body = "<svg width=20 height=20 style='display:block'><rect width=10 height=20 fill='#00f' transform='rotate(90)' transform-origin='10 10'/></svg>";
+    let px = drawn("", body, (20, 20));
+    assert_eq!(count(&px, 0x0000ff), 200);
+    assert_eq!(px[5 * 20 + 2], 0x0000ff);
+    let body = "<svg width=10 height=10 style='display:block'><rect width=10 height=10 fill='#000' fill-opacity=.5 /></svg>";
+    let grey = drawn("", body, (10, 10))[0] & 255;
+    assert!((126..=129).contains(&grey), "{grey}");
+    // A gradient of a shape begins at its own corner.
+    let body = "<svg width=40 height=10 style='display:block'><linearGradient id=g><stop offset=0 stop-color='#000'/><stop offset=1 stop-color='#fff'/></linearGradient><rect x=20 width=20 height=10 fill='url(#g)'/></svg>";
+    let px = drawn("", body, (40, 10));
+    assert!(
+        (px[20] & 255) < 30 && (px[39] & 255) > 225,
+        "{:06x} {:06x}",
+        px[20],
+        px[39]
+    );
+    let body = "<svg width=20 height=20 style='display:block'><rect x=5 y=5 width=10 height=10 fill='#00f' stroke='#f00' stroke-width=4 paint-order=stroke /></svg>";
+    let px = drawn("", body, (20, 20));
+    assert_eq!(count(&px, 0x0000ff), 100);
+}

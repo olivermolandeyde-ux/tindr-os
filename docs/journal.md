@@ -2930,3 +2930,7 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   ikoner, strekking og gjennomsiktige farger) hadde ingen test. Testene er lagt til. Rettet også: stiler pakket i
   `CDATA` eller `<!-- -->` mistet første regel, mål i `pt` og lignende ga ingenting, og en grense for hele sidens
   gjennomgang av tegninger.
+- **Sjette vurdering av SVG-tegningene** (dfcbc3d): 4 og 4. Rettet: farger sagt utenfor tegningen arves nå inn,
+  tegninger med bare bredde eller høyde, prosent og `em` i former og ikoner, stiplinger i prosent, `transform-origin`
+  og `paint-order`. Tester lagt til for de tre innlagte feilene som slapp gjennom. Ett funn (`rx` i prosent) var feil:
+  Chrome tegner det som oss.

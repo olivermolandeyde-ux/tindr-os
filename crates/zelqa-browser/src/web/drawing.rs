@@ -56,6 +56,8 @@ struct Style {
     /// Said to be nowhere, and the colour it says `currentColor` is.
     gone: bool,
     ink: Option<Ink>,
+    /// The stroke is painted first, and the fill over it.
+    under: bool,
 }
 
 impl Default for Style {
@@ -72,6 +74,7 @@ impl Default for Style {
             hidden: false,
             gone: false,
             ink: None,
+            under: false,
         }
     }
 }
@@ -326,10 +329,15 @@ impl Reader<'_, '_> {
             style.pen.sharpest = length(Some(&v), 1.0).max(1.0);
         }
         if let Some(v) = value("stroke-dasharray") {
-            style.pen.dashes = numbers(&v);
+            let of = slant(self.view);
+            let each = v.split([' ', ',']).filter(|w| !w.is_empty()).take(32);
+            style.pen.dashes = each.map(|w| length(Some(w), of)).collect();
         }
         if let Some(v) = value("stroke-dashoffset") {
             style.pen.from = length(Some(&v), 100.0);
+        }
+        if let Some(v) = value("paint-order") {
+            style.under = v.trim_start().starts_with("stroke");
         }
         if let Some(v) = value("vector-effect") {
             style.keeps = v == "non-scaling-stroke";
@@ -366,6 +374,25 @@ impl Reader<'_, '_> {
             }
         }
         (look, color)
+    }
+
+    /// What the elements around the drawing hand down to it.
+    fn handed_down(&self, at: usize) -> Style {
+        let mut line = Vec::new();
+        let mut up = self.dom().nodes[at].parent;
+        while let Some(here) = up {
+            line.push(here);
+            up = self.dom().nodes[here].parent;
+        }
+        let mut look = Rc::new(Look::first());
+        let mut style = Style::default();
+        for &here in line.iter().rev() {
+            let (own, next) = self.style(here, &look, &style);
+            (look, style) = (own, next);
+            // How much is seen of them, and whether they are, is the layout's to say.
+            (style.seen, style.gone, style.hidden) = (1.0, false, false);
+        }
+        style
     }
 
     fn gradient(&self, id: &str, depth: usize) -> Option<Gradient> {
@@ -580,7 +607,16 @@ impl Reader<'_, '_> {
             return;
         }
         let by = match el.attr("transform").and_then(Matrix::read) {
-            Some(own) => by.of(own),
+            Some(own) => {
+                // What it turns and stretches round.
+                let origin = numbers(el.attr("transform-origin").unwrap_or(""));
+                let (x, y) = match origin[..] {
+                    [x, y, ..] => (x, y),
+                    _ => (0.0, 0.0),
+                };
+                let own = Matrix::moved(x, y).of(own).of(Matrix::moved(-x, -y));
+                by.of(own)
+            }
             None => by,
         };
         let view = self.view;
@@ -607,7 +643,11 @@ impl Reader<'_, '_> {
             }
             "rect" => {
                 let (rx, ry) = (el.attr("rx"), el.attr("ry"));
-                let round = (length(rx.or(ry), 100.0), length(ry.or(rx), 100.0));
+                // Said once, it goes for both ways.
+                let round = (
+                    length(rx.or(ry), if rx.is_some() { view.0 } else { view.1 }),
+                    length(ry.or(rx), if ry.is_some() { view.1 } else { view.0 }),
+                );
                 let outline = Rc::new(Outline::rect(
                     value("x"),
                     value("y"),
@@ -662,7 +702,12 @@ impl Reader<'_, '_> {
                     // Its own measure, as large as `use` says or else the whole of this.
                     let said = |name: &str, of: f32| {
                         let said = el.attr(name).or_else(|| other.attr(name));
-                        let size = length(said, of);
+                        let letters = |unit: &str, times: f32| {
+                            let n = said?.trim().strip_suffix(unit)?.trim();
+                            n.parse::<f32>().ok().map(|n| n * times)
+                        };
+                        let in_letters = letters("rem", rem).or_else(|| letters("em", look.px));
+                        let size = in_letters.unwrap_or_else(|| length(said, of));
                         if size > 0.0 { size } else { of }
                     };
                     let size = (said("width", view.0), said("height", view.1));
@@ -740,7 +785,8 @@ pub fn read(maker: &Maker<'_>, at: usize, look: &Look, shown: (f32, f32)) -> Dra
         view,
         gradients: BTreeMap::new(),
     };
-    let (_, style) = reader.style(at, look, &Style::default());
+    let around = reader.handed_down(at);
+    let (_, style) = reader.style(at, look, &around);
     reader.children(at, look, &style, Matrix::default(), 0);
     Drawing {
         seen: view_box(el),
@@ -822,7 +868,7 @@ impl Drawing {
         };
         let mut sheet = Sheet::new(w, h);
         let mut work = 0u64;
-        for shape in &self.shapes {
+        'shapes: for shape in &self.shapes {
             let by = base.of(shape.by);
             let lines = shape.outline.straight(by, 1.0);
             let s = &shape.style;
@@ -857,37 +903,43 @@ impl Drawing {
                 *left -= cost;
                 true
             };
-            if let Some(paint) = inked(&s.fill, shape.fill.as_ref(), bounds, by) {
-                let all: Vec<_> = lines.iter().map(|c| c.0.clone()).collect();
-                if !spend(price(&all)) {
-                    break;
-                }
-                let how = if s.odd { Fill::Odd } else { Fill::Round };
-                sheet.fill(&all, how, &paint, s.fill_part * s.seen, None);
-            }
-            if let Some(paint) = inked(&s.stroke, shape.stroke.as_ref(), bounds, by) {
-                let size = if s.keeps { 1.0 } else { by.size() };
-                let mut pen = s.pen.clone();
-                pen.wide *= size;
-                pen.from *= size;
-                for d in &mut pen.dashes {
-                    *d *= size;
-                }
-                // A wide round stroke has many corners at every spot of its line.
-                let round = pen.cap == Cap::Round || pen.join == Join::Round;
-                let each = if round {
-                    16 + (pen.wide as u64).min(180)
+            // The stroke is under the fill when the page says so.
+            for stroke_now in [s.under, !s.under] {
+                if stroke_now {
+                    if let Some(paint) = inked(&s.stroke, shape.stroke.as_ref(), bounds, by) {
+                        let size = if s.keeps { 1.0 } else { by.size() };
+                        let mut pen = s.pen.clone();
+                        pen.wide *= size;
+                        pen.from *= size;
+                        for d in &mut pen.dashes {
+                            *d *= size;
+                        }
+                        // A wide round stroke has many corners at every spot of its line.
+                        let round = pen.cap == Cap::Round || pen.join == Join::Round;
+                        let each = if round {
+                            16 + (pen.wide as u64).min(180)
+                        } else {
+                            8
+                        };
+                        if spots.saturating_mul(each) > MOST_CORNERS {
+                            break 'shapes;
+                        }
+                        let all = pen.along(&lines, 1.0);
+                        if !spend(price(&all)) {
+                            break 'shapes;
+                        }
+                        sheet.fill(&all, Fill::Round, &paint, s.stroke_part * s.seen, None);
+                    }
                 } else {
-                    8
-                };
-                if spots.saturating_mul(each) > MOST_CORNERS {
-                    break;
+                    if let Some(paint) = inked(&s.fill, shape.fill.as_ref(), bounds, by) {
+                        let all: Vec<_> = lines.iter().map(|c| c.0.clone()).collect();
+                        if !spend(price(&all)) {
+                            break 'shapes;
+                        }
+                        let how = if s.odd { Fill::Odd } else { Fill::Round };
+                        sheet.fill(&all, how, &paint, s.fill_part * s.seen, None);
+                    }
                 }
-                let all = pen.along(&lines, 1.0);
-                if !spend(price(&all)) {
-                    break;
-                }
-                sheet.fill(&all, Fill::Round, &paint, s.stroke_part * s.seen, None);
             }
         }
         Some(Pix {
