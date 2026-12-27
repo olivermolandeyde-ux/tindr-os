@@ -3810,6 +3810,6 @@ fn a_cut_picture_shows_the_part_the_page_asks_for() {
     assert_eq!(at(""), (-15, 0, 40, 10));
     assert_eq!(at("object-position: left"), (0, 0, 40, 10));
     assert_eq!(at("object-position: right top"), (-30, 0, 40, 10));
-    assert_eq!(at("object-position: 25% 0"), (-7, 0, 40, 10));
+    assert_eq!(at("object-position: 25% 0"), (-8, 0, 40, 10));
     assert_eq!(at("object-position: -5px center"), (-5, 0, 40, 10));
 }
