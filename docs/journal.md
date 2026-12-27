@@ -3067,3 +3067,8 @@ feil ble fanget (de tre var små). Små funn som står igjen: mellomrom åpner i
 etter et valg med musen; Tab blir stående på feltet etter valget; listen står åpen når
 pekeren går ut av appen; det oransje merket går under rullefeltet.
 
+
+## 2026-12-27: en times stresstest på x86
+
+`cargo xtask endurance 1 x86` (commit f016a36): OK etter 68 runder, 544 apper avsluttet.
+Minnet lå på 98–99 MB hele veien, altså ingen lekkasje å se. ARM64 kjøres etterpå.
