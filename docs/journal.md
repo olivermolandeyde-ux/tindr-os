@@ -3085,3 +3085,18 @@ tabellstreker er nå skarpe, med test), og ubrukt kode i skriptet fjernet.
 Små funn som står igjen: punktskriften er blek ved 12–14 px; `☐ ⇔ ⋯ ⚠` er grå og svake
 i terminalen; halvblokkene har en halvgrå kant; programmer som regner emoji som to
 celler, vil få skjeve kolonner (ZELQAs terminal regner én).
+
+## 2026-12-27: tre feil funnet av stresstesten og hele QEMU-settet
+
+- **Planleggeren:** en tom kø på en ledig kjerne ble lest som turnummer null, så en ny tråd
+  tok alle turene på sin kjerne til den hadde tatt igjen de andre. Å starte en app tok
+  4–8 sekunder, lengre jo lenger maskinen hadde gått; etter rettelsen 13–24 ms (målt på
+  x86 i QEMU/TCG med midlertidige logglinjer). Appen ga opp med «nobody invited it».
+- **Ny app:** venter nå på invitasjonen etter klokken (10 s), ikke et antall forsøk.
+- **Øverste linje:** Wi-Fi-tegnet var ikke med i nøkkelen for mellomlageret og kunne stå
+  grått til klokken skiftet minutt. Test på verten feilet før rettelsen.
+- **Prøver:** `cargo xtask check` OK på ec84704. Alle x86-testene OK på 8ff5c1b; ARM64
+  134 av 135 der, og den ene (wifi-page) OK på ec84704 på begge arkitekturer. Lydtesten på
+  x86 feilet én gang i full kjøring og gikk gjennom tre ganger alene.
+- **Ikke forklart:** første times stresstest på ARM64 stoppet på minne (96 → 105 MB, f016a36).
+  Neste kjøring lå flatt på 100 MB med flatt kjerneminne. Kjøres på nytt.
