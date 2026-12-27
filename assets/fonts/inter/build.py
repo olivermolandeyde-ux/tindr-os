@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Makes the two faces in this folder from Inter's static OpenType files (SIL OFL 1.1,
+"""Makes the three faces in this folder from Inter's static OpenType files (SIL OFL 1.1,
 https://github.com/rsms/inter): only the letters ZELQA can use, scaled to 1000 units to the
 em as the other faces are, no hinting.
 
@@ -21,7 +21,8 @@ LETTERS = [
     0x201A, 0x201C, 0x201D, 0x201E, 0x2020, 0x2022, 0x2026, 0x2030, 0x2039, 0x203A, 0x20AC,
     0x2122, 0x2190, 0x2191, 0x2192, 0x2193, 0x2212, 0x2248, 0x2260, 0x2264, 0x2265, 0x25CF,
 ]
-FACES = [("Inter-Regular.otf", "Inter-Regular"), ("Inter-SemiBold.otf", "Inter-Bold")]
+FACES = [("Inter-Regular.otf", "Inter-Regular"), ("Inter-SemiBold.otf", "Inter-Bold"),
+         ("Inter-Bold.otf", "Inter-Heavy")]
 
 
 def main(upstream: Path, out: Path) -> None:

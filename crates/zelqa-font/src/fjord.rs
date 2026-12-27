@@ -90,8 +90,10 @@ pub enum Family {
     Serif,
     /// Every letter equally wide, for code and terminals: JetBrains Mono.
     Mono,
-    /// The text in the windows of apps: Inter.
+    /// The text in the windows of apps: Inter. What is bold there is only half so.
     Ui,
+    /// The same, where bold is as bold as pages on the web mean it.
+    Heavy,
 }
 
 /// A family, upright or italic, as a typeface. The weight comes from [`Style::weight`].
@@ -120,7 +122,8 @@ impl TextFace {
             (Family::Mono, true, _) => (face!(mono::bold), lean),
             (Family::Mono, false, _) => (face!(mono::regular), lean),
             (Family::Ui, true, _) => (face!(inter::bold), lean),
-            (Family::Ui, false, _) => (face!(inter::regular), lean),
+            (Family::Heavy, true, _) => (face!(inter::heavy), lean),
+            (Family::Ui | Family::Heavy, false, _) => (face!(inter::regular), lean),
         }
     }
 
@@ -160,6 +163,8 @@ impl TextFace {
             (Family::Mono, true) => celled!(true),
             (Family::Ui, false) => behind!(Ui, false, Sans),
             (Family::Ui, true) => behind!(Ui, true, Sans),
+            (Family::Heavy, false) => behind!(Heavy, false, Sans),
+            (Family::Heavy, true) => behind!(Heavy, true, Sans),
         }
     }
 }

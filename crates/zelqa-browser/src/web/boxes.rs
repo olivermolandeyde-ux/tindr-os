@@ -8,7 +8,7 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
-use zelqa_gfx::{FP, TextFace, Typeface};
+use zelqa_gfx::{FP, Family, TextFace, Typeface};
 
 use super::dom::{Child, Dom};
 use super::drawing;
@@ -1150,7 +1150,11 @@ fn finished(look: Rc<Look>, kids: Vec<Bx>, link: Option<usize>) -> Bx {
 }
 
 pub fn face_of(look: &Look) -> TextFace {
-    TextFace::new(look.family, look.italic)
+    let family = match look.family {
+        Family::Ui if look.weight >= 700 => Family::Heavy,
+        family => family,
+    };
+    TextFace::new(family, look.italic)
 }
 
 /// The width of `text` in parts of a pixel, [`FP`] to each.
