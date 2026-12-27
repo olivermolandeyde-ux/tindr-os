@@ -138,7 +138,7 @@ pub enum Job {
 /// A list is not made longer than this by what is put far out in it, or by its length.
 const MOST_GAPS: usize = 1 << 22;
 
-pub trait Host {
+pub trait Host: core::any::Any {
     /// Milliseconds since 1970.
     fn now(&mut self) -> f64;
     /// `console`: the level and what is said.

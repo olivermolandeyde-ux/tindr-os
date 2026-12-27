@@ -1,0 +1,1276 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The elements of a page as scripts have hold of them. They are objects of the machine
+//! that runs the scripts, so what nobody speaks of any more goes away by itself.
+
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use zelqa_browser::html::{self, COMMENT, parse_whole};
+use zelqa_browser::web::sheet::{Live, Selector, live_fits, read_selectors};
+use zelqa_js::{Args, Id, Kind, Marker, NONE, Native, Res, Text, Thing, Value, Vm};
+
+use crate::state::{Page, page, page_of};
+
+/// The deepest that elements are gone into.
+const DEEPEST: u32 = 400;
+
+pub const ELEMENT: u8 = 1;
+pub const TEXT: u8 = 3;
+pub const NOTE: u8 = 8;
+pub const DOCUMENT: u8 = 9;
+pub const FRAGMENT: u8 = 11;
+
+/// One element, text or comment.
+#[derive(Debug)]
+pub struct Node {
+    pub kind: u8,
+    /// The tag, in small letters unless it is of a drawing.
+    pub tag: Rc<str>,
+    /// Of a drawing (`svg`) and not of the page.
+    pub drawn: bool,
+    pub attrs: Vec<(Rc<str>, Rc<str>)>,
+    pub text: Text,
+    /// Rules put in a `<style>` one by one.
+    pub rules: String,
+    pub parent: Id,
+    pub first: Id,
+    pub last: Id,
+    pub next: Id,
+    pub before: Id,
+    /// What a `<template>` holds, or the shadow of an element; of a shadow, what casts it.
+    pub inner: Id,
+    /// What is written in a field, and whether it is ticked, once that is not as the page
+    /// says it.
+    pub value: Option<Text>,
+    pub on: Option<bool>,
+    /// A script that has been run, or is to be.
+    pub begun: bool,
+}
+
+impl Node {
+    pub fn new(kind: u8, tag: Rc<str>) -> Self {
+        Node {
+            kind,
+            tag,
+            drawn: false,
+            attrs: Vec::new(),
+            text: Text::empty(),
+            rules: String::new(),
+            parent: NONE,
+            first: NONE,
+            last: NONE,
+            next: NONE,
+            before: NONE,
+            inner: NONE,
+            value: None,
+            on: None,
+            begun: false,
+        }
+    }
+
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        let found = self.attrs.iter().find(|a| &*a.0 == name);
+        found.map(|a| &*a.1)
+    }
+}
+
+impl Thing for Node {
+    fn see(&self, m: &mut Marker) {
+        for id in [self.parent, self.first, self.last, self.next, self.before, self.inner] {
+            m.id(id);
+        }
+    }
+}
+
+pub fn node(vm: &Vm, id: Id) -> Option<&Node> {
+    if id == NONE {
+        return None;
+    }
+    match &vm.heap.obj(id).kind {
+        Kind::Host(thing) => {
+            let any: &dyn core::any::Any = &**thing;
+            any.downcast_ref()
+        }
+        _ => None,
+    }
+}
+
+pub fn node_mut(vm: &mut Vm, id: Id) -> Option<&mut Node> {
+    if id == NONE {
+        return None;
+    }
+    match &mut vm.heap.obj_mut(id).kind {
+        Kind::Host(thing) => {
+            let any: &mut dyn core::any::Any = &mut **thing;
+            any.downcast_mut()
+        }
+        _ => None,
+    }
+}
+
+fn link(vm: &Vm, id: Id, f: fn(&Node) -> Id) -> Id {
+    node(vm, id).map_or(NONE, f)
+}
+
+/// A node that is in no tree yet.
+pub fn make(vm: &mut Vm, new: Node) -> Id {
+    let proto = page(vm).proto_of(&new);
+    vm.make(proto, Kind::Host(Box::new(new)))
+}
+
+/// Puts what `parse_whole` has read into the tree, under `to`.
+pub fn plant(vm: &mut Vm, to: Id, all: Vec<html::Node>, drawn: bool) {
+    for one in all {
+        let id = match one {
+            html::Node::Text(text) => {
+                // The words of one place are one text, however they were read.
+                let last = link(vm, to, |n| n.last);
+                if let Some(old) = node_mut(vm, last)
+                    && old.kind == TEXT
+                {
+                    old.text = old.text.join(&Text::from(text));
+                    continue;
+                }
+                let mut new = Node::new(TEXT, Rc::from("#text"));
+                new.text = Text::from(text);
+                make(vm, new)
+            }
+            html::Node::Element(el) if el.tag == COMMENT => {
+                let mut new = Node::new(NOTE, Rc::from("#comment"));
+                new.text = Text::from(el.attrs.first().map_or("", |a| a.1.as_str()));
+                make(vm, new)
+            }
+            html::Node::Element(el) => {
+                let tag = page(vm).name(&el.tag);
+                let mut new = Node::new(ELEMENT, tag);
+                new.drawn = drawn || el.tag == "svg";
+                for (name, value) in el.attrs {
+                    let name = page(vm).name(&name);
+                    new.attrs.push((name, Rc::from(value)));
+                }
+                let inside = new.drawn && el.tag != "foreignobject";
+                let id = make(vm, new);
+                add(vm, to, id, NONE);
+                let mut into = id;
+                if el.tag == "template" {
+                    into = make(vm, Node::new(FRAGMENT, Rc::from("#document-fragment")));
+                    if let Some(node) = node_mut(vm, id) {
+                        node.inner = into;
+                    }
+                }
+                plant(vm, into, el.children, inside);
+                continue;
+            }
+        };
+        add(vm, to, id, NONE);
+    }
+}
+
+/// Links `id`, which is in no tree, under `to`, before `before` or last.
+fn add(vm: &mut Vm, to: Id, id: Id, before: Id) {
+    let after = match node(vm, before) {
+        Some(b) => b.before,
+        None => link(vm, to, |n| n.last),
+    };
+    if let Some(n) = node_mut(vm, id) {
+        n.parent = to;
+        n.before = after;
+        n.next = before;
+    }
+    match node_mut(vm, after) {
+        Some(n) => n.next = id,
+        None => {
+            if let Some(n) = node_mut(vm, to) {
+                n.first = id;
+            }
+        }
+    }
+    match node_mut(vm, before) {
+        Some(n) => n.before = id,
+        None => {
+            if let Some(n) = node_mut(vm, to) {
+                n.last = id;
+            }
+        }
+    }
+}
+
+/// Moves `id` without a word to anyone: for the page as it is being read.
+pub fn move_to(vm: &mut Vm, to: Id, id: Id, before: Id) {
+    if link(vm, id, |n| n.parent) != NONE {
+        unlink(vm, id);
+    }
+    add(vm, to, id, before);
+}
+
+fn unlink(vm: &mut Vm, id: Id) {
+    let Some(n) = node_mut(vm, id) else {
+        return;
+    };
+    let (parent, before, next) = (n.parent, n.before, n.next);
+    (n.parent, n.before, n.next) = (NONE, NONE, NONE);
+    match node_mut(vm, before) {
+        Some(b) => b.next = next,
+        None => {
+            if let Some(p) = node_mut(vm, parent) {
+                p.first = next;
+            }
+        }
+    }
+    match node_mut(vm, next) {
+        Some(n) => n.before = before,
+        None => {
+            if let Some(p) = node_mut(vm, parent) {
+                p.last = before;
+            }
+        }
+    }
+}
+
+pub fn children(vm: &Vm, id: Id) -> Vec<Id> {
+    let mut all = Vec::new();
+    let mut at = link(vm, id, |n| n.first);
+    while at != NONE {
+        all.push(at);
+        at = link(vm, at, |n| n.next);
+    }
+    all
+}
+
+/// The next inside `top` in the order they are read, `at` itself being the one before.
+pub fn onward(vm: &Vm, top: Id, at: Id) -> Id {
+    let first = link(vm, at, |n| n.first);
+    if first != NONE {
+        return first;
+    }
+    let mut up = at;
+    while up != top && up != NONE {
+        let next = link(vm, up, |n| n.next);
+        if next != NONE {
+            return next;
+        }
+        up = link(vm, up, |n| n.parent);
+    }
+    NONE
+}
+
+/// The top of the tree it is in; through shadows to what casts them when `out`.
+fn root(vm: &Vm, id: Id) -> Id {
+    let mut at = id;
+    loop {
+        let up = link(vm, at, |n| n.parent);
+        if up == NONE {
+            return at;
+        }
+        at = up;
+    }
+}
+
+/// What casts the shadow `id`, if it is one.
+fn host_of(vm: &Vm, id: Id) -> Id {
+    node(vm, id).filter(|n| n.kind == FRAGMENT).map_or(NONE, |n| n.inner)
+}
+
+pub fn is_connected(vm: &mut Vm, id: Id) -> bool {
+    let mut at = root(vm, id);
+    let doc = page(vm).doc;
+    // A shadow is where its element is.
+    for _ in 0..64 {
+        if at == doc {
+            return true;
+        }
+        match host_of(vm, at) {
+            NONE => return false,
+            host => at = root(vm, host),
+        }
+    }
+    false
+}
+
+fn holds(vm: &Vm, id: Id, inner: Id) -> bool {
+    let mut at = inner;
+    while at != NONE {
+        if at == id {
+            return true;
+        }
+        at = link(vm, at, |n| n.parent);
+    }
+    false
+}
+
+fn all_text(vm: &Vm, id: Id, out: &mut Vec<u16>) {
+    let mut at = id;
+    loop {
+        if let Some(n) = node(vm, at)
+            && n.kind == TEXT
+        {
+            out.extend(n.text.units());
+        }
+        at = onward(vm, id, at);
+        if at == NONE {
+            return;
+        }
+    }
+}
+
+// ----- what scripts call -----
+
+fn this_id(vm: &mut Vm, a: Args) -> Res<Id> {
+    if let Value::Obj(id) = vm.this(a)
+        && node(vm, id).is_some()
+    {
+        return Ok(id);
+    }
+    vm.type_error("Illegal invocation")
+}
+
+fn node_arg(vm: &mut Vm, a: Args, at: usize) -> Res<Id> {
+    if let Value::Obj(id) = vm.arg(a, at)
+        && node(vm, id).is_some()
+    {
+        return Ok(id);
+    }
+    let at = at + 1;
+    vm.type_error(&alloc::format!("parameter {at} is not of type 'Node'."))
+}
+
+fn some(id: Id) -> Value {
+    if id == NONE { Value::Null } else { Value::Obj(id) }
+}
+
+pub fn string_arg(vm: &mut Vm, a: Args, at: usize) -> Res<String> {
+    let v = vm.arg(a, at);
+    vm.to_string(&v)
+}
+
+/// Tells the scripts of what has become of the tree, when they asked to be told.
+fn told(vm: &mut Vm, hook: &str, args: &[Value]) -> Res<()> {
+    let hooks = Value::Obj(page(vm).hooks);
+    let key = vm.key(hook);
+    let f = vm.get(&hooks, key)?;
+    if vm.is_callable(&f) {
+        vm.call(&f, &hooks, args)?;
+    }
+    Ok(())
+}
+
+/// Whether anything in `id` does something by being put on the page.
+fn acts(vm: &mut Vm, id: Id) -> bool {
+    let mut at = id;
+    while at != NONE {
+        if let Some(n) = node(vm, at)
+            && n.kind == ELEMENT
+        {
+            let tag: &str = &n.tag;
+            if tag.contains('-')
+                || matches!(tag, "script" | "link" | "img" | "iframe" | "style" | "template")
+                || n.attr("is").is_some()
+                || n.inner != NONE
+            {
+                return true;
+            }
+        }
+        at = onward(vm, id, at);
+    }
+    false
+}
+
+/// Puts `id` under `to`: a fragment is emptied into it.
+fn put_in(vm: &mut Vm, to: Id, id: Id, before: Id) -> Res<()> {
+    if holds(vm, id, to) {
+        let why = "Failed to execute 'appendChild' on 'Node': The new child element contains the parent.";
+        return fail(vm, "HierarchyRequestError", why);
+    }
+    let before = if before == id { link(vm, id, |n| n.next) } else { before };
+    let all = match node(vm, id).map(|n| n.kind) {
+        Some(FRAGMENT) => children(vm, id),
+        _ => Vec::from([id]),
+    };
+    for &one in &all {
+        take_out(vm, one)?;
+        add(vm, to, one, before);
+    }
+    page(vm).changed();
+    let connected = is_connected(vm, to);
+    if page(vm).observed {
+        let next = some(before);
+        let last = all.first().map_or(NONE, |&f| link(vm, f, |n| n.before));
+        let list: Vec<Value> = all.iter().map(|&id| Value::Obj(id)).collect();
+        let list = vm.list(list);
+        told(vm, "added", &[Value::Obj(to), list, some(last), next])?;
+    }
+    if connected {
+        for one in all {
+            if acts(vm, one) {
+                told(vm, "entered", &[Value::Obj(one)])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Takes `id` out of where it is.
+fn take_out(vm: &mut Vm, id: Id) -> Res<()> {
+    let Some(n) = node(vm, id) else {
+        return Ok(());
+    };
+    let (parent, before, next) = (n.parent, n.before, n.next);
+    if parent == NONE {
+        return Ok(());
+    }
+    let left = page(vm).customs && is_connected(vm, id) && acts(vm, id);
+    unlink(vm, id);
+    page(vm).changed();
+    if page(vm).observed {
+        let args = [Value::Obj(parent), Value::Obj(id), some(before), some(next)];
+        told(vm, "removed", &args)?;
+    }
+    if left {
+        told(vm, "left", &[Value::Obj(id)])?;
+    }
+    Ok(())
+}
+
+/// A `DOMException`.
+pub fn fail<T>(vm: &mut Vm, name: &str, why: &str) -> Res<T> {
+    let hooks = Value::Obj(page(vm).hooks);
+    let key = vm.key("fail");
+    let f = vm.get(&hooks, key)?;
+    let (name, why) = (vm.text(name), vm.text(why));
+    vm.call(&f, &hooks, &[name, why])?;
+    vm.type_error("failed")
+}
+
+fn append(vm: &mut Vm, a: Args) -> Res {
+    let (to, id) = (this_id(vm, a)?, node_arg(vm, a, 0)?);
+    put_in(vm, to, id, NONE)?;
+    Ok(Value::Obj(id))
+}
+
+fn insert(vm: &mut Vm, a: Args) -> Res {
+    let (to, id) = (this_id(vm, a)?, node_arg(vm, a, 0)?);
+    let before = match vm.arg(a, 1) {
+        Value::Undef | Value::Null => NONE,
+        _ => node_arg(vm, a, 1)?,
+    };
+    if before != NONE && link(vm, before, |n| n.parent) != to {
+        let why = "Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.";
+        return fail(vm, "NotFoundError", why);
+    }
+    put_in(vm, to, id, before)?;
+    Ok(Value::Obj(id))
+}
+
+fn remove_child(vm: &mut Vm, a: Args) -> Res {
+    let (to, id) = (this_id(vm, a)?, node_arg(vm, a, 0)?);
+    if link(vm, id, |n| n.parent) != to {
+        let why = "Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node.";
+        return fail(vm, "NotFoundError", why);
+    }
+    take_out(vm, id)?;
+    Ok(Value::Obj(id))
+}
+
+fn copied(vm: &mut Vm, id: Id, deep: bool, depth: u32) -> Id {
+    let Some(n) = node(vm, id) else {
+        return NONE;
+    };
+    let mut new = Node::new(n.kind, n.tag.clone());
+    new.drawn = n.drawn;
+    new.attrs = n.attrs.clone();
+    new.text = n.text.clone();
+    let inner = if &*n.tag == "template" { n.inner } else { NONE };
+    let made = make(vm, new);
+    if depth > DEEPEST {
+        return made;
+    }
+    // Held on to while the rest is made: nothing is let go before the script goes on.
+    if inner != NONE {
+        let inner = copied(vm, inner, true, depth + 1);
+        if let Some(n) = node_mut(vm, made) {
+            n.inner = inner;
+        }
+    }
+    if deep {
+        for child in children(vm, id) {
+            let child = copied(vm, child, true, depth + 1);
+            add(vm, made, child, NONE);
+        }
+    }
+    made
+}
+
+/// All of the children go, and `new` come instead.
+fn refill(vm: &mut Vm, to: Id, new: Vec<Id>) -> Res<()> {
+    for old in children(vm, to) {
+        take_out(vm, old)?;
+    }
+    for id in new {
+        put_in(vm, to, id, NONE)?;
+    }
+    page(vm).changed();
+    Ok(())
+}
+
+fn set_text(vm: &mut Vm, id: Id, text: Text) -> Res<()> {
+    let kind = node(vm, id).map_or(0, |n| n.kind);
+    if matches!(kind, TEXT | NOTE) {
+        let old = node_mut(vm, id).map(|n| core::mem::replace(&mut n.text, text));
+        page(vm).changed();
+        if page(vm).observed {
+            let old = old.map_or(Value::Null, Value::Str);
+            told(vm, "said", &[Value::Obj(id), old])?;
+        }
+        return Ok(());
+    }
+    // The most common of all: the only text there is becomes another.
+    let mut new = Vec::new();
+    if !text.is_empty() {
+        let mut n = Node::new(TEXT, Rc::from("#text"));
+        n.text = text;
+        new.push(make(vm, n));
+    }
+    refill(vm, id, new)
+}
+
+/// What markup stands for, in a fragment of its own.
+fn read_markup(vm: &mut Vm, text: &str, drawn: bool) -> Id {
+    let made = make(vm, Node::new(FRAGMENT, Rc::from("#document-fragment")));
+    let read = parse_whole(text);
+    plant(vm, made, read.root.children, drawn);
+    made
+}
+
+fn escaped(text: &str, in_attr: bool, out: &mut String) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '\u{a0}' => out.push_str("&nbsp;"),
+            '"' if in_attr => out.push_str("&quot;"),
+            '<' if !in_attr => out.push_str("&lt;"),
+            '>' if !in_attr => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+}
+
+const VOID: [&str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+    "source", "track", "wbr",
+];
+
+fn write_markup(vm: &Vm, id: Id, itself: bool, out: &mut String, depth: u32) {
+    let Some(n) = node(vm, id) else {
+        return;
+    };
+    if depth > DEEPEST {
+        return;
+    }
+    let raw = matches!(&*n.tag, "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes");
+    match n.kind {
+        TEXT => {
+            let above = link(vm, n.parent, |_| 1);
+            let plain = above == 1
+                && node(vm, n.parent).is_some_and(|p| matches!(&*p.tag, "script" | "style"));
+            let text = n.text.read();
+            if plain {
+                out.push_str(&text);
+            } else {
+                escaped(&text, false, out);
+            }
+            return;
+        }
+        NOTE => {
+            out.push_str("<!--");
+            out.push_str(&n.text.read());
+            out.push_str("-->");
+            return;
+        }
+        _ => {}
+    }
+    let whole = itself && n.kind == ELEMENT;
+    if whole {
+        out.push('<');
+        out.push_str(&n.tag);
+        for (name, value) in &n.attrs {
+            out.push(' ');
+            out.push_str(name);
+            out.push_str("=\"");
+            escaped(value, true, out);
+            out.push('"');
+        }
+        out.push('>');
+        if VOID.contains(&&*n.tag) {
+            return;
+        }
+    }
+    let from = if &*n.tag == "template" && !raw { n.inner } else { id };
+    for child in children(vm, from) {
+        write_markup(vm, child, true, out, depth + 1);
+    }
+    if whole {
+        out.push_str("</");
+        out.push_str(&n.tag);
+        out.push('>');
+    }
+}
+
+/// The words of an element as they are seen: boxes stand on lines of their own.
+fn words_shown(vm: &Vm, id: Id, out: &mut String, depth: u32) {
+    let Some(n) = node(vm, id) else {
+        return;
+    };
+    if n.kind == TEXT {
+        for (at, word) in n.text.read().split(char::is_whitespace).enumerate() {
+            if at > 0 && !out.is_empty() && !out.ends_with([' ', '\n']) {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+        return;
+    }
+    let tag: &str = &n.tag;
+    if depth > DEEPEST
+        || n.attr("hidden").is_some()
+        || matches!(tag, "script" | "style" | "template" | "head" | "noscript")
+    {
+        return;
+    }
+    let line = |out: &mut String| {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.truncate(out.trim_end_matches(' ').len());
+            out.push('\n');
+        }
+    };
+    let own = matches!(
+        tag,
+        "div" | "p" | "li" | "ul" | "ol" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "section"
+            | "article" | "header" | "footer" | "main" | "nav" | "aside" | "table" | "tr" | "pre"
+            | "blockquote" | "form" | "dl" | "dt" | "dd" | "figure"
+    );
+    if tag == "br" {
+        out.push('\n');
+    } else if own {
+        line(out);
+    }
+    for child in children(vm, id) {
+        words_shown(vm, child, out, depth + 1);
+    }
+    if own {
+        line(out);
+    }
+}
+
+// ----- attributes -----
+
+/// The name as it is kept: in small letters unless it is of a drawing.
+fn attr_name(vm: &mut Vm, id: Id, a: Args) -> Res<String> {
+    let name = string_arg(vm, a, 0)?;
+    let drawn = node(vm, id).is_some_and(|n| n.drawn);
+    Ok(if drawn || !name.bytes().any(|b| b.is_ascii_uppercase()) {
+        name
+    } else {
+        name.to_ascii_lowercase()
+    })
+}
+
+/// Drawings are read with names in small letters, and scripts may ask for the others.
+fn attr_of<'n>(n: &'n Node, name: &str) -> Option<&'n str> {
+    n.attr(name).or_else(|| {
+        let found = n.attrs.iter().find(|a| n.drawn && a.0.eq_ignore_ascii_case(name));
+        found.map(|a| &*a.1)
+    })
+}
+
+fn get_attr(vm: &mut Vm, a: Args) -> Res {
+    let id = this_id(vm, a)?;
+    let name = attr_name(vm, id, a)?;
+    Ok(match node(vm, id).and_then(|n| attr_of(n, &name)) {
+        Some(v) => Value::Str(Text::from(v)),
+        None => Value::Null,
+    })
+}
+
+pub fn put_attr(vm: &mut Vm, id: Id, name: &str, value: Option<&str>) -> Res<()> {
+    let name = page(vm).name(name);
+    let watched = page(vm).observed || page(vm).customs;
+    let Some(n) = node_mut(vm, id) else {
+        return Ok(());
+    };
+    let at = n.attrs.iter().position(|x| x.0 == name);
+    let old = match (at, value) {
+        (Some(at), Some(v)) => {
+            let old = core::mem::replace(&mut n.attrs[at].1, Rc::from(v));
+            if &*old == v && !watched {
+                return Ok(());
+            }
+            Some(old)
+        }
+        (None, Some(v)) => {
+            n.attrs.push((name.clone(), Rc::from(v)));
+            None
+        }
+        (Some(at), None) => Some(n.attrs.remove(at).1),
+        (None, None) => return Ok(()),
+    };
+    let custom = n.tag.contains('-');
+    page(vm).changed();
+    if page(vm).observed || (custom && page(vm).customs) {
+        let say = |v: Option<&str>| v.map_or(Value::Null, |v| Value::Str(Text::from(v)));
+        let name = Value::Str(Text::from(&*name));
+        told(vm, "written", &[Value::Obj(id), name, say(old.as_deref()), say(value)])?;
+    }
+    Ok(())
+}
+
+fn set_attr(vm: &mut Vm, a: Args) -> Res {
+    let id = this_id(vm, a)?;
+    let (name, value) = (attr_name(vm, id, a)?, string_arg(vm, a, 1)?);
+    if name.is_empty() || name.contains([' ', '>', '=', '"']) {
+        let why = "Failed to execute 'setAttribute' on 'Element': this is not a valid attribute name.";
+        return fail(vm, "InvalidCharacterError", why);
+    }
+    put_attr(vm, id, &name, Some(&value))?;
+    Ok(Value::Undef)
+}
+
+// ----- finding -----
+
+struct Seen<'v> {
+    vm: &'v Vm,
+    scope: Option<u32>,
+    page: &'v Page,
+}
+
+impl Live for Seen<'_> {
+    fn tag(&self, at: u32) -> &str {
+        node(self.vm, at).map_or("", |n| &n.tag)
+    }
+    fn attr(&self, at: u32, name: &str) -> Option<&str> {
+        node(self.vm, at)?.attr(name)
+    }
+    fn parent(&self, at: u32) -> Option<u32> {
+        let up = link(self.vm, at, |n| n.parent);
+        node(self.vm, up).filter(|n| n.kind == ELEMENT).map(|_| up)
+    }
+    fn beside(&self, at: u32, after: bool) -> Option<u32> {
+        let mut at = at;
+        loop {
+            at = link(self.vm, at, if after { |n| n.next } else { |n| n.before });
+            if node(self.vm, at)?.kind == ELEMENT {
+                return Some(at);
+            }
+        }
+    }
+    fn first(&self, at: u32) -> Option<u32> {
+        let first = link(self.vm, at, |n| n.first);
+        match node(self.vm, first)?.kind {
+            ELEMENT => Some(first),
+            _ => self.beside(first, true),
+        }
+    }
+    fn is_bare(&self, at: u32) -> bool {
+        let real = |id: &Id| node(self.vm, *id).is_some_and(|n| n.kind != NOTE);
+        !children(self.vm, at).iter().any(real)
+    }
+    fn ticked(&self, at: u32) -> bool {
+        match node(self.vm, at).and_then(|n| n.on) {
+            Some(on) => on,
+            None => {
+                self.attr(at, "checked").is_some() || self.attr(at, "selected").is_some()
+            }
+        }
+    }
+    fn focused(&self) -> Option<u32> {
+        Some(self.page.focus).filter(|f| *f != NONE)
+    }
+    fn scope(&self) -> Option<u32> {
+        self.scope
+    }
+}
+
+/// The selectors a script has written, which are read once.
+fn selectors(vm: &mut Vm, text: &str) -> Res<Rc<[Selector]>> {
+    if let Some(known) = page(vm).asked.get(text) {
+        return Ok(known.clone());
+    }
+    let Some(read) = read_selectors(text) else {
+        let why = alloc::format!("'{text}' is not a valid selector.");
+        return fail(vm, "SyntaxError", &why);
+    };
+    let read: Rc<[Selector]> = Rc::from(read);
+    let asked = &mut page(vm).asked;
+    if asked.len() > 500 {
+        asked.clear();
+    }
+    asked.insert(text.to_string(), read.clone());
+    Ok(read)
+}
+
+fn find(vm: &mut Vm, a: Args, most: usize) -> Res<Vec<Value>> {
+    let top = this_id(vm, a)?;
+    let text = string_arg(vm, a, 0)?;
+    let all = selectors(vm, &text)?;
+    let scope = node(vm, top).filter(|n| n.kind == ELEMENT).map(|_| top);
+    let seen = Seen {
+        vm,
+        scope,
+        page: page_of(vm),
+    };
+    let mut found = Vec::new();
+    let mut at = onward(vm, top, top);
+    while at != NONE && found.len() < most {
+        if node(vm, at).is_some_and(|n| n.kind == ELEMENT) && live_fits(&all, &seen, at) {
+            found.push(Value::Obj(at));
+        }
+        at = onward(vm, top, at);
+    }
+    Ok(found)
+}
+
+fn node_list(vm: &mut Vm, all: Vec<Value>) -> Value {
+    let proto = page(vm).list_proto;
+    let list = vm.list(all);
+    if let Value::Obj(id) = list
+        && proto != NONE
+    {
+        vm.heap.obj_mut(id).proto = proto;
+    }
+    list
+}
+
+fn closest(vm: &mut Vm, a: Args, only: bool) -> Res<Id> {
+    let id = this_id(vm, a)?;
+    let text = string_arg(vm, a, 0)?;
+    let all = selectors(vm, &text)?;
+    let seen = Seen {
+        vm,
+        scope: Some(id),
+        page: page_of(vm),
+    };
+    let mut at = Some(id);
+    while let Some(one) = at {
+        if live_fits(&all, &seen, one) {
+            return Ok(one);
+        }
+        at = if only { None } else { seen.parent(one) };
+    }
+    Ok(NONE)
+}
+
+/// All inside that `fits` says yes to.
+fn all_inside(vm: &mut Vm, top: Id, fits: impl Fn(&Node) -> bool) -> Value {
+    let mut found = Vec::new();
+    let mut at = onward(vm, top, top);
+    while at != NONE {
+        if node(vm, at).is_some_and(|n| n.kind == ELEMENT && fits(n)) {
+            found.push(Value::Obj(at));
+        }
+        at = onward(vm, top, at);
+    }
+    node_list(vm, found)
+}
+
+fn near(vm: &mut Vm, a: Args, from: fn(&Node) -> Id, on: fn(&Node) -> Id, element: bool) -> Res {
+    let id = this_id(vm, a)?;
+    let mut at = link(vm, id, from);
+    while element && node(vm, at).is_some_and(|n| n.kind != ELEMENT) {
+        at = link(vm, at, on);
+    }
+    Ok(some(at))
+}
+
+type Get = (&'static str, Native);
+
+const GETTERS: &[Get] = &[
+    ("nodeType", |vm, a| {
+        let id = this_id(vm, a)?;
+        Ok(Value::Num(f64::from(node(vm, id).map_or(0, |n| n.kind))))
+    }),
+    ("parentNode", |vm, a| near(vm, a, |n| n.parent, |n| n.parent, false)),
+    ("parentElement", |vm, a| {
+        let id = this_id(vm, a)?;
+        let up = link(vm, id, |n| n.parent);
+        let is = node(vm, up).is_some_and(|n| n.kind == ELEMENT);
+        Ok(if is { Value::Obj(up) } else { Value::Null })
+    }),
+    ("firstChild", |vm, a| near(vm, a, |n| n.first, |n| n.next, false)),
+    ("lastChild", |vm, a| near(vm, a, |n| n.last, |n| n.before, false)),
+    ("nextSibling", |vm, a| near(vm, a, |n| n.next, |n| n.next, false)),
+    ("previousSibling", |vm, a| near(vm, a, |n| n.before, |n| n.before, false)),
+    ("firstElementChild", |vm, a| near(vm, a, |n| n.first, |n| n.next, true)),
+    ("lastElementChild", |vm, a| near(vm, a, |n| n.last, |n| n.before, true)),
+    ("nextElementSibling", |vm, a| near(vm, a, |n| n.next, |n| n.next, true)),
+    ("previousElementSibling", |vm, a| near(vm, a, |n| n.before, |n| n.before, true)),
+    ("childNodes", |vm, a| {
+        let id = this_id(vm, a)?;
+        let all = children(vm, id).into_iter().map(Value::Obj).collect();
+        Ok(node_list(vm, all))
+    }),
+    ("children", |vm, a| {
+        let id = this_id(vm, a)?;
+        let all = children(vm, id).into_iter();
+        let is = |id: &Id| node(vm, *id).is_some_and(|n| n.kind == ELEMENT);
+        let all = all.filter(is).map(Value::Obj).collect();
+        Ok(node_list(vm, all))
+    }),
+    ("childElementCount", |vm, a| {
+        let id = this_id(vm, a)?;
+        let is = |id: &&Id| node(vm, **id).is_some_and(|n| n.kind == ELEMENT);
+        Ok(Value::Num(children(vm, id).iter().filter(is).count() as f64))
+    }),
+    ("isConnected", |vm, a| {
+        let id = this_id(vm, a)?;
+        Ok(Value::Bool(is_connected(vm, id)))
+    }),
+    ("localName", |vm, a| {
+        let id = this_id(vm, a)?;
+        Ok(Value::Str(node(vm, id).map_or(Text::empty(), |n| Text::from(&*n.tag))))
+    }),
+    ("nodeName", |vm, a| {
+        let id = this_id(vm, a)?;
+        let name = node(vm, id).map(|n| match n.kind == ELEMENT && !n.drawn {
+            true => n.tag.to_ascii_uppercase(),
+            false => n.tag.to_string(),
+        });
+        Ok(Value::Str(Text::from(name.unwrap_or_default())))
+    }),
+];
+
+type Do = (&'static str, u32, Native);
+
+const METHODS: &[Do] = &[
+    ("appendChild", 1, append),
+    ("insertBefore", 2, insert),
+    ("removeChild", 1, remove_child),
+    ("remove", 0, |vm, a| {
+        let id = this_id(vm, a)?;
+        take_out(vm, id)?;
+        Ok(Value::Undef)
+    }),
+    ("contains", 1, |vm, a| {
+        let id = this_id(vm, a)?;
+        Ok(Value::Bool(match vm.arg(a, 0) {
+            Value::Obj(other) => holds(vm, id, other),
+            _ => false,
+        }))
+    }),
+    ("hasChildNodes", 0, |vm, a| {
+        let id = this_id(vm, a)?;
+        Ok(Value::Bool(link(vm, id, |n| n.first) != NONE))
+    }),
+    ("getAttribute", 1, get_attr),
+    ("setAttribute", 2, set_attr),
+    ("hasAttribute", 1, |vm, a| {
+        let id = this_id(vm, a)?;
+        let name = attr_name(vm, id, a)?;
+        let has = node(vm, id).is_some_and(|n| attr_of(n, &name).is_some());
+        Ok(Value::Bool(has))
+    }),
+    ("removeAttribute", 1, |vm, a| {
+        let id = this_id(vm, a)?;
+        let name = attr_name(vm, id, a)?;
+        put_attr(vm, id, &name, None)?;
+        Ok(Value::Undef)
+    }),
+    ("getAttributeNames", 0, |vm, a| {
+        let id = this_id(vm, a)?;
+        let names: Vec<Value> = match node(vm, id) {
+            Some(n) => n.attrs.iter().map(|x| Value::Str(Text::from(&*x.0))).collect(),
+            None => Vec::new(),
+        };
+        Ok(vm.list(names))
+    }),
+    ("querySelector", 1, |vm, a| {
+        Ok(find(vm, a, 1)?.pop().unwrap_or(Value::Null))
+    }),
+    ("querySelectorAll", 1, |vm, a| {
+        let all = find(vm, a, usize::MAX)?;
+        Ok(node_list(vm, all))
+    }),
+    ("matches", 1, |vm, a| Ok(Value::Bool(closest(vm, a, true)? != NONE))),
+    ("closest", 1, |vm, a| closest(vm, a, false).map(some)),
+    ("getElementsByTagName", 1, |vm, a| {
+        let id = this_id(vm, a)?;
+        let tag = string_arg(vm, a, 0)?;
+        Ok(all_inside(vm, id, |n| tag == "*" || n.tag.eq_ignore_ascii_case(&tag)))
+    }),
+    ("getElementsByClassName", 1, |vm, a| {
+        let id = this_id(vm, a)?;
+        let names = string_arg(vm, a, 0)?;
+        let has = |n: &Node, name: &str| {
+            let all = n.attr("class").unwrap_or("");
+            all.split_ascii_whitespace().any(|c| c == name)
+        };
+        Ok(all_inside(vm, id, |n| {
+            let mut names = names.split_ascii_whitespace();
+            names.clone().next().is_some() && names.all(|name| has(n, name))
+        }))
+    }),
+];
+
+/// What only the scripts of the page's own machine call, with the node first.
+const HELPERS: &[Do] = &[
+    ("make", 3, |vm, a| {
+        // A tag, a text (3), a note (8) or a fragment (11), and whether of a drawing.
+        let kind = vm.arg(a, 0);
+        let kind = vm.to_num(&kind)? as u8;
+        let what = string_arg(vm, a, 1)?;
+        let drawn = vm.truthy(&vm.arg(a, 2));
+        let mut new = match kind {
+            ELEMENT => Node::new(ELEMENT, page(vm).name(&what)),
+            TEXT => Node::new(TEXT, Rc::from("#text")),
+            NOTE => Node::new(NOTE, Rc::from("#comment")),
+            _ => Node::new(FRAGMENT, Rc::from("#document-fragment")),
+        };
+        new.drawn = drawn;
+        if matches!(kind, TEXT | NOTE) {
+            new.text = Text::from(what);
+        }
+        let template = kind == ELEMENT && &*new.tag == "template";
+        let id = make(vm, new);
+        if template {
+            let inner = make(vm, Node::new(FRAGMENT, Rc::from("#document-fragment")));
+            if let Some(n) = node_mut(vm, id) {
+                n.inner = inner;
+            }
+        }
+        Ok(Value::Obj(id))
+    }),
+    ("copy", 2, |vm, a| {
+        let id = node_arg(vm, a, 0)?;
+        let deep = vm.truthy(&vm.arg(a, 1));
+        Ok(some(copied(vm, id, deep, 0)))
+    }),
+    ("text", 1, |vm, a| {
+        let id = node_arg(vm, a, 0)?;
+        if let Some(n) = node(vm, id)
+            && matches!(n.kind, TEXT | NOTE)
+        {
+            return Ok(Value::Str(n.text.clone()));
+        }
+        let mut out = Vec::new();
+        all_text(vm, id, &mut out);
+        Ok(Value::Str(Text::from_units(out)))
+    }),
+    ("setText", 2, |vm, a| {
+        let (id, text) = (node_arg(vm, a, 0)?, vm.arg(a, 1));
+        let text = match text {
+            Value::Null | Value::Undef => Text::empty(),
+            v => vm.to_text(&v)?,
+        };
+        set_text(vm, id, text)?;
+        Ok(Value::Undef)
+    }),
+    ("markup", 1, |vm, a| {
+        let id = node_arg(vm, a, 0)?;
+        let mut out = String::new();
+        write_markup(vm, id, false, &mut out, 0);
+        Ok(Value::Str(Text::from(out)))
+    }),
+    ("whole", 1, |vm, a| {
+        let id = node_arg(vm, a, 0)?;
+        let mut out = String::new();
+        write_markup(vm, id, true, &mut out, 0);
+        Ok(Value::Str(Text::from(out)))
+    }),
+    ("shown", 1, |vm, a| {
+        let id = node_arg(vm, a, 0)?;
+        let mut out = String::new();
+        words_shown(vm, id, &mut out, 0);
+        Ok(Value::Str(Text::from(out.trim())))
+    }),
+    ("setMarkup", 2, |vm, a| {
+        let id = node_arg(vm, a, 0)?;
+        let text = match vm.arg(a, 1) {
+            Value::Null => String::new(),
+            v => vm.to_string(&v)?,
+        };
+        let (drawn, inner) = match node(vm, id) {
+            Some(n) if &*n.tag == "template" => (false, n.inner),
+            Some(n) => (n.drawn, NONE),
+            None => (false, NONE),
+        };
+        let read = read_markup(vm, &text, drawn);
+        vm.keep(&Value::Obj(read));
+        let to = if inner == NONE { id } else { inner };
+        let new = children(vm, read);
+        // What comes this way does nothing by itself: scripts in it are not run.
+        page(vm).quiet = true;
+        let done = refill(vm, to, new);
+        page(vm).quiet = false;
+        done?;
+        Ok(Value::Undef)
+    }),
+    ("read", 2, |vm, a| {
+        let text = string_arg(vm, a, 0)?;
+        let drawn = vm.truthy(&vm.arg(a, 1));
+        Ok(Value::Obj(read_markup(vm, &text, drawn)))
+    }),
+    ("inner", 2, |vm, a| {
+        let id = node_arg(vm, a, 0)?;
+        if let Value::Obj(new) = vm.arg(a, 1) {
+            if let Some(n) = node_mut(vm, id) {
+                n.inner = new;
+            }
+            if let Some(n) = node_mut(vm, new) {
+                n.inner = id;
+            }
+            page(vm).changed();
+        }
+        Ok(some(link(vm, id, |n| n.inner)))
+    }),
+    ("hostOf", 1, |vm, a| {
+        let id = node_arg(vm, a, 0)?;
+        Ok(some(host_of(vm, id)))
+    }),
+    ("root", 1, |vm, a| {
+        let id = node_arg(vm, a, 0)?;
+        Ok(Value::Obj(root(vm, id)))
+    }),
+    ("order", 2, |vm, a| {
+        // As `compareDocumentPosition`.
+        let (one, other) = (node_arg(vm, a, 0)?, node_arg(vm, a, 1)?);
+        let v = if one == other {
+            0
+        } else if root(vm, one) != root(vm, other) {
+            1 | 32 | 2
+        } else if holds(vm, one, other) {
+            16 | 4
+        } else if holds(vm, other, one) {
+            8 | 2
+        } else {
+            let top = root(vm, one);
+            let mut at = one;
+            while at != NONE && at != other {
+                at = onward(vm, top, at);
+            }
+            if at == other { 4 } else { 2 }
+        };
+        Ok(Value::Num(f64::from(v)))
+    }),
+    ("rules", 2, |vm, a| {
+        let (id, text) = (node_arg(vm, a, 0)?, string_arg(vm, a, 1)?);
+        if let Some(n) = node_mut(vm, id) {
+            n.rules = text;
+        }
+        page(vm).changed();
+        Ok(Value::Undef)
+    }),
+    ("byId", 1, |vm, a| {
+        let id = string_arg(vm, a, 0)?;
+        let top = match vm.arg(a, 1) {
+            Value::Obj(top) => top,
+            _ => page(vm).doc,
+        };
+        let mut at = onward(vm, top, top);
+        while at != NONE {
+            if node(vm, at).is_some_and(|n| n.kind == ELEMENT && n.attr("id") == Some(&id)) {
+                return Ok(Value::Obj(at));
+            }
+            at = onward(vm, top, at);
+        }
+        Ok(Value::Null)
+    }),
+];
+
+/// Gives `proto`, which all nodes are made after, what is common to them.
+pub fn common(vm: &mut Vm, proto: Id) {
+    for (name, run) in GETTERS {
+        let key = vm.key(name);
+        vm.getter(proto, key, name, *run);
+    }
+    for (name, length, run) in METHODS {
+        vm.method(proto, name, *length, *run);
+    }
+}
+
+/// Gives `helper` what only the machine's own scripts know of.
+pub fn set_up(vm: &mut Vm, helper: Id) {
+    for (name, length, run) in HELPERS {
+        vm.method(helper, name, *length, *run);
+    }
+}
+
+/// The page as it is now, for it to be laid out: `None` for what is not drawn.
+pub fn picture_of(vm: &Vm, id: Id, depth: u32) -> Option<html::Node> {
+    let n = node(vm, id)?;
+    if depth > DEEPEST {
+        return None;
+    }
+    match n.kind {
+        TEXT => return Some(html::Node::Text(n.text.read())),
+        ELEMENT | DOCUMENT => {}
+        _ => return None,
+    }
+    let small = |name: &str| match n.drawn {
+        true => name.to_ascii_lowercase(),
+        false => name.to_string(),
+    };
+    let mut el = html::Element {
+        key: id,
+        tag: small(&n.tag),
+        attrs: n.attrs.iter().map(|x| (small(&x.0), x.1.to_string())).collect(),
+        children: Vec::new(),
+    };
+    match &*n.tag {
+        // Nothing of these is drawn, but that they are there may count.
+        "script" | "template" => return Some(html::Node::Element(el)),
+        "style" if !n.rules.is_empty() => {
+            el.children.push(html::Node::Text(n.rules.clone()));
+            return Some(html::Node::Element(el));
+        }
+        _ => {}
+    }
+    let from = if n.inner == NONE { id } else { n.inner };
+    for child in children(vm, from) {
+        if from != id
+            && let Some(slot) = node(vm, child)
+            && slot.kind == ELEMENT
+        {
+            // What is in the element itself comes where its shadow has a place for it.
+            if let Some(part) = shadow_part(vm, id, child, depth + 1) {
+                el.children.push(part);
+            }
+            continue;
+        }
+        el.children.extend(picture_of(vm, child, depth + 1));
+    }
+    Some(html::Node::Element(el))
+}
+
+/// A part of the shadow of `host`, with what goes in its places.
+fn shadow_part(vm: &Vm, host: Id, id: Id, depth: u32) -> Option<html::Node> {
+    let mut made = picture_of(vm, id, depth)?;
+    fill_places(vm, host, &mut made, depth);
+    Some(made)
+}
+
+fn fill_places(vm: &Vm, host: Id, made: &mut html::Node, depth: u32) {
+    let html::Node::Element(el) = made else {
+        return;
+    };
+    if el.tag == "slot" {
+        let name = el.attr("name").unwrap_or("").to_string();
+        let mut all = Vec::new();
+        for child in children(vm, host) {
+            let theirs = node(vm, child).and_then(|n| n.attr("slot")).unwrap_or("");
+            if theirs == name {
+                all.extend(picture_of(vm, child, depth + 1));
+            }
+        }
+        if !all.is_empty() {
+            el.children = all;
+        }
+        return;
+    }
+    // One with a shadow of its own has had its places filled.
+    if node(vm, el.key).is_some_and(|n| n.inner != NONE) {
+        return;
+    }
+    for child in &mut el.children {
+        fill_places(vm, host, child, depth);
+    }
+}

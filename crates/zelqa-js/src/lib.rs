@@ -38,7 +38,8 @@ pub use module::Wanted;
 pub use names::{Name, n};
 pub use text::Text;
 pub use value::{
-    ALL, Args, CHANGE, Fault, HIDDEN, Id, Key, Kind, LIST, NONE, Native, Res, State, Value,
+    ALL, Args, CHANGE, Fault, HIDDEN, Id, Key, Kind, LIST, Marker, NONE, Native, Res, State,
+    Thing, Value,
 };
 pub use vm::{Err, Host, Job, Vm, sym};
 

@@ -75,6 +75,8 @@ enum Simple {
     /// `:focus`, or with all inside, `:focus-within`.
     Focus(bool),
     Disabled,
+    /// `:scope`.
+    Scope,
     Always,
     Never,
 }
@@ -175,7 +177,7 @@ impl Holding {
 }
 
 /// Whether a media query holds for a window of this size.
-pub(super) fn window_is(asked: &str, width: f32, height: f32) -> bool {
+pub fn window_is(asked: &str, width: f32, height: f32) -> bool {
     holds(&query(asked), width, height)
 }
 
@@ -974,6 +976,7 @@ fn many(text: Option<&str>, depth: usize) -> Vec<Selector> {
 fn pseudo(name: &str, inside: Option<&str>, depth: usize) -> Option<Simple> {
     Some(match name {
         "root" | "host" => Simple::Root,
+        "scope" => Simple::Scope,
         "first-child" => Simple::Nth(0, 1, false, false),
         "last-child" => Simple::Nth(0, 1, true, false),
         "first-of-type" => Simple::Nth(0, 1, false, true),
@@ -1164,28 +1167,9 @@ fn simply(simple: &Simple, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
             let Some(value) = el.attr(key) else {
                 return false;
             };
-            let (lower, want_lower);
-            let (value, want) = if *any_case {
-                lower = value.to_ascii_lowercase();
-                want_lower = want.to_ascii_lowercase();
-                (lower.as_str(), want_lower.as_str())
-            } else {
-                (value, want.as_str())
-            };
-            match how {
-                Compare::Has => true,
-                Compare::Is => value == want,
-                Compare::Word => value.split_ascii_whitespace().any(|w| w == want),
-                Compare::Dash => {
-                    let rest = value.strip_prefix(want);
-                    rest.is_some_and(|r| r.is_empty() || r.starts_with('-'))
-                }
-                Compare::Starts => !want.is_empty() && value.starts_with(want),
-                Compare::Ends => !want.is_empty() && value.ends_with(want),
-                Compare::Within => !want.is_empty() && value.contains(want),
-            }
+            compared(value, *how, want, *any_case)
         }
-        Simple::Root => el.tag == "html",
+        Simple::Root | Simple::Scope => el.tag == "html",
         Simple::Empty => el.children.is_empty(),
         Simple::Nth(a, b, last, own) => {
             let place = dom.place(at, *last, *own) as i32;
@@ -1214,5 +1198,158 @@ fn simply(simple: &Simple, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
         Simple::Disabled => el.attr("disabled").is_some(),
         Simple::Always => true,
         Simple::Never => false,
+    }
+}
+
+fn compared(value: &str, how: Compare, want: &str, any_case: bool) -> bool {
+    let (lower, want_lower);
+    let (value, want) = if any_case {
+        lower = value.to_ascii_lowercase();
+        want_lower = want.to_ascii_lowercase();
+        (lower.as_str(), want_lower.as_str())
+    } else {
+        (value, want)
+    };
+    match how {
+        Compare::Has => true,
+        Compare::Is => value == want,
+        Compare::Word => value.split_ascii_whitespace().any(|w| w == want),
+        Compare::Dash => {
+            let rest = value.strip_prefix(want);
+            rest.is_some_and(|r| r.is_empty() || r.starts_with('-'))
+        }
+        Compare::Starts => !want.is_empty() && value.starts_with(want),
+        Compare::Ends => !want.is_empty() && value.ends_with(want),
+        Compare::Within => !want.is_empty() && value.contains(want),
+    }
+}
+
+/// The elements of a page that scripts change as it is looked at: like [`Dom`], but asked
+/// step by step.
+pub trait Live {
+    fn tag(&self, at: u32) -> &str;
+    fn attr(&self, at: u32, name: &str) -> Option<&str>;
+    fn parent(&self, at: u32) -> Option<u32>;
+    /// The element before it, and the one after.
+    fn beside(&self, at: u32, after: bool) -> Option<u32>;
+    fn first(&self, at: u32) -> Option<u32>;
+    /// Whether there is neither an element nor a letter in it.
+    fn is_bare(&self, at: u32) -> bool;
+    /// Whether it is ticked, or has the keyboard.
+    fn ticked(&self, at: u32) -> bool;
+    fn focused(&self) -> Option<u32>;
+    /// What `:scope` is.
+    fn scope(&self) -> Option<u32>;
+}
+
+/// A list of selectors as a script writes it; `None` when some of it cannot be read.
+pub fn read_selectors(text: &str) -> Option<Vec<Selector>> {
+    let all: Vec<&str> = split_top(text, ',');
+    let read: Vec<Selector> = all.iter().map_while(|s| selector(s, 0)).collect();
+    (read.len() == all.len() && !read.is_empty()).then_some(read)
+}
+
+/// Whether any of `all` fits the element.
+pub fn live_fits(all: &[Selector], live: &dyn Live, at: u32) -> bool {
+    all.iter()
+        .any(|s| s.beside.is_none() && live_part(s, 0, live, at))
+}
+
+fn live_part(s: &Selector, n: usize, live: &dyn Live, at: u32) -> bool {
+    let (join, compound) = &s.parts[n];
+    if !compound.iter().all(|simple| live_simple(simple, live, at)) {
+        return false;
+    }
+    if n + 1 == s.parts.len() {
+        return true;
+    }
+    let step = |at: u32| match join {
+        Join::Child | Join::Inside => live.parent(at),
+        Join::Next | Join::Later => live.beside(at, false),
+    };
+    let mut next = step(at);
+    while let Some(other) = next {
+        if live_part(s, n + 1, live, other) {
+            return true;
+        }
+        if matches!(join, Join::Child | Join::Next) {
+            return false;
+        }
+        next = step(other);
+    }
+    false
+}
+
+fn live_simple(simple: &Simple, live: &dyn Live, at: u32) -> bool {
+    match simple {
+        Simple::Tag(tag) => live.tag(at).eq_ignore_ascii_case(tag),
+        Simple::Id(id) => live.attr(at, "id") == Some(id),
+        Simple::Class(class) => live
+            .attr(at, "class")
+            .is_some_and(|all| all.split_ascii_whitespace().any(|c| c == class)),
+        Simple::Attr(key, how, want, any_case) => {
+            let value = live.attr(at, key);
+            value.is_some_and(|value| compared(value, *how, want, *any_case))
+        }
+        Simple::Root => live.tag(at) == "html",
+        Simple::Empty => live.is_bare(at),
+        Simple::Nth(a, b, last, own) => {
+            let mut place = 1;
+            let mut next = live.beside(at, *last);
+            while let Some(other) = next {
+                if !own || live.tag(other) == live.tag(at) {
+                    place += 1;
+                }
+                next = live.beside(other, *last);
+            }
+            let past = place - b;
+            if *a == 0 {
+                past == 0
+            } else {
+                past % a == 0 && past / a >= 0
+            }
+        }
+        Simple::Not(all) => !live_fits(all, live, at),
+        Simple::Any(all, _) => live_fits(all, live, at),
+        Simple::Has(all) => {
+            // Down, then on, then up again.
+            let mut next = live.first(at);
+            while let Some(inner) = next {
+                if live_fits(all, live, inner) {
+                    return true;
+                }
+                next = live.first(inner);
+                let mut up = inner;
+                while next.is_none() && up != at {
+                    next = live.beside(up, true);
+                    if next.is_none() {
+                        match live.parent(up) {
+                            Some(p) => up = p,
+                            None => return false,
+                        }
+                    }
+                }
+            }
+            false
+        }
+        Simple::Link => live.tag(at) == "a" && live.attr(at, "href").is_some(),
+        Simple::Checked => live.ticked(at),
+        Simple::Unwritten | Simple::Never => false,
+        Simple::Focus(within) => live.focused().is_some_and(|f| {
+            let mut up = Some(f);
+            while let Some(one) = up {
+                if one == at {
+                    return true;
+                }
+                up = live.parent(one).filter(|_| *within);
+            }
+            false
+        }),
+        Simple::Disabled => live.attr(at, "disabled").is_some(),
+        Simple::Scope => match live.scope() {
+            Some(scope) => scope == at,
+            None => live.tag(at) == "html",
+        },
+        Simple::Always => true,
     }
 }

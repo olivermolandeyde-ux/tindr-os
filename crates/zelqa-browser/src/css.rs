@@ -910,6 +910,7 @@ mod tests {
             if let Ok(sheet) = Stylesheet::parse(&s) {
                 let _ = sheet.resolve(
                     &Element {
+                        key: 0,
                         tag: "p".to_string(),
                         attrs: vec![("class".to_string(), "lead".to_string())],
                         children: Vec::new(),
@@ -928,6 +929,7 @@ mod tests {
         let sheet =
             Stylesheet::parse(".lead { font-size: 18px } b { font-weight: normal }").unwrap();
         let lead = Element {
+            key: 0,
             tag: "p".to_string(),
             attrs: vec![("class".to_string(), "lead".to_string())],
             children: Vec::new(),
@@ -935,6 +937,7 @@ mod tests {
         let parent = sheet.resolve(&lead, &[], &Style::default(), 800);
         assert_eq!(parent.font_px, 18);
         let strong = Element {
+            key: 0,
             tag: "strong".to_string(),
             attrs: Vec::new(),
             children: Vec::new(),
@@ -943,6 +946,7 @@ mod tests {
         assert_eq!(child.font_px, 18);
         assert!(child.bold);
         let em = Element {
+            key: 0,
             tag: "em".to_string(),
             attrs: Vec::new(),
             children: Vec::new(),

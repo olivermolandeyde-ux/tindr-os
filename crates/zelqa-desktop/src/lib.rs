@@ -394,6 +394,7 @@ impl BrowserState {
             hist_pos: 0,
             doc: zelqa_browser::html::Document {
                 root: zelqa_browser::html::Element {
+                    key: 0,
                     tag: String::from("#document"),
                     attrs: Vec::new(),
                     children: Vec::new(),
@@ -425,6 +426,7 @@ impl BrowserState {
         let doc = zelqa_browser::html::parse(page.html).unwrap_or_else(|_| {
             zelqa_browser::html::Document {
                 root: zelqa_browser::html::Element {
+                    key: 0,
                     tag: String::from("#document"),
                     attrs: Vec::new(),
                     children: Vec::new(),

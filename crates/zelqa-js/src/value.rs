@@ -344,6 +344,12 @@ pub struct Typed {
     pub len: usize,
 }
 
+/// Something of the page's own that is an object of the scripts.
+pub trait Thing: core::any::Any + core::fmt::Debug {
+    /// Tells of all the objects it holds.
+    fn see(&self, m: &mut Marker);
+}
+
 #[derive(Debug)]
 pub enum Kind {
     Plain,
@@ -373,8 +379,8 @@ pub enum Kind {
     Buffer(Vec<u8>),
     Typed(Typed),
     View(Typed),
-    /// Something of the page: what sort it is, and its number there.
-    Host(u32, u32),
+    /// Something of the page.
+    Host(Box<dyn Thing>),
     /// Let go; the number may be given to another.
     Free,
 }
@@ -618,6 +624,7 @@ impl Heap {
                         m.see(&w.next);
                     }
                     Kind::Iter(i) => m.see(&i.of),
+                    Kind::Host(thing) => thing.see(m),
                     Kind::Typed(t) | Kind::View(t) => m.id(t.buffer),
                     _ => {}
                 }

@@ -52,6 +52,7 @@ members = [
     "crates/zelqa-browser",
     "crates/zelqa-wasm",
     "crates/zelqa-js",
+    "crates/zelqa-page",
     "crates/surfy",
     "third_party/varde/varde-rt",
     "third_party/varde/varde-wasm",

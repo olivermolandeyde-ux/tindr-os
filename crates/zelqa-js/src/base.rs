@@ -76,6 +76,7 @@ pub fn each(vm: &mut Vm, of: &Value, mut f: impl FnMut(&mut Vm, Value) -> Res<bo
     let walk = vm.call(&begin, of, &[])?;
     let next = vm.get_name(&walk, n::next)?;
     loop {
+        vm.spend()?;
         let step = vm.call(&next, &walk, &[])?;
         if !matches!(step, Value::Obj(_)) {
             let step = show(vm, &step);

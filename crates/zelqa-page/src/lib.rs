@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A page whose scripts are run. The page is given as text, and answers with its elements
+//! each time they have changed; what it needs of the web, of time and of the window it
+//! asks for and is given, so nothing here waits. The language itself is `zelqa-js`, and
+//! most of what scripts find around them is written in that language, in `web/`.
+
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+mod helpers;
+mod load;
+mod nodes;
+mod state;
+
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use zelqa_browser::html::{Element, Node as Read, parse_whole};
+use zelqa_js::{Fault, Id, NONE, Res, Text, Value, Vm};
+
+pub use load::Answer;
+use load::Loader;
+use nodes::Node;
+pub use state::{Ask, Place, Wish};
+use state::{Page, page, page_of};
+
+const WEB: &str = concat!(
+    include_str!("web/1_nodes.js"),
+    include_str!("web/2_elements.js"),
+    include_str!("web/3_page.js"),
+    include_str!("web/4_net.js"),
+    include_str!("web/5_window.js"),
+);
+
+/// The most steps of one piece of work, about as many as take two seconds; and the most
+/// memory that all the scripts of a page may have.
+const MOST_STEPS: u64 = 60_000_000;
+const MOST_ROOM: usize = 160 << 20;
+
+/// A field as a script has left it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub key: u32,
+    pub value: Option<String>,
+    pub ticked: Option<bool>,
+}
+
+#[derive(Debug)]
+pub struct Scripts {
+    vm: Vm,
+    loader: Loader,
+    /// Told last: the version of the page, and the window.
+    told: u64,
+}
+
+impl Scripts {
+    /// Reads the page; `None` when even that cannot be done. `now` is in milliseconds since
+    /// 1970, and `window` how wide and high it is.
+    pub fn new(markup: &str, address: &str, now: f64, window: (f32, f32)) -> Option<Self> {
+        let mut state = Page::new(now);
+        state.window = window;
+        state.address = address.to_string();
+        let mut vm = Vm::new(Box::new(state));
+        vm.room = MOST_ROOM;
+        let mut scripts = match set_up(&mut vm) {
+            Ok(()) => Scripts {
+                vm,
+                loader: Loader::default(),
+                told: 0,
+            },
+            Err(_) => return None,
+        };
+        let vm = &mut scripts.vm;
+        let doc = page(vm).doc;
+        nodes::plant(vm, doc, parse_whole(markup).root.children, false);
+        complete(vm, doc);
+        let to = vm.text(address);
+        hook(vm, "begin", &[to]).ok()?;
+        scripts.loader.gather(vm);
+        Some(scripts)
+    }
+
+    /// The next thing it asks of the web.
+    pub fn ask(&mut self) -> Option<Ask> {
+        page(&mut self.vm).asks.pop_front()
+    }
+
+    /// What came of that; `None` when nothing did.
+    pub fn take(&mut self, number: u32, answer: Option<Answer>, now: f64) {
+        self.begin(now);
+        self.loader.take(&mut self.vm, number, answer);
+        self.end();
+    }
+
+    /// Does one piece of work, if any is due; whether it did.
+    pub fn step(&mut self, now: f64) -> bool {
+        self.begin(now);
+        let did = self.loader.step(&mut self.vm);
+        self.end();
+        did
+    }
+
+    /// When there is something to do next, in milliseconds since 1970.
+    pub fn due(&self) -> f64 {
+        page_of(&self.vm).wake
+    }
+
+    /// Whether the page is still being put together.
+    pub fn is_loading(&self) -> bool {
+        self.loader.is_loading()
+    }
+
+    /// The page as it is now, when it has changed since last asked.
+    pub fn changed(&mut self) -> Option<Element> {
+        let version = page(&mut self.vm).version;
+        if version == self.told {
+            return None;
+        }
+        self.told = version;
+        self.now()
+    }
+
+    /// The page as it is now.
+    pub fn now(&self) -> Option<Element> {
+        let doc = page_of(&self.vm).doc;
+        match nodes::picture_of(&self.vm, doc, 0) {
+            Some(Read::Element(el)) => Some(el),
+            _ => None,
+        }
+    }
+
+    /// Whether [`changed`](Self::changed) has something new to tell.
+    pub fn is_changed(&self) -> bool {
+        page_of(&self.vm).version != self.told
+    }
+
+    /// Something the user has done to the element with this key: `click`, `keydown`,
+    /// `input`, … Whether the page is to do what it does by itself then.
+    pub fn user(&mut self, key: u32, kind: &str, how: &[(&str, Value)], now: f64) -> bool {
+        if nodes::node(&self.vm, key).is_none() {
+            return true;
+        }
+        self.begin(now);
+        let vm = &mut self.vm;
+        let all = vm.object();
+        for (name, v) in how {
+            vm.put_text(all, name, v.clone());
+        }
+        let kind = vm.text(kind);
+        let got = hook(vm, "user", &[Value::Obj(key), kind, Value::Obj(all)]);
+        self.end();
+        !matches!(got, Ok(Value::Bool(false)))
+    }
+
+    /// The user has written in a field, or ticked it.
+    pub fn write(&mut self, key: u32, value: Option<&str>, ticked: Option<bool>) {
+        if let Some(n) = nodes::node_mut(&mut self.vm, key) {
+            if let Some(v) = value {
+                n.value = Some(Text::from(v));
+            }
+            if ticked.is_some() {
+                n.on = ticked;
+            }
+        }
+    }
+
+    /// Fields that scripts have written in or ticked since last asked.
+    pub fn written(&mut self) -> Vec<Written> {
+        let all = core::mem::take(&mut page(&mut self.vm).written);
+        let of = |key: Id| {
+            let n = nodes::node(&self.vm, key)?;
+            Some(Written {
+                key,
+                value: n.value.as_ref().map(Text::read),
+                ticked: n.on,
+            })
+        };
+        all.into_iter().filter_map(of).collect()
+    }
+
+    /// The element that has the keyboard, as the user has put it. 0 for none.
+    pub fn focus(&mut self, key: u32) {
+        page(&mut self.vm).focus = if key == 0 { NONE } else { key };
+    }
+
+    /// What scripts have asked the app to do.
+    pub fn wishes(&mut self) -> Vec<Wish> {
+        core::mem::take(&mut page(&mut self.vm).wishes)
+    }
+
+    /// What has been said to `console`: how serious, and the words.
+    pub fn said(&mut self) -> Vec<(String, String)> {
+        page(&mut self.vm).said.drain(..).collect()
+    }
+
+    /// The address, which scripts may change without going anywhere.
+    pub fn address(&self) -> &str {
+        &page_of(&self.vm).address
+    }
+
+    /// Where the elements stand, now that the page has been laid out, and how high it is.
+    pub fn set_places(&mut self, places: BTreeMap<u32, Place>, height: f32) {
+        let page = page(&mut self.vm);
+        page.places = places;
+        page.height = height;
+        page.laid = true;
+        page.look = true;
+        page.wake = 0.0;
+    }
+
+    /// How large pictures are that have come, by the element they are of.
+    pub fn set_pictures(&mut self, all: BTreeMap<u32, (u32, u32)>) {
+        page(&mut self.vm).pictures = all;
+    }
+
+    /// What `:root` calls colours and sizes.
+    pub fn set_variables(&mut self, all: BTreeMap<String, String>) {
+        page(&mut self.vm).variables = all;
+    }
+
+    pub fn set_window(&mut self, window: (f32, f32), now: f64) {
+        if page(&mut self.vm).window == window {
+            return;
+        }
+        page(&mut self.vm).window = window;
+        self.begin(now);
+        hook(&mut self.vm, "resized", &[]).ok();
+        self.end();
+    }
+
+    pub fn set_scrolled(&mut self, down: f32, now: f64) {
+        if page(&mut self.vm).scrolled == down {
+            return;
+        }
+        let page = page(&mut self.vm);
+        page.scrolled = down;
+        page.look = true;
+        page.wake = 0.0;
+        self.begin(now);
+        hook(&mut self.vm, "scrolled", &[]).ok();
+        self.end();
+    }
+
+    fn begin(&mut self, now: f64) {
+        let page = page(&mut self.vm);
+        page.now = page.now.max(now);
+        self.vm.fuel = MOST_STEPS;
+    }
+
+    /// After every piece of work: what it left to be done, and what it asked for.
+    fn end(&mut self) {
+        let vm = &mut self.vm;
+        load::jobs(vm);
+        self.loader.look_after(vm);
+        let due = match hook(vm, "due", &[]) {
+            Ok(Value::Num(due)) => due,
+            _ => f64::INFINITY,
+        };
+        let busy = page(vm).look || self.loader.has_work();
+        page(vm).wake = if busy { 0.0 } else { due };
+    }
+}
+
+/// Calls what the page's own scripts have left for the machine.
+fn hook(vm: &mut Vm, name: &str, args: &[Value]) -> Res {
+    let hooks = Value::Obj(page(vm).hooks);
+    let key = vm.key(name);
+    let f = vm.get(&hooks, key)?;
+    vm.call(&f, &hooks, args)
+}
+
+fn set_up(vm: &mut Vm) -> Result<(), Fault> {
+    let (helper, hooks) = (vm.object(), vm.object());
+    // Held for as long as the page is.
+    vm.hold(Value::Obj(helper));
+    vm.hold(Value::Obj(hooks));
+    page(vm).hooks = hooks;
+    let doc = nodes::make(vm, Node::new(nodes::DOCUMENT, Rc::from("#document")));
+    vm.hold(Value::Obj(doc));
+    page(vm).doc = doc;
+    nodes::set_up(vm, helper);
+    helpers::set_up(vm, helper);
+    let f = vm.run_script(WEB, "zelqa:web")?;
+    vm.call(&f, &Value::Undef, &[Value::Obj(helper), Value::Obj(hooks)])?;
+    Ok(())
+}
+
+/// A page has an `<html>` with a `<head>` and a `<body>`, also when it does not say so.
+fn complete(vm: &mut Vm, doc: Id) {
+    let is = |vm: &Vm, id: Id, tag: &str| nodes::node(vm, id).is_some_and(|n| &*n.tag == tag);
+    let top = nodes::children(vm, doc);
+    let html = match top.iter().find(|&&id| is(vm, id, "html")) {
+        Some(&html) => html,
+        None => {
+            let name = page(vm).name("html");
+            let html = nodes::make(vm, Node::new(nodes::ELEMENT, name));
+            for id in top {
+                nodes::move_to(vm, html, id, NONE);
+            }
+            nodes::move_to(vm, doc, html, NONE);
+            html
+        }
+    };
+    let inside = nodes::children(vm, html);
+    let find = |vm: &Vm, tag: &str| inside.iter().copied().find(|&id| is(vm, id, tag));
+    let (head, body) = (find(vm, "head"), find(vm, "body").or_else(|| find(vm, "frameset")));
+    let new = |vm: &mut Vm, tag: &str| {
+        let name = page(vm).name(tag);
+        nodes::make(vm, Node::new(nodes::ELEMENT, name))
+    };
+    let head = head.unwrap_or_else(|| {
+        let head = new(vm, "head");
+        let first = nodes::children(vm, html).first().copied().unwrap_or(NONE);
+        nodes::move_to(vm, html, head, first);
+        head
+    });
+    let known = body.is_some();
+    let body = body.unwrap_or_else(|| {
+        let body = new(vm, "body");
+        nodes::move_to(vm, html, body, NONE);
+        body
+    });
+    // What stands beside them belongs in one of them.
+    let loose: BTreeSet<&str> = ["title", "meta", "link", "base", "style", "script"].into();
+    let mut words = false;
+    for id in inside {
+        if id == head || id == body {
+            continue;
+        }
+        let Some(n) = nodes::node(vm, id) else {
+            continue;
+        };
+        let bare = n.kind != nodes::ELEMENT && n.text.read().trim().is_empty();
+        let in_head = bare || (!words && loose.contains(&*n.tag));
+        words |= !in_head;
+        if in_head && !bare {
+            nodes::move_to(vm, head, id, NONE);
+        } else if !known || !bare {
+            nodes::move_to(vm, body, id, NONE);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

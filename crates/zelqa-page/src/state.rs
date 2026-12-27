@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What a page with scripts has beside its elements: what it asks of the web, what has
+//! been written in its fields, and where its elements stand.
+
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use zelqa_browser::web::sheet::Selector;
+use zelqa_js::{Host, Id, NONE, Vm};
+
+use crate::nodes::{ELEMENT, Node, TEXT};
+
+/// What a script asks of the web.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub number: u32,
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// Where a box stands on the page, in CSS pixels.
+pub type Place = [f32; 4];
+
+/// What scripts have asked the app to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wish {
+    /// To go to another address, and whether instead of this one.
+    Go(String, bool),
+    /// To show this place, in CSS pixels from the top.
+    Scroll(i32),
+    /// To send a form: where to, whether it goes in the body, and what.
+    Send(String, bool, String),
+    /// A field that is to have the keyboard, or none.
+    Focus(Id),
+}
+
+pub struct Page {
+    pub doc: Id,
+    /// The functions of the machine's own scripts that it is to call.
+    pub hooks: Id,
+    /// What nodes are made after, by tag; and the rest.
+    pub protos: BTreeMap<Rc<str>, Id>,
+    pub list_proto: Id,
+    names: BTreeSet<Rc<str>>,
+    /// Goes up each time the page is changed.
+    pub version: u64,
+    /// Some script wants to know of all that changes, or there are elements of its own.
+    pub observed: bool,
+    pub customs: bool,
+    pub quiet: bool,
+    pub asked: BTreeMap<String, Rc<[Selector]>>,
+    pub asks: VecDeque<Ask>,
+    pub last_ask: u32,
+    /// Fields that a script has written in since the app looked.
+    pub written: BTreeSet<Id>,
+    pub focus: Id,
+    pub places: BTreeMap<Id, Place>,
+    /// The window: how wide and high it is, and how far down.
+    pub window: (f32, f32),
+    pub scrolled: f32,
+    pub height: f32,
+    pub now: f64,
+    pub begun: f64,
+    /// When the timers want to be looked at.
+    pub wake: f64,
+    pub wishes: Vec<Wish>,
+    pub said: VecDeque<(String, String)>,
+    /// The page has been laid out, so that what has no place is not seen.
+    pub laid: bool,
+    /// Those who watch are to be told of what is seen.
+    pub look: bool,
+    /// Colours and sizes that the sheets name, and how large pictures are.
+    pub variables: BTreeMap<String, String>,
+    pub pictures: BTreeMap<Id, (u32, u32)>,
+    /// Scripts that have been put on the page: each, and whether it waits its turn.
+    pub scripts: Vec<(Id, bool)>,
+    pub address: String,
+    pub random: u64,
+}
+
+impl core::fmt::Debug for Page {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Page(version {})", self.version)
+    }
+}
+
+/// How much of what scripts say is kept.
+const MOST_SAID: usize = 200;
+
+impl Host for Page {
+    fn now(&mut self) -> f64 {
+        self.now
+    }
+    fn say(&mut self, level: &str, text: &str) {
+        if self.said.len() >= MOST_SAID {
+            self.said.pop_front();
+        }
+        let text: String = text.chars().take(2000).collect();
+        self.said.push_back((String::from(level), text));
+    }
+}
+
+impl Page {
+    pub fn new(now: f64) -> Self {
+        Page {
+            doc: NONE,
+            hooks: NONE,
+            protos: BTreeMap::new(),
+            list_proto: NONE,
+            names: BTreeSet::new(),
+            version: 1,
+            observed: false,
+            customs: false,
+            quiet: false,
+            asked: BTreeMap::new(),
+            asks: VecDeque::new(),
+            last_ask: 0,
+            written: BTreeSet::new(),
+            focus: NONE,
+            places: BTreeMap::new(),
+            window: (1280.0, 720.0),
+            scrolled: 0.0,
+            height: 0.0,
+            now,
+            begun: now,
+            wake: f64::INFINITY,
+            wishes: Vec::new(),
+            said: VecDeque::new(),
+            laid: false,
+            look: false,
+            variables: BTreeMap::new(),
+            pictures: BTreeMap::new(),
+            scripts: Vec::new(),
+            address: String::new(),
+            random: now.to_bits() ^ 0x5851_f42d_4c95_7f2d,
+        }
+    }
+
+    pub fn changed(&mut self) {
+        self.version += 1;
+    }
+
+    /// Names are few and used by many, so each is kept once.
+    pub fn name(&mut self, name: &str) -> Rc<str> {
+        if let Some(known) = self.names.get(name) {
+            return known.clone();
+        }
+        let new: Rc<str> = Rc::from(name);
+        if self.names.len() < 20_000 {
+            self.names.insert(new.clone());
+        }
+        new
+    }
+
+    /// What a new node is made after.
+    pub fn proto_of(&self, node: &Node) -> Id {
+        let known = |name: &str| self.protos.get(name).copied();
+        let found = match node.kind {
+            ELEMENT if node.drawn => known("#drawn"),
+            ELEMENT => known(&node.tag).or_else(|| known("#element")),
+            TEXT => known("#text"),
+            crate::nodes::NOTE => known("#comment"),
+            crate::nodes::DOCUMENT => known("#document"),
+            _ => known("#fragment"),
+        };
+        found.unwrap_or(NONE)
+    }
+}
+
+/// The page that `vm` runs the scripts of. There is always one.
+pub fn page(vm: &mut Vm) -> &mut Page {
+    let any: &mut dyn core::any::Any = &mut *vm.host;
+    any.downcast_mut().expect("the scripts are those of a page")
+}
+
+pub fn page_of(vm: &Vm) -> &Page {
+    let any: &dyn core::any::Any = &*vm.host;
+    any.downcast_ref().expect("the scripts are those of a page")
+}

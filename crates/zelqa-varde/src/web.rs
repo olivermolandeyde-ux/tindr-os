@@ -134,6 +134,7 @@ impl Page {
                 body.children.push(paragraph(NOT_BROUGHT));
             } else if let Some(to) = onward.filter(|_| words(&body.text_shown()).is_empty()) {
                 body.children.push(Node::Element(Element {
+                    key: 0,
                     tag: "a".to_string(),
                     attrs: alloc::vec![("href".to_string(), to)],
                     children: alloc::vec![Node::Text("Siden sender deg videre hit".to_string())],
@@ -965,6 +966,7 @@ fn drop_what_is_not_shown(el: &mut Element) {
 
 fn element(tag: &str, children: Vec<Node>) -> Node {
     Node::Element(Element {
+        key: 0,
         tag: tag.to_string(),
         attrs: Vec::new(),
         children,

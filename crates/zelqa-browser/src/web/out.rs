@@ -1341,6 +1341,7 @@ pub fn drawn_file(file: &[u8]) -> Option<Pix> {
         sheets.add(&style.text());
     }
     let node = |tag: &str, child: Element| Element {
+        key: 0,
         tag: tag.into(),
         attrs: Vec::new(),
         children: Vec::from([crate::html::Node::Element(child)]),

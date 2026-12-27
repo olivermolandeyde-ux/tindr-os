@@ -103,6 +103,7 @@ fn run(root: &Path, path: &Path, src: &str, m: &Meta, strict: bool) -> Result<()
     let said = Rc::new(RefCell::new(Vec::new()));
     let mut vm = Vm::new(Box::new(Said(said.clone())));
     vm.fuel = 3_000_000;
+    vm.room = 96 << 20;
     let global = vm.global;
     vm.method(global, "print", 1, |vm, a| {
         let v = vm.arg(a, 0);
@@ -296,7 +297,7 @@ fn main() {
     let root = PathBuf::from(args.first().map_or(".", String::as_str));
     if args.get(1).is_some_and(|a| a == "--worker") {
         let thread = std::thread::Builder::new()
-            .stack_size(512 << 20)
+            .stack_size(256 << 20)
             .spawn(move || worker(&root));
         let _ = thread.map(std::thread::JoinHandle::join);
         return;

@@ -56,6 +56,8 @@ pub enum Node {
 /// An element with uppercase-normalized tag name? No: tag names are lower-case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Element {
+    /// Its number where scripts have hold of it; 0 when none has.
+    pub key: u32,
     pub tag: String,
     pub attrs: Vec<(String, String)>,
     pub children: Vec<Node>,
@@ -212,7 +214,25 @@ fn is_space(b: u8) -> bool {
 /// Parses an HTML document. Unknown tags are kept as elements; malformed
 /// nesting is closed at the end of its parent.
 pub fn parse(input: &str) -> Result<Document, HtmlError> {
-    build(input, false)
+    build(input, false, false)
+}
+
+/// What comments are kept as, for scripts to find: an element with this name, whose first
+/// attribute says what is in it.
+pub const COMMENT: &str = "!--";
+
+/// As [`parse_page`], with all that scripts ask of a page: themselves, comments, and what
+/// is too long to be drawn.
+pub fn parse_whole(input: &str) -> Document {
+    let input = input.replace("\r\n", "\n").replace('\r', "\n");
+    build(&input, true, true).unwrap_or_else(|_| Document {
+        root: Element {
+            key: 0,
+            tag: String::from("#document"),
+            attrs: Vec::new(),
+            children: Vec::new(),
+        },
+    })
 }
 
 /// Parses a page as it is found out in the world. It never gives up: what is too big is
@@ -227,8 +247,9 @@ pub fn parse_page(input: &str) -> Document {
         }
         false => input,
     };
-    build(input, true).unwrap_or_else(|_| Document {
+    build(input, true, false).unwrap_or_else(|_| Document {
         root: Element {
+            key: 0,
             tag: String::from("#document"),
             attrs: Vec::new(),
             children: Vec::new(),
@@ -364,11 +385,20 @@ fn find_close(rest: &str, close: &str) -> Option<usize> {
     r.windows(c.len()).position(|w| w.eq_ignore_ascii_case(c))
 }
 
-fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
+fn build(input: &str, lenient: bool, whole: bool) -> Result<Document, HtmlError> {
+    let (most_attrs, most_name, most_text) = match whole {
+        true => (512, 256, usize::MAX),
+        false => (MAX_ATTRS, MAX_NAME, MAX_TEXT),
+    };
+    let longest = |key: &str, lenient: bool, value: &str| match whole {
+        true => MAX_STYLE * 4,
+        false => longest(key, lenient, value),
+    };
     let most_nodes = if lenient { MAX_PAGE_NODES } else { MAX_NODES };
     let bytes = input.as_bytes();
     let mut i = 0usize;
     let mut root = Element {
+        key: 0,
         tag: String::from("#document"),
         attrs: Vec::new(),
         children: Vec::new(),
@@ -404,6 +434,19 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                     }
                     return Err(HtmlError::Truncated);
                 };
+                if whole {
+                    let said = input[i + 2..i + 2 + end].strip_prefix("--").unwrap_or("");
+                    let comment = Element {
+                        key: 0,
+                        tag: String::from(COMMENT),
+                        attrs: Vec::from([(String::new(), String::from(said))]),
+                        children: Vec::new(),
+                    };
+                    let node = Node::Element(comment);
+                    if push_child(&mut stack, &mut root, node, &mut nodes).is_err() {
+                        break;
+                    }
+                }
                 i += 2 + end + 3;
                 continue;
             }
@@ -437,6 +480,7 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                     let mut again = Vec::new();
                     if lenient && stack[pos..].iter().all(marks) {
                         again.extend(stack[pos + 1..].iter().map(|el| Element {
+                            key: 0,
                             tag: el.tag.clone(),
                             attrs: el.attrs.clone(),
                             children: Vec::new(),
@@ -455,6 +499,7 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                 } else if name == "p" && lenient {
                     // The end of one that is not open is an empty one.
                     let empty = Element {
+                        key: 0,
                         tag: name,
                         attrs: Vec::new(),
                         children: Vec::new(),
@@ -472,7 +517,7 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
             while j < bytes.len() && is_name_char(bytes[j]) {
                 j += 1;
             }
-            if j == name_start || j - name_start > MAX_NAME {
+            if j == name_start || j - name_start > most_name {
                 if !lenient {
                     return Err(HtmlError::BadName);
                 }
@@ -518,7 +563,7 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                 while i < bytes.len() && is_name_char(bytes[i]) {
                     i += 1;
                 }
-                if i == start || i - start > MAX_NAME {
+                if i == start || i - start > most_name {
                     if !lenient {
                         return Err(HtmlError::BadName);
                     }
@@ -583,7 +628,7 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                         }
                     }
                 }
-                if attrs.len() >= MAX_ATTRS {
+                if attrs.len() >= most_attrs {
                     if lenient {
                         continue;
                     }
@@ -597,6 +642,7 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
             // All that follows is text, as it stands: there is no end tag.
             if tag == "plaintext" {
                 let mut pre = Element {
+                    key: 0,
                     tag: String::from("pre"),
                     attrs: Vec::new(),
                     children: Vec::new(),
@@ -619,6 +665,7 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
             let raw = is_raw(&tag) || area;
             let void = is_void(&tag);
             let element = Element {
+                key: 0,
                 tag: tag.clone(),
                 attrs,
                 children: Vec::new(),
@@ -643,7 +690,8 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                     None => return Err(HtmlError::Truncated),
                 };
                 let mut text = &input[i..i + end];
-                if lenient {
+                if whole {
+                } else if lenient {
                     // Scripts are never run here, so there is no reason to keep them.
                     text = if tag == "script" {
                         ""
@@ -706,7 +754,7 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
             }
             // A very long text is kept as several pieces, divided between words.
             while !rest.is_empty() {
-                let mut piece = cut(rest, MAX_TEXT);
+                let mut piece = cut(rest, most_text);
                 if piece.len() < rest.len()
                     && let Some(space) = piece.rfind(char::is_whitespace)
                     && space > 0

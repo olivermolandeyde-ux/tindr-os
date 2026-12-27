@@ -1265,6 +1265,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "zelqa-page"
+version = "0.0.1"
+dependencies = [
+ "zelqa-browser",
+ "zelqa-js",
+]
+
+[[package]]
 name = "zelqa-paging"
 version = "0.0.1"
 

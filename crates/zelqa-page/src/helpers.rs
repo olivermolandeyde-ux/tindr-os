@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The rest of what the machine's own scripts can ask of it: of the window, of fields, of
+//! time and of the web.
+
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use zelqa_js::{Args, Fault, Id, Kind, NONE, Native, Res, Text, Value, Vm};
+
+use crate::hook;
+use crate::nodes::{self, node, node_mut, string_arg};
+use crate::state::{Ask, Wish, page, page_of};
+
+/// What the browser says it is.
+const AGENT: &str = "Mozilla/5.0 (ZELQA) ZELQA/1.0 Nett/1.0";
+/// The most that waits to be fetched at once.
+const MOST_ASKS: usize = 2000;
+
+fn num(v: f32) -> Value {
+    Value::Num(f64::from(v))
+}
+
+fn node_of(vm: &Vm, a: Args, at: usize) -> Id {
+    match vm.arg(a, at) {
+        Value::Obj(id) if node(vm, id).is_some() => id,
+        _ => NONE,
+    }
+}
+
+fn wish(vm: &mut Vm, wish: Wish) -> Res {
+    page(vm).wishes.push(wish);
+    Ok(Value::Undef)
+}
+
+/// The bytes of a `Uint8Array`.
+fn bytes_of(vm: &Vm, v: &Value) -> Vec<u8> {
+    if let Value::Obj(id) = v
+        && let Kind::Typed(t) = &vm.heap.obj(*id).kind
+        && let Kind::Buffer(b) = &vm.heap.obj(t.buffer).kind
+    {
+        return b[t.from..t.from + t.len].to_vec();
+    }
+    Vec::new()
+}
+
+/// A `Uint8Array` of these.
+pub fn bytes(vm: &mut Vm, all: Vec<u8>) -> Res {
+    let key = vm.key("Uint8Array");
+    let global = Value::Obj(vm.global);
+    let maker = vm.get(&global, key)?;
+    vm.need(all.len())?;
+    let buffer = vm.make(vm.p.buffer, Kind::Buffer(all));
+    vm.construct(&maker, &[Value::Obj(buffer)], &maker)
+}
+
+fn list_of(vm: &mut Vm, all: &[f32]) -> Value {
+    let all = all.iter().map(|&v| num(v)).collect();
+    vm.list(all)
+}
+
+const ALL: &[(&str, u32, Native)] = &[
+    ("common", 1, |vm, a| {
+        if let Value::Obj(proto) = vm.arg(a, 0) {
+            nodes::common(vm, proto);
+        }
+        Ok(Value::Undef)
+    }),
+    ("lists", 1, |vm, a| {
+        if let Value::Obj(proto) = vm.arg(a, 0) {
+            vm.hold(Value::Obj(proto));
+            page(vm).list_proto = proto;
+        }
+        Ok(Value::Undef)
+    }),
+    ("proto", 2, |vm, a| {
+        let name = string_arg(vm, a, 0)?;
+        if let Value::Obj(proto) = vm.arg(a, 1) {
+            vm.hold(Value::Obj(proto));
+            page(vm).protos.insert(Rc::from(name), proto);
+        }
+        Ok(Value::Undef)
+    }),
+    ("document", 0, |vm, _| {
+        let doc = page(vm).doc;
+        let proto = page(vm).protos.get("#document").copied();
+        vm.heap.obj_mut(doc).proto = proto.unwrap_or(NONE);
+        Ok(Value::Obj(doc))
+    }),
+    ("agent", 0, |vm, _| Ok(vm.text(AGENT))),
+    ("now", 0, |vm, _| Ok(Value::Num(page(vm).now))),
+    ("begun", 0, |vm, _| Ok(Value::Num(page(vm).begun))),
+    ("wake", 1, |vm, a| {
+        let at = vm.arg(a, 0);
+        let at = vm.to_num(&at)?;
+        page(vm).look |= at == 0.0;
+        Ok(Value::Undef)
+    }),
+    ("observed", 1, |vm, a| {
+        page(vm).observed = vm.truthy(&vm.arg(a, 0));
+        Ok(Value::Undef)
+    }),
+    ("customs", 0, |vm, _| {
+        page(vm).customs = true;
+        Ok(Value::Undef)
+    }),
+    ("isQuiet", 0, |vm, _| Ok(Value::Bool(page(vm).quiet))),
+    ("script", 2, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let ordered = vm.truthy(&vm.arg(a, 1));
+        if id != NONE {
+            crate::load::found(vm, id, ordered)?;
+        }
+        Ok(Value::Undef)
+    }),
+    ("place", 1, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let place = page(vm).places.get(&id).copied();
+        Ok(match place {
+            Some(place) => list_of(vm, &place),
+            None => Value::Null,
+        })
+    }),
+    ("under", 2, |vm, a| {
+        let (x, y) = (vm.arg(a, 0), vm.arg(a, 1));
+        let (x, y) = (vm.to_num(&x)? as f32, vm.to_num(&y)? as f32);
+        // The last of those that are there is the innermost.
+        let within = |p: &[f32; 4]| x >= p[0] && y >= p[1] && x < p[0] + p[2] && y < p[1] + p[3];
+        let mut found = NONE;
+        let mut best = f32::INFINITY;
+        for (&id, place) in &page_of(vm).places {
+            let size = place[2] * place[3];
+            if within(place) && size <= best && node(vm, id).is_some() {
+                (found, best) = (id, size);
+            }
+        }
+        Ok(if found == NONE { Value::Null } else { Value::Obj(found) })
+    }),
+    ("isLaid", 0, |vm, _| Ok(Value::Bool(page(vm).laid))),
+    ("view", 0, |vm, _| {
+        let p = page(vm);
+        let all = [p.window.0, p.window.1, p.scrolled, p.height];
+        Ok(list_of(vm, &all))
+    }),
+    ("scroll", 1, |vm, a| {
+        let to = vm.arg(a, 0);
+        let to = vm.to_num(&to)?;
+        wish(vm, Wish::Scroll(to.clamp(0.0, 1e7) as i32))
+    }),
+    ("media", 1, |vm, a| {
+        let asked = string_arg(vm, a, 0)?;
+        let (w, h) = page(vm).window;
+        let is = zelqa_browser::web::sheet::window_is(&asked, w, h);
+        Ok(Value::Bool(is))
+    }),
+    ("variable", 1, |vm, a| {
+        let name = string_arg(vm, a, 0)?;
+        let v = page(vm).variables.get(&name).cloned();
+        Ok(v.map_or(Value::Null, |v| Value::Str(Text::from(v))))
+    }),
+    ("pixels", 1, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let size = page(vm).pictures.get(&id).copied();
+        Ok(match size {
+            Some((w, h)) => list_of(vm, &[w as f32, h as f32]),
+            None => Value::Null,
+        })
+    }),
+    ("focus", 1, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let was = core::mem::replace(&mut page(vm).focus, id);
+        let how = vm.object();
+        for (id, kind) in [(was, "blur"), (id, "focus")] {
+            if id != NONE {
+                let kind = vm.text(kind);
+                hook(vm, "user", &[Value::Obj(id), kind, Value::Obj(how)])?;
+            }
+        }
+        wish(vm, Wish::Focus(if id == NONE { 0 } else { id }))
+    }),
+    ("focused", 0, |vm, _| {
+        let id = page(vm).focus;
+        Ok(match nodes::is_connected(vm, id) {
+            true => Value::Obj(id),
+            false => Value::Null,
+        })
+    }),
+    ("value", 1, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let v = node(vm, id).and_then(|n| n.value.clone());
+        Ok(v.map_or(Value::Null, Value::Str))
+    }),
+    ("setValue", 2, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let v = match vm.arg(a, 1) {
+            Value::Null => None,
+            v => Some(vm.to_text(&v)?),
+        };
+        if let Some(n) = node_mut(vm, id) {
+            n.value = v;
+            page(vm).written.insert(id);
+            page(vm).changed();
+        }
+        Ok(Value::Undef)
+    }),
+    ("ticked", 1, |vm, a| {
+        let id = node_of(vm, a, 0);
+        Ok(node(vm, id).and_then(|n| n.on).map_or(Value::Null, Value::Bool))
+    }),
+    ("setTicked", 2, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let on = match vm.arg(a, 1) {
+            Value::Null => None,
+            v => Some(vm.truthy(&v)),
+        };
+        if let Some(n) = node_mut(vm, id) {
+            n.on = on;
+            page(vm).written.insert(id);
+            page(vm).changed();
+        }
+        Ok(Value::Undef)
+    }),
+    ("send", 2, |vm, a| {
+        let form = vm.arg(a, 0);
+        let body = hook(vm, "pay", &[form.clone(), vm.arg(a, 1)])?;
+        let body = vm.to_string(&body)?;
+        let (action, method) = (vm.key("action"), vm.key("method"));
+        let action = vm.get(&form, action)?;
+        let action = vm.to_string(&action)?;
+        let method = vm.get(&form, method)?;
+        let post = vm.to_string(&method)? == "post";
+        wish(vm, Wish::Send(action, post, body))
+    }),
+    ("go", 2, |vm, a| {
+        let to = string_arg(vm, a, 0)?;
+        let instead = vm.truthy(&vm.arg(a, 1));
+        wish(vm, Wish::Go(to, instead))
+    }),
+    ("at", 1, |vm, a| {
+        let to = string_arg(vm, a, 0)?;
+        page(vm).address = to;
+        Ok(Value::Undef)
+    }),
+    ("ask", 5, |vm, a| {
+        let (method, url) = (string_arg(vm, a, 0)?, string_arg(vm, a, 1)?);
+        let flat = zelqa_js::items(vm, &vm.arg(a, 2))?;
+        let mut words: Vec<String> = Vec::new();
+        for v in &flat {
+            words.push(vm.to_string(v)?);
+        }
+        let headers = words.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone()));
+        let headers = headers.collect();
+        let body = bytes_of(vm, &vm.arg(a, 3));
+        ask(vm, method, url, headers, body).map(|n| Value::Num(f64::from(n)))
+    }),
+    ("toBytes", 1, |vm, a| {
+        let text = string_arg(vm, a, 0)?;
+        bytes(vm, text.into_bytes())
+    }),
+    ("fromBytes", 1, |vm, a| {
+        let all = bytes_of(vm, &vm.arg(a, 0));
+        let all = all.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&all);
+        let text = String::from_utf8_lossy(all);
+        Ok(vm.text(&text))
+    }),
+    ("random", 1, |vm, a| {
+        if let Value::Obj(id) = vm.arg(a, 0)
+            && let Kind::Typed(t) = vm.heap.obj(id).kind
+        {
+            let mut all = Vec::with_capacity(t.len);
+            while all.len() < t.len {
+                let p = page(vm);
+                // SplitMix64, begun from the clock and the system's own random numbers.
+                p.random = p.random.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = p.random;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                all.extend((z ^ (z >> 31)).to_le_bytes());
+            }
+            if let Kind::Buffer(b) = &mut vm.heap.obj_mut(t.buffer).kind {
+                b[t.from..t.from + t.len].copy_from_slice(&all[..t.len]);
+            }
+        }
+        Ok(Value::Undef)
+    }),
+];
+
+/// Asks for something on the web; the number the answer comes by.
+pub fn ask(
+    vm: &mut Vm,
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+) -> Res<u32> {
+    let p = page(vm);
+    if p.asks.len() >= MOST_ASKS {
+        return Err(Fault::Stop("script asked too much of the web"));
+    }
+    p.last_ask += 1;
+    let number = p.last_ask;
+    p.asks.push_back(Ask {
+        number,
+        method,
+        url,
+        headers,
+        body,
+    });
+    Ok(number)
+}
+
+pub fn set_up(vm: &mut Vm, helper: Id) {
+    for (name, length, run) in ALL {
+        vm.method(helper, name, *length, *run);
+    }
+}
