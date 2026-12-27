@@ -57,6 +57,13 @@ Mens lange tester kjører, gjør annet arbeid i en egen kopi (`git worktree`), s
 ikke forstyrres. Tar en oppgave slutt, ta neste fra planen. Regelen over om hovedkvarteret
 gjelder fortsatt.
 
+**Natt til 27. desember (Olivers ord):** «Skal sove nå så ikke slutt og jobb … du skal bare
+jobbe videre selvom det ikke er noe og gjøre så finner du noe». Avslutt aldri en runde mens
+han sover. Venter du på tester eller en vurdering, gjør noe annet imens (egen `git
+worktree`). Er planen tom, finn nytt arbeid selv: svakheter i nettleseren, tester, fart,
+utseende, neste punkt i `docs/nett-plan.md`. Rekkefølgen nå: skjemaer til karakter 5, så
+Surfy, så JavaScript (si fra om bytte til Opus), så én prøve på HP-en.
+
 **Olivers server i Azure (Surfy):** bare legg til Surfy sine egne ting. Aldri fjern,
 omstart eller endre noe annet som ligger der. Innlogging skjer i GitHub-jobben
 `.github/workflows/surfy.yml` med hemmeligheter Oliver selv legger inn; skymiljøet kan ikke
