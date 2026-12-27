@@ -3013,3 +3013,11 @@ klikk på etiketten til en valgliste bytter ikke verdi; tastaturfokus vises med 
 `:focus`, `:focus-visible` og `:focus-within` virker; test for klikk utenfor feltene. Ny
 vurdering gjenstår.
 
+## 2026-12-27: skjemaer, niende vurdering
+
+Fersk underagent (commit dcd33de): utseende og bruk 3, kode og tester 4. Alvorlig funn:
+Enter i et felt som bare delvis syntes, stoppet nettleserappen (indeks utenfor grensen
+etter at skjemaet var sendt). Rettet og testet for flere plasseringer, med GET og POST;
+testen feiler uten rettelsen. Også rettet: tekstområder fyller rutene i et rutenett; test
+for at siden ruller videre når et tekstområde er i bunn. Ny vurdering gjenstår.
+

@@ -7230,3 +7230,58 @@ fn tab_shows_where_it_is_on_a_box_and_a_button() {
     let at_button = blue(&mut b);
     assert!(at_box > 40 && at_button > at_box, "{at_box} {at_button}");
 }
+
+#[test]
+fn enter_in_a_field_that_is_partly_or_not_at_all_in_view_sends_and_stops_nothing() {
+    let filler = "<p>rad</p>".repeat(60);
+    for over in [0, 500, 520, 535, 545, 700] {
+        for method in ["get", "post"] {
+            let page = format!(
+                "<div style='height:{over}px'></div><form action='/s' method={method}>\
+                 <input name=q></form>{filler}"
+            );
+            let mut b = with_page(&page);
+            let i = b.first(Kind::Web);
+            let r = b.app.layout.rects[i];
+            let id = b.nodes()[i].id;
+            // Gone to by the keyboard, and then turned away from.
+            b.key(Key::Tab);
+            b.write("hei");
+            b.app.input(Input::Scroll {
+                x: r.x + 300,
+                y: r.y + 100,
+                dy: if over < 100 { 900 } else { -900 },
+            });
+            settle(&mut b);
+            b.key(Key::Enter);
+            settle(&mut b);
+            assert_eq!(b.app.stopped(), None, "{over} {method}");
+            let disk = b.machine.0.borrow();
+            let asked = disk.fetches.last().cloned().unwrap_or_default();
+            let want = match method {
+                "get" => "http://fjell.no/s?q=hei",
+                _ => "http://fjell.no/s",
+            };
+            assert_eq!(asked, want, "{over} {method} {id}");
+        }
+    }
+}
+
+#[test]
+fn an_area_turned_to_its_end_lets_the_page_turn_on() {
+    let lines: String = (0..40).map(|n| format!("linje{n}\n")).collect();
+    let filler = "<p>rad</p>".repeat(60);
+    let mut b = with_page(&format!("<textarea rows=4>{lines}</textarea>{filler}"));
+    let i = b.first(Kind::Web);
+    let (r, id) = (b.app.layout.rects[i], b.nodes()[i].id);
+    for _ in 0..4 {
+        b.app.input(Input::Scroll {
+            x: r.x + 40,
+            y: r.y + 30,
+            dy: 400,
+        });
+        settle(&mut b);
+    }
+    let gone = b.app.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+    assert!(gone > 300, "{gone}");
+}

@@ -1014,7 +1014,7 @@ impl App {
             0 => (self.whole, Rect::new(0, 0, w, h)),
             id => {
                 let i = self.host.tree.find(id)?;
-                (reach_of(&self.layout, Some(i)), self.layout.rects[i])
+                (reach_of(&self.layout, Some(i)), *self.layout.rects.get(i)?)
             }
         };
         (reach > 0).then_some((reach, r))
@@ -1640,8 +1640,12 @@ impl App {
         let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
         let on = self.link.filter(|l| l.0 == id).map(|l| l.1);
         if let Some(did) = page.key(key) {
+            // A form that is sent leaves this page: there is nothing to scroll to.
+            let stays = !matches!(did, Did::Sent { .. });
             self.did(id, did);
-            self.show_field(&page, width, id, r);
+            if stays {
+                self.show_field(&page, width, id, r);
+            }
             return true;
         }
         let at_field = || {

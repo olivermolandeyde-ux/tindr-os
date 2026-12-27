@@ -3970,3 +3970,10 @@ fn what_has_the_keyboard_is_ringed_unless_the_page_says_no() {
         assert!(!ring("*:focus { outline: none }", field), "{field}");
     }
 }
+
+#[test]
+fn an_area_of_no_size_fills_its_grid_cell_too() {
+    let body = "<div style='display:grid;grid-template-columns:1fr;width:190px'><textarea></textarea></div>";
+    let (shown, _) = typed(body, |_, _| {});
+    assert_eq!(shown.layout.interactive[0].rect.w, 190);
+}
