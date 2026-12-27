@@ -4,7 +4,9 @@
 //! The heap is one contiguous virtual range that grows through a [`Grow`]
 //! callback (in user space, `SYS_HEAP_GROW`; on the host, a test buffer). Blocks
 //! carry a 32-byte header with a boundary-tag `prev_size` in every following
-//! block, so freeing coalesces with both neighbours. Payloads are 16-byte
+//! block, so freeing coalesces with both neighbours. Free blocks are kept in lists by
+//! size, so that the time to allocate does not grow with the number of blocks: a page of
+//! a browser holds hundreds of thousands. Payloads are 16-byte
 //! aligned; larger alignments are refused (the Rust programs and the C library
 //! need at most 16). The allocator itself is not thread-safe; callers wrap it
 //! in a lock.
@@ -27,6 +29,23 @@ pub const ALIGN: usize = 16;
 const MAGIC: u64 = 0x5449_4e44_5241_4c4c;
 /// Page size assumed for grow requests.
 const PAGE: usize = 4096;
+/// Lists of free blocks: one for each size below [`EXACT`], then four for each power
+/// of two.
+const BINS: usize = 192;
+/// Blocks smaller than this have a list for their size alone.
+const EXACT: usize = 1024;
+/// How many of a list's blocks are tried before a larger list is taken from.
+const TRIES: usize = 32;
+
+/// The list a free block of `size` bytes is in.
+fn bin_of(size: usize) -> usize {
+    if size < EXACT {
+        return size / ALIGN;
+    }
+    let power = (usize::BITS - 1 - size.leading_zeros()) as usize;
+    let quarter = (size >> (power - 2)) & 3;
+    (EXACT / ALIGN + (power - 10) * 4 + quarter).min(BINS - 1)
+}
 
 /// Grows the heap by `pages` zeroed pages and returns the start address of the
 /// new area. The area must start exactly at the current heap end (the first
@@ -59,6 +78,15 @@ pub struct Heap<G: Grow> {
     grower: G,
     base: u64,
     end: u64,
+    /// The block that ends at `end`.
+    last: u64,
+    /// The first free block of each list, or 0.
+    bins: [u64; BINS],
+    /// Which lists hold anything, a bit for each.
+    holding: [u64; BINS / 64],
+    /// Free blocks looked at, to show that there are not many.
+    #[cfg(test)]
+    looked: usize,
 }
 
 impl<G: Grow> core::fmt::Debug for Heap<G> {
@@ -76,6 +104,11 @@ impl<G: Grow> Heap<G> {
             grower,
             base: 0,
             end: 0,
+            last: 0,
+            bins: [0; BINS],
+            holding: [0; BINS / 64],
+            #[cfg(test)]
+            looked: 0,
         }
     }
 
@@ -131,6 +164,80 @@ impl<G: Grow> Heap<G> {
         unsafe { core::ptr::write(at as *mut Header, h) };
     }
 
+    /// The next and previous free blocks of the list, kept where the payload was.
+    fn links(at: u64) -> (u64, u64) {
+        // SAFETY: a free block has room for two words after its header, and only this
+        // type writes there while it is free.
+        unsafe { core::ptr::read((at + HEADER as u64) as *const (u64, u64)) }
+    }
+
+    fn set_links(at: u64, links: (u64, u64)) {
+        // SAFETY: as in `links`.
+        unsafe { core::ptr::write((at + HEADER as u64) as *mut (u64, u64), links) };
+    }
+
+    /// Puts a free block first in its list.
+    fn list(&mut self, at: u64, size: usize) {
+        let bin = bin_of(size);
+        let next = self.bins[bin];
+        Self::set_links(at, (next, 0));
+        if next != 0 {
+            Self::set_links(next, (Self::links(next).0, at));
+        }
+        self.bins[bin] = at;
+        self.holding[bin / 64] |= 1 << (bin % 64);
+    }
+
+    /// Takes a free block out of its list.
+    fn unlist(&mut self, at: u64, size: usize) {
+        let bin = bin_of(size);
+        let (next, prev) = Self::links(at);
+        if prev != 0 {
+            Self::set_links(prev, (next, Self::links(prev).1));
+        } else {
+            self.bins[bin] = next;
+        }
+        if next != 0 {
+            Self::set_links(next, (Self::links(next).0, prev));
+        }
+        if self.bins[bin] == 0 {
+            self.holding[bin / 64] &= !(1 << (bin % 64));
+        }
+    }
+
+    /// The first of at most `most` blocks of a list that holds `total` bytes.
+    fn fitting(&mut self, bin: usize, total: usize, most: usize) -> Option<u64> {
+        let mut at = self.bins[bin];
+        for _ in 0..most {
+            if at == 0 {
+                break;
+            }
+            #[cfg(test)]
+            {
+                self.looked += 1;
+            }
+            if self.header(at)?.size as usize >= total {
+                return Some(at);
+            }
+            at = Self::links(at).0;
+        }
+        None
+    }
+
+    /// The first list after `bin` that holds anything: each block in it is larger
+    /// than any that belongs in `bin`.
+    fn larger(&self, bin: usize) -> Option<usize> {
+        let mut from = bin + 1;
+        while from < BINS {
+            let left = self.holding[from / 64] >> (from % 64);
+            if left != 0 {
+                return Some(from + left.trailing_zeros() as usize);
+            }
+            from = (from / 64 + 1) * 64;
+        }
+        None
+    }
+
     /// Maps at least `bytes` more (or a first region) and appends it to the heap.
     /// Called only when `try_alloc` could not satisfy a request from existing space.
     fn ensure(&mut self, bytes: usize) -> bool {
@@ -143,42 +250,34 @@ impl<G: Grow> Heap<G> {
         if self.base == 0 {
             self.base = start;
             self.end = start + new_size as u64;
+            self.last = start;
             self.write_header(start, Header::new(new_size, 0, true));
+            self.list(start, new_size);
             return true;
         }
         if start != self.end {
             return false;
         }
         let old_end = self.end;
-        let last = self.last_block();
-        let Some(last_h) = last.and_then(|at| self.header(at).map(|h| (at, h))) else {
+        let last = self.last;
+        let Some(last_h) = self.header(last) else {
             return false;
         };
         self.end = old_end + new_size as u64;
-        if last_h.1.free != 0 {
+        if last_h.free != 0 {
+            let size = last_h.size as usize;
+            self.unlist(last, size);
             self.write_header(
-                last_h.0,
-                Header::new(
-                    last_h.1.size as usize + new_size,
-                    last_h.1.prev_size as usize,
-                    true,
-                ),
+                last,
+                Header::new(size + new_size, last_h.prev_size as usize, true),
             );
+            self.list(last, size + new_size);
         } else {
-            self.write_header(old_end, Header::new(new_size, last_h.1.size as usize, true));
+            self.write_header(old_end, Header::new(new_size, last_h.size as usize, true));
+            self.last = old_end;
+            self.list(old_end, new_size);
         }
         true
-    }
-
-    fn last_block(&self) -> Option<u64> {
-        let mut at = self.base;
-        let mut last = None;
-        while at < self.end {
-            let h = self.header(at)?;
-            last = Some(at);
-            at += h.size;
-        }
-        if at == self.end { last } else { None }
     }
 
     /// Allocates `size` bytes aligned to `align` (1..=16). Returns null on failure.
@@ -205,32 +304,45 @@ impl<G: Grow> Heap<G> {
     }
 
     fn try_alloc(&mut self, total: usize) -> Option<*mut u8> {
-        let mut at = self.base;
-        while at < self.end {
-            let h = self.header(at)?;
-            let block_size = h.size as usize;
-            if h.free != 0 && block_size >= total {
-                let rest = block_size - total;
-                let take = if rest >= MIN_BLOCK { total } else { block_size };
-                if rest >= MIN_BLOCK {
-                    let next_at = at + take as u64;
-                    self.write_header(next_at, Header::new(rest, take, true));
-                    if next_at + (rest as u64) < self.end
-                        && let Some(mut after) = self.header(next_at + rest as u64)
-                    {
-                        after.prev_size = rest as u64;
-                        self.write_header(next_at + rest as u64, after);
-                    }
-                }
-                self.write_header(at, Header::new(take, h.prev_size as usize, false));
-                let ptr = (at + HEADER as u64) as *mut u8;
-                // SAFETY: `ptr` is inside the grown heap and the block is live.
-                unsafe { core::ptr::write_bytes(ptr, 0, take - HEADER) };
-                return Some(ptr);
+        let bin = bin_of(total);
+        let at = match self.fitting(bin, total, TRIES) {
+            Some(at) => at,
+            None => match self.larger(bin) {
+                Some(larger) => self.bins[larger],
+                // Before more is asked for, all of the list is looked through.
+                None => self.fitting(bin, total, usize::MAX)?,
+            },
+        };
+        let h = self.header(at)?;
+        let block_size = h.size as usize;
+        self.unlist(at, block_size);
+        let rest = block_size - total;
+        let take = if rest >= MIN_BLOCK { total } else { block_size };
+        if rest >= MIN_BLOCK {
+            let next_at = at + take as u64;
+            self.write_header(next_at, Header::new(rest, take, true));
+            self.follows(next_at, rest);
+            self.list(next_at, rest);
+            if self.last == at {
+                self.last = next_at;
             }
-            at += block_size as u64;
         }
-        None
+        self.write_header(at, Header::new(take, h.prev_size as usize, false));
+        let ptr = (at + HEADER as u64) as *mut u8;
+        // SAFETY: `ptr` is inside the grown heap and the block is live.
+        unsafe { core::ptr::write_bytes(ptr, 0, take - HEADER) };
+        Some(ptr)
+    }
+
+    /// Tells the block after the one of `size` bytes at `at` how long that one is.
+    fn follows(&mut self, at: u64, size: usize) {
+        let next_at = at + size as u64;
+        if next_at < self.end
+            && let Some(mut next) = self.header(next_at)
+        {
+            next.prev_size = size as u64;
+            self.write_header(next_at, next);
+        }
     }
 
     /// [`Self::alloc`] for alignments above [`ALIGN`], as some libraries ask for. What
@@ -299,56 +411,40 @@ impl<G: Grow> Heap<G> {
         if h.free != 0 {
             return;
         }
-        let mut cur_at = at;
-        let mut cur = h;
-        cur.free = 1;
+        let mut at = at;
+        let mut size = h.size as usize;
+        let mut prev_size = h.prev_size as usize;
         // Merge with the next block if it is free.
-        let next_at = cur_at + cur.size;
+        let next_at = at + size as u64;
         if next_at < self.end
             && let Some(next) = self.header(next_at)
             && next.free != 0
         {
-            cur.size += next.size;
-            self.write_header(
-                cur_at,
-                Header::new(cur.size as usize, cur.prev_size as usize, true),
-            );
-            let after = next_at + next.size;
-            if after < self.end
-                && let Some(mut h_after) = self.header(after)
-            {
-                h_after.prev_size = cur.size;
-                self.write_header(after, h_after);
+            self.unlist(next_at, next.size as usize);
+            size += next.size as usize;
+            if self.last == next_at {
+                self.last = at;
             }
         }
         // Merge with the previous block if it is free.
-        let prev_size = cur.prev_size as usize;
-        if prev_size >= MIN_BLOCK && cur_at >= self.base + prev_size as u64 {
-            let prev_at = cur_at - prev_size as u64;
+        if prev_size >= MIN_BLOCK && at >= self.base + prev_size as u64 {
+            let prev_at = at - prev_size as u64;
             if let Some(prev) = self.header(prev_at)
                 && prev.free != 0
                 && prev.size as usize == prev_size
             {
-                let merged = prev.size + cur.size;
-                self.write_header(
-                    prev_at,
-                    Header::new(merged as usize, prev.prev_size as usize, true),
-                );
-                let after = prev_at + merged;
-                if after < self.end
-                    && let Some(mut h_after) = self.header(after)
-                {
-                    h_after.prev_size = merged;
-                    self.write_header(after, h_after);
+                self.unlist(prev_at, prev_size);
+                size += prev_size;
+                prev_size = prev.prev_size as usize;
+                if self.last == at {
+                    self.last = prev_at;
                 }
-                cur_at = prev_at;
-                cur = Header::new(merged as usize, prev.prev_size as usize, true);
+                at = prev_at;
             }
         }
-        self.write_header(
-            cur_at,
-            Header::new(cur.size as usize, cur.prev_size as usize, true),
-        );
+        self.write_header(at, Header::new(size, prev_size, true));
+        self.follows(at, size);
+        self.list(at, size);
     }
 
     /// Reallocates `ptr` to `new_size`. Copies the old payload bytes up to the
@@ -551,6 +647,56 @@ mod tests {
             f.heap.dealloc(b);
             assert_eq!(f.heap.used_bytes(), 0);
             assert!(f.heap.alloc(64, 32).is_null());
+        }
+    }
+
+    #[test]
+    fn many_blocks_do_not_make_each_one_dearer() {
+        let mut f = Fixture::new();
+        let mut live = Vec::new();
+        // SAFETY: pointers come from the heap and are freed once.
+        unsafe {
+            for n in 0..8000 {
+                live.push(f.heap.alloc(16 + n % 5 * 16, 16));
+            }
+            assert!(live.iter().all(|p| !p.is_null()));
+            // Every other one is given back, so that there are thousands of holes.
+            for &p in live.iter().step_by(2) {
+                f.heap.dealloc(p);
+            }
+            f.heap.looked = 0;
+            for n in 0..4000 {
+                assert!(!f.heap.alloc(16 + n % 7 * 16, 16).is_null());
+            }
+        }
+        assert!(f.heap.looked <= 8000, "{}", f.heap.looked);
+    }
+
+    #[test]
+    fn a_block_in_a_shared_list_is_found_behind_smaller_ones() {
+        let mut f = Fixture::new();
+        // SAFETY: pointers come from the heap and are freed once.
+        unsafe {
+            // 1040 and 1200 bytes with their headers share a list.
+            let large = f.heap.alloc(1168, 16);
+            let mut small = Vec::new();
+            let mut kept = Vec::new();
+            for _ in 0..40 {
+                kept.push(f.heap.alloc(16, 16));
+                small.push(f.heap.alloc(1008, 16));
+            }
+            kept.push(f.heap.alloc(16, 16));
+            // All that is left is taken, so that nothing larger is to be had.
+            let rest = f.heap.header(f.heap.last).unwrap().size as usize;
+            let filled = f.heap.alloc(rest - HEADER, 16);
+            assert!(!filled.is_null());
+            let end = f.heap.end();
+            f.heap.dealloc(large);
+            for p in small {
+                f.heap.dealloc(p);
+            }
+            assert_eq!(f.heap.alloc(1168, 16), large);
+            assert_eq!(f.heap.end(), end);
         }
     }
 
