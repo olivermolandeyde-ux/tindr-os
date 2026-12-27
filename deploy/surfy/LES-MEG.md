@@ -20,11 +20,13 @@ Du gjør dette én gang:
    **New branch**, kall den `surfy-deploy` og velg kilden `claude/ui-grunnmur`. Da starter
    jobben. Ingenting installeres før du gjør dette. Skal du installere på nytt senere,
    sletter du grenen `surfy-deploy` og lager den igjen.
-4. Vil du nå søket utenfra, må port 8088 åpnes i Azure: velg maskinen, **Networking**,
-   **Add inbound port rule**, port 8088, TCP.
+4. Surfy lytter på port 8088. Ikke åpne den porten utenfra. Hos deg står en
+   HTTPS-tjener foran, og adressen er `https://surfy.konfidensiell.no`.
 
-5. I ZELQA: åpne Nett, skriv `http://SERVERENS-ADRESSE:8088`, og trykk på stjerna. Siden
-   lagres som snarveien «Surfy», og søk går til din egen server i stedet for DuckDuckGo.
+5. ZELQA søker der av seg selv og har den som snarveien «Surfy».
+
+Oppdaterer du Surfy senere, vises nye ikoner og utdrag først når alle nettstedene er
+lest på nytt, det kan ta en halvtime.
 
 Jobben lager bare `/opt/surfy`, `/var/lib/surfy` og tjenesten `surfy`. Den stopper uten å
 endre noe hvis et av navnene eller porten er i bruk. Ingenting annet fjernes, omstartes

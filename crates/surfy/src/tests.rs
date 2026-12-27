@@ -795,3 +795,14 @@ fn a_picture_sent_on_to_another_site_is_not_taken() {
     // It was followed there, so only the check of where it came from kept it out.
     assert!(*other.lock().unwrap() > 0);
 }
+
+#[test]
+fn a_bitmap_that_claims_to_be_huge_is_refused_without_harm() {
+    for side in [257u32, 1 << 16, 1 << 30, u32::MAX] {
+        let mut file = icon_of_rows(4, 32, &[], &[1, 2, 3, 255].repeat(16));
+        // The width and height in the bitmap's own header.
+        file[26..30].copy_from_slice(&side.to_le_bytes());
+        file[30..34].copy_from_slice(&side.saturating_mul(2).to_le_bytes());
+        assert_eq!(crate::icon::png_of(&file), None, "{side}");
+    }
+}
