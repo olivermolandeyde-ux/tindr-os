@@ -464,6 +464,24 @@ fn tcp_window_backpressure_and_window_update() {
 }
 
 #[test]
+fn room_made_by_reading_is_told_though_the_window_was_not_shut() {
+    let mut h = Harness::new(v4_sock(42001), v4_sock(80), 8192);
+    h.deliver().unwrap();
+    let data = [7u8; 7000];
+    assert_eq!(h.c.send(&data), data.len());
+    h.deliver().unwrap();
+    h.advance(10).unwrap();
+    // Less than one full segment of room is left, and the peer has heard so.
+    assert_eq!(h.s.readable(), data.len());
+    assert!(h.s.poll(h.now).is_empty());
+    assert_eq!(drain(&mut h.s).len(), data.len());
+    let told = h.s.poll(h.now);
+    assert_eq!(told.len(), 1, "no word of the room");
+    assert_eq!(u16::from_be_bytes([told[0][14], told[0][15]]), 8192);
+    assert!(h.s.poll(h.now).is_empty());
+}
+
+#[test]
 fn tcp_reset_retry_limit_and_bad_segments() {
     let local = v4_sock(43000);
     let server = v4_sock(80);

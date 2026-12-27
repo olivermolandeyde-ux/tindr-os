@@ -25,7 +25,7 @@ pub const MAX_PENDING: usize = 128;
 /// First ephemeral port.
 pub const EPHEMERAL_START: u16 = 49152;
 /// Receive window advertised by TCP sockets in a table.
-pub const TCP_WINDOW: u16 = 32_768;
+pub const TCP_WINDOW: u16 = 65_535;
 
 /// The socket kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

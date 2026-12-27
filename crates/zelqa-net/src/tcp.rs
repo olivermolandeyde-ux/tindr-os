@@ -293,6 +293,8 @@ pub struct TcpConnection {
     time_wait_deadline: u64,
     syn_pending: bool,
     window_update: bool,
+    /// The window the peer was last told of.
+    told: core::cell::Cell<u16>,
     last_activity_ms: u64,
     /// Set when the connection is closed or reset.
     failed: bool,
@@ -329,6 +331,7 @@ impl TcpConnection {
             time_wait_deadline: 0,
             syn_pending: false,
             window_update: false,
+            told: core::cell::Cell::new(rcv_wnd),
             last_activity_ms: 0,
             failed: false,
         }
@@ -441,11 +444,22 @@ impl TcpConnection {
 
     /// Reads received bytes into `out`.
     pub fn read(&mut self, out: &mut [u8]) -> usize {
-        let was_zero = self.advertised_window() == 0;
         let n = out.len().min(self.recv_buf.len());
         out[..n].copy_from_slice(&self.recv_buf[..n]);
         self.recv_buf.drain(..n);
-        if was_zero && n > 0 && matches!(self.state, State::Established | State::CloseWait) {
+        // The peer is told when there is room again that is worth filling. It waits
+        // rather than send a sliver into what is left of the window it last heard of,
+        // so being told only that a full buffer has opened is not enough: the
+        // connection stands still until a timer of the peer's runs out.
+        let gained = self.advertised_window().saturating_sub(self.told.get());
+        let worth = (self.rcv_wnd / 2).min(self.our_mss);
+        if n > 0
+            && gained >= worth.max(1)
+            && matches!(
+                self.state,
+                State::Established | State::FinWait1 | State::FinWait2
+            )
+        {
             self.window_update = true;
         }
         n
@@ -464,6 +478,7 @@ impl TcpConnection {
         options: &[u8],
         payload: &[u8],
     ) {
+        self.told.set(self.advertised_window());
         let mut seg = Vec::with_capacity(TCP_HEADER_LEN + options.len() + payload.len());
         if build(
             &mut seg,
