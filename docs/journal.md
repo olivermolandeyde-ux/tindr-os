@@ -2968,3 +2968,11 @@ i en linje fjerner linjeskift; mange skjemaer og etiketter er ikke lenger tungt;
 avkryssing er grå; bildeknapper sender `x` og `y`; tester for de fem hullene. Ny vurdering
 gjenstår.
 
+## 2026-12-27: skjemaer, tredje vurdering
+
+Fersk underagent (commit ed35a60): utseende og bruk 3, kode og tester 4. 15 av 16 plantede
+feil ble fanget. Rettet: tekstfelt med mye tekst flytter ikke lenger det som står ved siden
+av; skjulte felt sendes; CRLF-linjer og tomme første linjer i tekstområder blir riktige;
+merkelapper inne i `<textarea>` er tekst; Enter sender ikke skjemaer med flere linjer uten
+knapp; felt i `<datalist>` sendes ikke. Ny vurdering gjenstår.
+

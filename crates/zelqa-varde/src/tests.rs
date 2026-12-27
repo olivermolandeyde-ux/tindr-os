@@ -7073,3 +7073,18 @@ fn a_posted_body_goes_only_with_a_fetch_of_its_own_address() {
     visit(&mut b, SKJEMA);
     assert!(b.machine.0.borrow().sent.is_empty());
 }
+
+#[test]
+fn hidden_fields_are_sent_and_not_shown() {
+    let mut b = with_page(
+        "<form action='/sok'><input name=a value=1 hidden><div hidden>skjult<input name=b value=2>\
+         </div><p hidden>ikke her</p><input type=submit></form><textarea>\r\n\r\nx</textarea>",
+    );
+    let all = page_text(&b);
+    assert!(
+        !all.contains("skjult") && !all.contains("ikke her"),
+        "{all}"
+    );
+    tap(&mut b, 0);
+    assert_eq!(last_fetch(&b), "http://fjell.no/sok?a=1&b=2");
+}

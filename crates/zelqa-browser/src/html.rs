@@ -218,6 +218,15 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
 /// Parses a page as it is found out in the world. It never gives up: what is too big is
 /// cut or left out, scripts are dropped, and what is broken is read as well as it can be.
 pub fn parse_page(input: &str) -> Document {
+    // Lines end in one way, however they were written (the input stream of HTML).
+    let lines;
+    let input = match input.contains('\r') {
+        true => {
+            lines = input.replace("\r\n", "\n").replace('\r', "\n");
+            lines.as_str()
+        }
+        false => input,
+    };
     build(input, true).unwrap_or_else(|_| Document {
         root: Element {
             tag: String::from("#document"),
@@ -605,7 +614,9 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                 }
                 break;
             }
-            let raw = is_raw(&tag);
+            // What is in a text area is text, tags and all.
+            let area = lenient && tag == "textarea";
+            let raw = is_raw(&tag) || area;
             let void = is_void(&tag);
             let element = Element {
                 tag: tag.clone(),
@@ -644,7 +655,10 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                 }
                 let mut element = element;
                 if !text.is_empty() {
-                    element.children.push(Node::Text(String::from(text)));
+                    // Unlike that of scripts, the text of an area may name signs.
+                    let read = area.then(|| decode_at_most(text, 2 * MAX_STYLE).ok());
+                    let text = read.flatten().unwrap_or_else(|| String::from(text));
+                    element.children.push(Node::Text(text));
                 }
                 i = (i + end + close.len()).min(input.len());
                 if bytes.get(i) == Some(&b'>') {

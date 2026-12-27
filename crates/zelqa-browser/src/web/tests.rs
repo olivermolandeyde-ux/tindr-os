@@ -3653,3 +3653,57 @@ fn a_picture_button_says_where_and_a_dead_tick_is_grey() {
     assert_eq!(count(&px, 0x0b57d0), 0);
     assert!(count(&px, 0xa0a0a0) > 40);
 }
+
+#[test]
+fn text_beside_a_full_area_stays_beside_it() {
+    let many: String = (0..40).map(|n| format!("{n}\n")).collect();
+    let low = |content: &str| {
+        let body =
+            format!("<p>Si <textarea rows=2 cols=3>{content}</textarea> <input type=submit></p>");
+        let (shown, _) = typed(&body, |_, _| {});
+        let rects: Vec<PxRect> = shown.layout.interactive.iter().map(|i| i.rect).collect();
+        assert!(rects[1].y < rects[0].y + rects[0].h, "{rects:?}");
+        (rects[1].y, shown.layout.height)
+    };
+    assert_eq!(low(""), low(&many));
+    assert_eq!(low(""), low(&"langt ".repeat(2000)));
+}
+
+#[test]
+fn an_area_holds_text_with_its_line_breaks_tags_and_signs() {
+    let value = |html: &str| {
+        let page = parse_page(html);
+        let dom = Dom::new(&page.root);
+        Fields::default().text(&dom, called(&dom, "t"))
+    };
+    assert_eq!(value("<textarea name=t>\r\nab\r\ncd</textarea>"), "ab\ncd");
+    assert_eq!(value("<textarea name=t>\n\nfoo</textarea>"), "\nfoo");
+    assert_eq!(
+        value("<textarea name=t><b>fet</b> &amp; &lt;p><!-- k --></textarea><p>etter</p>"),
+        "<b>fet</b> & <p><!-- k -->"
+    );
+}
+
+#[test]
+fn enter_sends_one_line_without_a_button_and_suggestions_are_not_sent() {
+    let page = dom_of(
+        "<form><input name=a><input name=b></form><form><input name=c></form>\
+         <form><input name=d><datalist><input name=e value=1></datalist><select name=m multiple>\
+         <option>x</option></select><button>ok</button></form>",
+    );
+    let dom = Dom::new(&page.root);
+    let fields = Fields::default();
+    assert_eq!(fields.send(&dom, called(&dom, "a")), None);
+    assert!(fields.send(&dom, called(&dom, "c")).is_some());
+    assert_eq!(fields.send(&dom, called(&dom, "d")).unwrap().body, "d=");
+    assert_eq!(fields.choice(&dom, called(&dom, "m")), None);
+    assert_eq!(
+        fields::fitting(dom.nodes[called(&dom, "a")].el, "", "abc"),
+        "abc"
+    );
+    let short = dom_of("<input name=s maxlength=3>");
+    let dom = Dom::new(&short.root);
+    let el = dom.nodes[called(&dom, "s")].el;
+    assert_eq!(fields::fitting(el, "a", "😀x"), "😀");
+    assert_eq!(fields::fitting(el, "ab", "😀"), "");
+}

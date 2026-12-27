@@ -759,14 +759,25 @@ fn take_styles(el: &Element, base: &str, out: &mut Vec<Said>) {
     }
 }
 
+fn holds_fields(el: &Element) -> bool {
+    matches!(
+        el.tag.as_str(),
+        "input" | "select" | "textarea" | "button" | "form"
+    ) || el
+        .children
+        .iter()
+        .any(|c| matches!(c, Node::Element(inner) if holds_fields(inner)))
+}
+
 /// What a page says to nobody: what it hides, and drawings that are not drawn here.
 fn drop_what_is_not_shown(el: &mut Element) {
     el.children.retain_mut(|child| {
         let Node::Element(inner) = child else {
             return true;
         };
+        // What is hidden but holds fields is kept, for those are sent; the style hides it.
         let hidden = matches!(inner.tag.as_str(), "template" | "iframe" | "object")
-            || inner.attr("hidden").is_some();
+            || (inner.attr("hidden").is_some() && !holds_fields(inner));
         if !hidden {
             drop_what_is_not_shown(inner);
         }
@@ -786,9 +797,10 @@ fn paragraph(text: &str) -> Node {
     element("p", alloc::vec![Node::Text(text.to_string())])
 }
 
-/// The line break right after `<pre>` or `<textarea>` is not part of the text.
+/// The line break right after `<pre>` is not part of the text. That of a `<textarea>`
+/// is left to what reads its value.
 fn arrange(el: &mut Element) {
-    if matches!(el.tag.as_str(), "pre" | "textarea")
+    if el.tag == "pre"
         && let Some(Node::Text(first)) = el.children.first_mut()
         && let Some(rest) = first.strip_prefix('\n').map(str::to_string)
     {

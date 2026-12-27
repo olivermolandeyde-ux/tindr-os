@@ -187,7 +187,9 @@ impl Fields {
         let said = all
             .iter()
             .rposition(|&o| dom.nodes[o].el.attr("selected").is_some());
-        said.or_else(|| all.iter().position(|&o| usable(dom, o)))
+        // Where several may be taken, none is until one is.
+        let many = dom.nodes[at].el.attr("multiple").is_some();
+        said.or_else(|| all.iter().position(|&o| !many && usable(dom, o)))
     }
 
     /// Takes the choice `steps` further on, round to the first after the last, past
@@ -254,6 +256,16 @@ impl Fields {
         if button.is_some_and(|at| disabled(dom, at)) {
             return None;
         }
+        // Without a button, Enter sends a form of one line only.
+        if button.is_none() && !pressed {
+            let lines = (0..dom.nodes.len()).filter(|&at| {
+                matches!(control(dom.nodes[at].el), Some(Control::Line(_)))
+                    && form_of(dom, at) == Some(form)
+            });
+            if lines.count() > 1 {
+                return None;
+            }
+        }
         let of_form = dom.nodes[form].el;
         let said = |name: &str, own: &str| {
             let button = button.and_then(|at| dom.nodes[at].el.attr(own));
@@ -269,7 +281,12 @@ impl Fields {
             let (Some(kind), Some(name)) = (control(el), el.attr("name")) else {
                 continue;
             };
-            if name.is_empty() || disabled(dom, at) || form_of(dom, at) != Some(form) {
+            // What a list of suggestions holds is no field of the form.
+            if name.is_empty()
+                || disabled(dom, at)
+                || in_a(dom, at, "datalist")
+                || form_of(dom, at) != Some(form)
+            {
                 continue;
             }
             let values = match kind {
@@ -369,6 +386,17 @@ pub fn disabled(dom: &Dom<'_>, at: usize) -> bool {
     while let Some(p) = up {
         let el = dom.nodes[p].el;
         if el.tag == "fieldset" && el.attr("disabled").is_some() {
+            return true;
+        }
+        up = dom.nodes[p].parent;
+    }
+    false
+}
+
+fn in_a(dom: &Dom<'_>, at: usize, tag: &str) -> bool {
+    let mut up = dom.nodes[at].parent;
+    while let Some(p) = up {
+        if dom.nodes[p].el.tag == tag {
             return true;
         }
         up = dom.nodes[p].parent;

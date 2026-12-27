@@ -569,7 +569,9 @@ impl Maker<'_> {
         if own.display == Display::Inline {
             own.display = Display::InlineBlock;
         }
-        own.control = !matches!(kind, Control::Tick | Control::Radio);
+        // An area stands in a line by its foot, as one with more in it than is seen would
+        // else be placed by words that are not.
+        own.control = !matches!(kind, Control::Tick | Control::Radio | Control::Area);
         let edge = |own: &Look, n: usize| own.padding[n].size(None).unwrap_or(0) + own.border[n];
         let down = if own.border_box {
             edge(own, 0) + edge(own, 2)
