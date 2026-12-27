@@ -450,7 +450,12 @@ pub fn label_of(dom: &Dom<'_>, at: usize) -> String {
 
 fn value_of(dom: &Dom<'_>, option: usize) -> String {
     let said = dom.nodes[option].el.attr("value");
-    said.map_or_else(|| label_of(dom, option), ToString::to_string)
+    // Without one it is its text that is sent, whatever it is labelled.
+    let words = || {
+        let text = dom.nodes[option].el.text();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    said.map_or_else(words, ToString::to_string)
 }
 
 fn encode(text: &str, out: &mut String) {

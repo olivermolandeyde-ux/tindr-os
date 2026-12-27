@@ -259,6 +259,8 @@ pub struct Look {
     pub caption: bool,
     /// A field of a form: it stands in a line by its words, though it cuts what is in it.
     pub control: bool,
+    /// `appearance: none`: a field that the page draws by itself.
+    pub bare: bool,
     /// The stroke that shows where the next letter goes.
     pub caret: bool,
     /// It stands under it instead.
@@ -379,6 +381,7 @@ impl Look {
             closed: false,
             caption: false,
             control: false,
+            bare: false,
             caret: false,
             below: false,
             fixed: false,
@@ -1588,6 +1591,7 @@ fn set(
                 _ => Fit::Stretch,
             };
         }
+        "appearance" | "-webkit-appearance" | "-moz-appearance" => look.bare = value == "none",
         "object-position" => look.object_at = Some(placed_at(value, units)),
         "aspect-ratio" => {
             let (w, h) = value.split_once('/').unwrap_or((value, "1"));

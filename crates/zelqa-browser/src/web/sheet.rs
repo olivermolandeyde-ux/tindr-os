@@ -38,6 +38,8 @@ pub enum Beside {
     Letter,
     /// The mark before an item.
     Marker,
+    /// The words a field shows while nothing is written in it.
+    Placeholder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -889,6 +891,9 @@ fn compound(text: &str, depth: usize) -> Option<Compound<'_>> {
                     "after" => beside = Some(Beside::After),
                     "first-letter" => beside = Some(Beside::Letter),
                     "marker" => beside = Some(Beside::Marker),
+                    "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder" => {
+                        beside = Some(Beside::Placeholder);
+                    }
                     _ if double => out.push(Simple::Never),
                     _ => out.push(pseudo(&found, inside, depth)?),
                 }

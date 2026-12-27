@@ -20,7 +20,6 @@ use super::look::{
 use super::pictures::{Pictures, source};
 use super::sheet::{Beside, Holding, Sheets, declarations};
 use super::value::{Ink, Len};
-use crate::html::Element;
 use crate::layout::{Fine, font_style};
 use zelqa_draw::Outline;
 
@@ -595,6 +594,15 @@ impl Maker<'_> {
         let mut kids = Vec::new();
         match kind {
             Control::Tick | Control::Radio => {
+                // One the page does not draw by itself is a small square or round,
+                // which is painted whatever the page says of edges and grounds.
+                if !own.bare {
+                    own.border = [0; 4];
+                    own.padding = core::array::from_fn(|_| Len::px(0.0));
+                    own.paper = Ink::NONE;
+                    own.blends.clear();
+                    own.shades.clear();
+                }
                 if own.width.is_auto() {
                     own.width = Len::px(13.0);
                 }
@@ -653,7 +661,7 @@ impl Maker<'_> {
                         kids.push(words(&value[caret..], &text, None));
                     }
                     None if value.is_empty() => {
-                        hint(el, text, &mut kids);
+                        self.hint(at, text, &mut kids);
                     }
                     None => kids.push(words(&value, &Rc::new(text), None)),
                 }
@@ -708,6 +716,27 @@ impl Maker<'_> {
         Some(caret)
     }
 
+    /// The words a field shows while nothing is written in it.
+    fn hint(&self, at: usize, mut look: Look, kids: &mut Vec<Bx>) {
+        let el = self.dom.nodes[at].el;
+        let said = el.attr("placeholder").unwrap_or("");
+        if said.trim().is_empty() {
+            return;
+        }
+        look.ink = Ink::rgba(117, 117, 117, 255);
+        if let Some(own) = self.part(at, &look, Beside::Placeholder) {
+            look.ink = match own.opacity < 0.05 {
+                true => Ink::NONE,
+                false => own.ink,
+            };
+        }
+        let said = match look.spaces {
+            Spaces::NoWrap => unbroken(said),
+            _ => said.to_string(),
+        };
+        kids.push(words(&said, &Rc::new(look), None));
+    }
+
     /// How much room the words of the field at `at` have, in CSS pixels.
     fn room(&self, at: usize, own: &Look, across: i32) -> i32 {
         if let Some(&wide) = self.widths.get(&at) {
@@ -731,7 +760,7 @@ impl Maker<'_> {
         let value = self.fields.text(self.dom, at);
         let caret = self.caret(at, &value);
         if value.is_empty() && caret.is_none() {
-            hint(self.dom.nodes[at].el, text, kids);
+            self.hint(at, text, kids);
             return;
         }
         let room = room * FP;
@@ -980,19 +1009,6 @@ impl Maker<'_> {
                 Some(format!("{}.", digits.write(number)))
             }
         }
-    }
-}
-
-/// The words a field shows while nothing is written in it.
-fn hint(el: &Element, mut look: Look, kids: &mut Vec<Bx>) {
-    let said = el.attr("placeholder").unwrap_or("");
-    if !said.trim().is_empty() {
-        look.ink = Ink::rgba(117, 117, 117, 255);
-        let said = match look.spaces {
-            Spaces::NoWrap => unbroken(said),
-            _ => said.to_string(),
-        };
-        kids.push(words(&said, &Rc::new(look), None));
     }
 }
 

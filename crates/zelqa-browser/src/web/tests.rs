@@ -3813,3 +3813,59 @@ fn a_cut_picture_shows_the_part_the_page_asks_for() {
     assert_eq!(at("object-position: 25% 0"), (-8, 0, 40, 10));
     assert_eq!(at("object-position: -5px center"), (-5, 0, 40, 10));
 }
+
+#[test]
+fn a_tick_stays_a_small_square_whatever_the_page_says_of_inputs() {
+    let style = "<style></style>";
+    let css =
+        "width:100%;padding:12px 20px;border:1px solid #c00;border-radius:4px;background:#0f0";
+    for kind in ["checkbox", "radio"] {
+        for said in ["", " checked", " disabled"] {
+            let body = format!("{style}<input type={kind} style='{css}'{said}>");
+            let (_, px) = typed(&body, |_, _| {});
+            assert_eq!(
+                count(&px, 0x00ff00) + count(&px, 0xcc0000),
+                0,
+                "{kind}{said}"
+            );
+            let inked: Vec<usize> = (0..px.len()).filter(|&n| px[n] != 0xffffff).collect();
+            let columns = inked.iter().map(|n| n % 200);
+            let (left, right) = (columns.clone().min(), columns.max());
+            let (left, right) = (left.expect("seen"), right.expect("seen"));
+            assert!(
+                right - left < 14 && left > 80,
+                "{kind}{said}: {left}..{right}"
+            );
+        }
+    }
+    // One the page draws by itself keeps what it says.
+    let body =
+        "<input type=checkbox style='appearance:none;width:30px;height:30px;background:#00ff00'>";
+    let (_, px) = typed(body, |_, _| {});
+    assert!(count(&px, 0x00ff00) > 700);
+}
+
+#[test]
+fn the_words_of_an_empty_field_are_as_the_page_says() {
+    let ink = |css: &str| {
+        let body = "<input placeholder=Navn style='border:0'>";
+        let shown = pictured(css, body, &Pictures::default());
+        shown.layout.paints.iter().find_map(|p| match p {
+            Paint::Text { color, text, .. } if text == "Navn" => Some(*color),
+            _ => None,
+        })
+    };
+    assert_eq!(ink(""), Some(Color::rgb(117, 117, 117)));
+    let red = ink("input::placeholder { color: #f00 }");
+    assert_eq!(red, Some(Color::rgb(255, 0, 0)));
+    assert_eq!(ink("::placeholder { color: transparent }"), None);
+    assert_eq!(ink("::-webkit-input-placeholder { opacity: 0 }"), None);
+}
+
+#[test]
+fn an_option_with_a_label_and_no_value_sends_its_words() {
+    let page = dom_of("<form><select name=s><option label=Vist> Skrevet </option></select></form>");
+    let dom = Dom::new(&page.root);
+    let sent = Fields::default().send(&dom, called(&dom, "s")).unwrap();
+    assert_eq!(sent.body, "s=Skrevet");
+}

@@ -2991,3 +2991,10 @@ Fersk underagent (commit 221cc86): utseende og bruk 4, kode og tester 5. 14 av 1
 feil ble fanget. Rettet: tekst står midt i høye felt og knapper; tester for de to feilene
 som slapp gjennom. Ny vurdering av utseendet gjenstår.
 
+## 2026-12-27: skjemaer, sjette vurdering
+
+Fersk underagent (commit 1650b0c): utseende og bruk 4, kode og tester 5. 12 av 12 plantede
+feil ble fanget. Rettet: avkryssing og radioknapper er små bokser uansett hva siden sier om
+`input`; `::placeholder` følges; `<option label>` uten verdi sender teksten. Ny vurdering
+gjenstår.
+

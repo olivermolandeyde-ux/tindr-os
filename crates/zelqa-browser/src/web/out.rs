@@ -510,10 +510,11 @@ impl<'a> Painter<'a> {
     }
 
     /// The tick in a box, the dot of a radio button, the wedge of a choice.
-    fn chosen(&mut self, at: Option<usize>, rect: PxRect, inside: &Inside) {
+    fn chosen(&mut self, at: Option<usize>, look: &Look, rect: PxRect, inside: &Inside) {
         let Some(at) = at else {
             return;
         };
+        let look_is_bare = look.bare;
         let fill = |painter: &mut Self, r: PxRect, round: i32, ink: Color| {
             painter.push(
                 Paint::Box {
@@ -528,14 +529,65 @@ impl<'a> Painter<'a> {
             );
         };
         let fields = self.maker.fields;
-        let side = rect.w.min(rect.h);
-        let blue = match fields::disabled(self.dom, at) {
-            true => Color::rgb(160, 160, 160),
-            false => Color::rgb(11, 87, 208),
-        };
-        match fields::control(self.dom.nodes[at].el) {
-            Some(Control::Tick) if side >= 8 && fields.is_ticked(self.dom, at) => {
-                fill(self, rect, 2, blue);
+        let kind = fields::control(self.dom.nodes[at].el);
+        let off = || fields::disabled(self.dom, at);
+        let ticked = || fields.is_ticked(self.dom, at);
+        let white = Color::rgb(255, 255, 255);
+        match kind {
+            Some(Control::Tick | Control::Radio) => {
+                // A square no larger than it looks well, in the middle of its box.
+                let side = rect.w.min(rect.h).min(20);
+                if side < 8 {
+                    return;
+                }
+                let square = PxRect::new(
+                    rect.x + (rect.w - side) / 2,
+                    rect.y + (rect.h - side) / 2,
+                    side,
+                    side,
+                );
+                let part = |by: i32| {
+                    PxRect::new(square.x + by, square.y + by, side - 2 * by, side - 2 * by)
+                };
+                let blue = match off() {
+                    true => Color::rgb(160, 160, 160),
+                    false => Color::rgb(11, 87, 208),
+                };
+                let edge = match off() {
+                    true => Color::rgb(190, 190, 190),
+                    false => Color::rgb(118, 118, 118),
+                };
+                let inside_of = match off() {
+                    true => Color::rgb(244, 244, 244),
+                    false => white,
+                };
+                let round = if kind == Some(Control::Radio) {
+                    side / 2
+                } else {
+                    2
+                };
+                let drawn = !look_is_bare;
+                if drawn {
+                    fill(self, square, round, if ticked() { blue } else { edge });
+                }
+                if kind == Some(Control::Radio) {
+                    if drawn {
+                        fill(self, part(if ticked() { 2 } else { 1 }), round, inside_of);
+                    }
+                    if ticked() {
+                        fill(self, part(4), round, blue);
+                    }
+                    return;
+                }
+                if !ticked() {
+                    if drawn {
+                        fill(self, part(1), 1, inside_of);
+                    }
+                    return;
+                }
+                if !drawn {
+                    fill(self, square, 2, blue);
+                }
                 // Two strokes, of small squares.
                 let dot = (side / 7).max(1);
                 let step = |n: i32| n * side / 12;
@@ -550,17 +602,9 @@ impl<'a> Painter<'a> {
                     (9, 3),
                 ];
                 for (x, y) in along {
-                    let r = PxRect::new(rect.x + step(x), rect.y + step(y), dot + 1, dot + 1);
-                    fill(self, r, 0, Color::rgb(255, 255, 255));
+                    let r = PxRect::new(square.x + step(x), square.y + step(y), dot + 1, dot + 1);
+                    fill(self, r, 0, white);
                 }
-            }
-            Some(Control::Radio) if side >= 8 && fields.is_ticked(self.dom, at) => {
-                let part = |by: i32| {
-                    PxRect::new(rect.x + by, rect.y + by, rect.w - 2 * by, rect.h - 2 * by)
-                };
-                fill(self, rect, side / 2, blue);
-                fill(self, part(2), side / 2, Color::rgb(255, 255, 255));
-                fill(self, part(4), side / 2, blue);
             }
             Some(Control::Choice) if rect.w >= 16 => {
                 let (x, y) = (rect.x + rect.w - 13, rect.y + rect.h / 2 - 2);
@@ -729,7 +773,7 @@ impl<'a> Painter<'a> {
                 self.hollow(look, ground, &inside);
                 self.outline(look, ground, &inside);
                 self.picture(frag, rect, &inside);
-                self.chosen(frag.at, rect, &inside);
+                self.chosen(frag.at, look, rect, &inside);
             }
             if self.ground.is_none() {
                 self.ground = Some((self.layout.paints.len(), self.cut));
@@ -1108,7 +1152,7 @@ fn pass(
         counted: RefCell::default(),
         last: RefCell::default(),
         level: Cell::new(0),
-        parts: [Beside::Letter, Beside::Marker]
+        parts: [Beside::Letter, Beside::Marker, Beside::Placeholder]
             .into_iter()
             .filter(|p| sheets.speaks_of(*p))
             .collect(),
