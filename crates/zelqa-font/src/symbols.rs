@@ -559,6 +559,16 @@ const SIGNS: &[Sign] = &[
         ],
     ),
     (
+        '\u{2594}',
+        600,
+        &[&[(0, 898), (600, 898), (600, 1090), (0, 1090)]],
+    ),
+    (
+        '\u{2595}',
+        600,
+        &[&[(525, -450), (600, -450), (600, 1090), (525, 1090)]],
+    ),
+    (
         '\u{25a0}',
         640,
         &[&[(70, 80), (570, 80), (570, 580), (70, 580)]],
@@ -4963,14 +4973,20 @@ impl Typeface for Symbols {
             WEIGHT_BOLD => &[(-14, 0), (14, 0), (0, 24)],
             _ => &[(0, 0)],
         };
+        // Lines and blocks end on whole pixels, the same ones their neighbours start on,
+        // or a seam would show where two cells each cover part of a pixel.
+        let joined = ('\u{2500}'..='\u{259f}').contains(&c);
+        let whole = |v: i32| (v + FP / 2).div_euclid(FP) * FP;
+        let (left, right) = (whole(x), whole(x + to_fp(600, style.size)));
+        let across = move |px: i16| match joined {
+            true => left + (i64::from(right - left) * i64::from(px) / 600) as i32,
+            false => x + to_fp(px, style.size),
+        };
         let shapes: Vec<Vec<(i32, i32)>> = moves
             .iter()
             .flat_map(|&(dx, dy)| {
                 let at = move |&(px, py): &(i16, i16)| {
-                    (
-                        x + to_fp(px + dx, style.size),
-                        baseline - to_fp(py + dy, style.size),
-                    )
+                    (across(px + dx), baseline - to_fp(py + dy, style.size))
                 };
                 outlines.iter().map(move |o| o.iter().map(at).collect())
             })

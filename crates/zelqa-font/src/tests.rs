@@ -735,7 +735,7 @@ fn ticks_and_crosses_are_in_their_boxes() {
     }
 }
 
-const SIGNS: &str = "✓✔✗✕✖✘★☆⭐♥♡❤◆◇▲△▼▽▶▷◀◁►◄➤▴▾▸◂‣●○◦■□▪▫☐☑✅☒❌↗↘↙↖→←↑↓↔⇐⇒⇔↕➜➔➡❯❮↩↵☰⋮⋯⚠ℹ✉─│┌┐└┘╭╮╰╯├┤┬┴┼═║╔╗╚╝█▀▄━┃┄╌▌▐░▒▓⠋⠙⠹⣿┏┓┗┛┣┫┳┻╋╠╣╦╩╬▁▂▃▅▆▇▏▎▍▋▊▉⬅⬆⬇⚫⚪◉♦♠♣▹◃⇕";
+const SIGNS: &str = "✓✔✗✕✖✘★☆⭐♥♡❤◆◇▲△▼▽▶▷◀◁►◄➤▴▾▸◂‣●○◦■□▪▫☐☑✅☒❌↗↘↙↖→←↑↓↔⇐⇒⇔↕➜➔➡❯❮↩↵☰⋮⋯⚠ℹ✉─│┌┐└┘╭╮╰╯├┤┬┴┼═║╔╗╚╝█▀▄━┃┄╌▌▐░▒▓⠋⠙⠹⣿┏┓┗┛┣┫┳┻╋╠╣╦╩╬▁▂▃▅▆▇▏▎▍▋▊▉▔▕⬅⬆⬇⚫⚪◉♦♠♣▹◃⇕";
 
 #[test]
 fn signs_look_alike_in_every_family_of_letters() {
@@ -898,7 +898,7 @@ const PASSED: &[(char, u32)] = &[
     ('▸', 0x7c38d395),
     ('◂', 0x96b4ad57),
     ('‣', 0x999c893e),
-    ('●', 0xac4b4485),
+    ('●', 0x2c76f45f),
     ('○', 0x9c2dbc68),
     ('◦', 0xfe5e0664),
     ('■', 0xcc8567ea),
@@ -936,69 +936,71 @@ const PASSED: &[(char, u32)] = &[
     ('⚠', 0x6529fa0a),
     ('ℹ', 0xe6d67f7c),
     ('✉', 0x21216104),
-    ('─', 0x1fd79427),
-    ('│', 0x519b9354),
-    ('┌', 0xbecd5958),
-    ('┐', 0xc0baaeed),
-    ('└', 0xe96a8285),
-    ('┘', 0xf8348b4b),
-    ('╭', 0xbecd5958),
-    ('╮', 0xc0baaeed),
-    ('╰', 0xe96a8285),
-    ('╯', 0xf8348b4b),
-    ('├', 0x4f798d7d),
-    ('┤', 0xbb59a1d9),
-    ('┬', 0x7e9ef9fc),
-    ('┴', 0x8731d8c1),
-    ('┼', 0xb43db264),
-    ('═', 0xd02db816),
-    ('║', 0x1d504843),
-    ('╔', 0x26e489cc),
-    ('╗', 0x86b4475d),
-    ('╚', 0x113c45b7),
-    ('╝', 0x5d5e4c87),
-    ('█', 0xea8a13c6),
-    ('▀', 0x49f96df3),
-    ('▄', 0x72e0524f),
-    ('━', 0x7d24e20b),
-    ('┃', 0x15238dfe),
-    ('┄', 0x1e4ca6ad),
-    ('╌', 0xac14d346),
-    ('▌', 0x4046af1f),
-    ('▐', 0xf7fcd75d),
-    ('░', 0xf2b649a9),
-    ('▒', 0x1cb05877),
-    ('▓', 0xc2770811),
+    ('─', 0xc2e19ed0),
+    ('│', 0xceadfa60),
+    ('┌', 0xd4c31992),
+    ('┐', 0x9ff61dfe),
+    ('└', 0x545f51a1),
+    ('┘', 0x2aa8da69),
+    ('╭', 0xd4c31992),
+    ('╮', 0x9ff61dfe),
+    ('╰', 0x545f51a1),
+    ('╯', 0x2aa8da69),
+    ('├', 0xbf64421a),
+    ('┤', 0xff6b6c64),
+    ('┬', 0x452a73ba),
+    ('┴', 0xbae413d0),
+    ('┼', 0x82c79600),
+    ('═', 0x37a5066e),
+    ('║', 0x92970cbf),
+    ('╔', 0x37289bf0),
+    ('╗', 0xb1be5094),
+    ('╚', 0x886e9376),
+    ('╝', 0x79a42725),
+    ('█', 0x5dec512b),
+    ('▀', 0x8e57337),
+    ('▄', 0x8d07c8eb),
+    ('━', 0x1509ff8c),
+    ('┃', 0x287551d5),
+    ('┄', 0x3985e4d5),
+    ('╌', 0xd349058f),
+    ('▌', 0xeeed3b51),
+    ('▐', 0xe6dda11e),
+    ('░', 0x4a4c027a),
+    ('▒', 0xe5b00701),
+    ('▓', 0x415fc63e),
     ('⠋', 0x7302f4d),
     ('⠙', 0xd39d76cc),
     ('⠹', 0x8df36bfc),
     ('⣿', 0xd1f1be9f),
-    ('┏', 0xea4320b9),
-    ('┓', 0xfcc261c6),
-    ('┗', 0xac7c4d8e),
-    ('┛', 0x748caeba),
-    ('┣', 0xc517e1f5),
-    ('┫', 0xf029b6d5),
-    ('┳', 0x94a4ff32),
-    ('┻', 0x50d1ff03),
-    ('╋', 0xb3cb710a),
-    ('╠', 0x596f081e),
-    ('╣', 0x6ff89abb),
-    ('╦', 0xb21f7607),
-    ('╩', 0x8ad2c5d1),
-    ('╬', 0x692314e2),
-    ('▁', 0xa834d964),
-    ('▂', 0xb6320b50),
-    ('▃', 0xdb7a3dbf),
-    ('▅', 0xbb27bc0f),
-    ('▆', 0x63320354),
-    ('▇', 0xb7e90e1d),
+    ('┏', 0x37c7dab7),
+    ('┓', 0xa4e5238d),
+    ('┗', 0xe51fb168),
+    ('┛', 0xc0189c13),
+    ('┣', 0x283fea7),
+    ('┫', 0xb516d9cc),
+    ('┳', 0x2c2ef2d3),
+    ('┻', 0xb0935209),
+    ('╋', 0xa56c4206),
+    ('╠', 0x46a36c27),
+    ('╣', 0xd733217f),
+    ('╦', 0xe92f52de),
+    ('╩', 0x46ce6ac1),
+    ('╬', 0xfd59425),
+    ('▁', 0x7b8cf3b8),
+    ('▂', 0xef68f7b7),
+    ('▃', 0x8260892b),
+    ('▅', 0x7d94d32e),
+    ('▆', 0x9aa996e2),
+    ('▇', 0x71680b89),
     ('▏', 0x5c560adb),
-    ('▎', 0xc1098847),
-    ('▍', 0xc5ffdf96),
-    ('▋', 0xf444f515),
-    ('▊', 0x79c7c57b),
-    ('▉', 0xdd63f3e),
+    ('▎', 0xb0ac9108),
+    ('▍', 0x22b10253),
+    ('▋', 0x4c15cdc5),
+    ('▊', 0x29894668),
+    ('▉', 0x6fd0c60),
+    ('▔', 0x5b598925),
+    ('▕', 0x643311b8),
     ('⬅', 0x67747fa2),
     ('⬆', 0xe3d84598),
     ('⬇', 0x793e9b59),
@@ -1012,3 +1014,88 @@ const PASSED: &[(char, u32)] = &[
     ('◃', 0xfc8fffd3),
     ('⇕', 0x4162cee0),
 ];
+
+#[test]
+fn a_terminal_has_matching_circles_and_blocks_without_seams() {
+    use crate::fjord::{Family, TextFace};
+    let stack = TextFace::new(Family::Mono, false).stack();
+    let inked = |text: &str, size: u32| {
+        let style = Style {
+            size,
+            tracking: 0,
+            weight: WEIGHT_REGULAR,
+        };
+        let mut pixels = std::collections::BTreeMap::new();
+        Typeface::draw_text(&stack, text, 0, 40 * FP, &style, &mut |x, y, a| {
+            let under = u32::from(*pixels.get(&(x, y)).unwrap_or(&0u8));
+            let over = under + u32::from(a) * (255 - under) / 255;
+            pixels.insert((x, y), over as u8);
+        });
+        pixels
+    };
+    for size in [14, 28] {
+        let span = |c: &str| {
+            let at = inked(c, size);
+            let xs = at.iter().filter(|p| *p.1 > 40).map(|p| p.0.0);
+            xs.clone().max().expect("ink") - xs.min().expect("ink")
+        };
+        assert!((span("●") - span("○")).abs() <= 1, "{size}");
+    }
+    // Eight cells of a block, whose widths are no whole number of pixels, are solid.
+    for (size, block) in [(14, "█"), (13, "█"), (14, "▄"), (15, "▀"), (14, "─")] {
+        let at = inked(&block.repeat(8), size);
+        let row = at
+            .iter()
+            .filter(|p| p.0.0 == 3)
+            .max_by_key(|p| *p.1)
+            .expect("ink");
+        let (y, full) = (row.0.1, *row.1);
+        let style = Style {
+            size,
+            tracking: 0,
+            weight: WEIGHT_REGULAR,
+        };
+        let wide = Typeface::measure(&stack, &block.repeat(8), &style) / FP;
+        for x in 1..wide - 1 {
+            assert_eq!(at.get(&(x, y)), Some(&full), "{block} {size} at {x}");
+        }
+    }
+}
+
+#[test]
+fn braille_has_a_dot_for_each_bit_of_its_number() {
+    use crate::fjord::{Family, TextFace};
+    let stack = TextFace::new(Family::Mono, false).stack();
+    let style = Style {
+        size: 40,
+        tracking: 0,
+        weight: WEIGHT_REGULAR,
+    };
+    let dots = |bits: u32| {
+        let mut pixels = std::collections::BTreeSet::new();
+        let mut s = std::string::String::new();
+        s.push(char::from_u32(0x2800 + bits).expect("braille"));
+        Typeface::draw_text(&stack, &s, 0, 60 * FP, &style, &mut |x, y, a| {
+            if a > 100 {
+                pixels.insert((x, y));
+            }
+        });
+        pixels
+    };
+    let each: std::vec::Vec<_> = (0..8).map(|n| dots(1 << n)).collect();
+    // Bits 0 to 2 and 6 go down the left, 3 to 5 and 7 down the right.
+    let at = |n: usize| *each[n].iter().next().expect("a dot");
+    for (upper, lower) in [(0, 1), (1, 2), (2, 6), (3, 4), (4, 5), (5, 7)] {
+        assert!(at(upper).1 < at(lower).1 && at(upper).0 == at(lower).0);
+    }
+    for n in 0..3 {
+        assert!(at(n).0 < at(n + 3).0 && at(n).1 == at(n + 3).1);
+    }
+    for bits in 0..256 {
+        let want: std::collections::BTreeSet<_> = (0..8)
+            .filter(|n| bits >> n & 1 != 0)
+            .flat_map(|n| each[n].iter().copied())
+            .collect();
+        assert_eq!(dots(bits), want, "{bits:x}");
+    }
+}
