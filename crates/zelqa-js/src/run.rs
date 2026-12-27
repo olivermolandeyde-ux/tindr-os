@@ -82,6 +82,16 @@ impl Wake {
 const REASON_THROWN: f64 = 1.0;
 const REASON_RETURNED: f64 = 2.0;
 
+/// A copy, soonest of what is a number or an object, as most are.
+#[inline(always)]
+fn copy(v: &Value) -> Value {
+    match v {
+        Value::Num(v) => Value::Num(*v),
+        Value::Obj(id) => Value::Obj(*id),
+        v => v.clone(),
+    }
+}
+
 impl Vm {
     /// Begins a call of what lies on the stack: `[f this a…]`. Gives the answer when it
     /// is there at once, and else a frame has been put up.
@@ -499,11 +509,15 @@ impl Vm {
         &self.stack[self.stack.len() - 1 - down]
     }
 
+    #[inline]
     /// Drops the `count` values on top and puts `v` in their place.
     fn give(&mut self, count: usize, v: Value) {
-        let len = self.stack.len();
-        self.stack.truncate(len - count + 1);
-        self.stack[len - count] = v;
+        for _ in 1..count {
+            self.stack.pop();
+        }
+        if let Some(last) = self.stack.last_mut() {
+            *last = v;
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -559,13 +573,12 @@ impl Vm {
             }
             macro_rules! numbers {
                 ($f:expr, $slow:expr) => {{
-                    let len = self.stack.len();
-                    if let (Value::Num(a), Value::Num(b)) =
-                        (&self.stack[len - 2], &self.stack[len - 1])
-                    {
-                        let v = $f(*a, *b);
-                        self.stack.truncate(len - 1);
-                        self.stack[len - 2] = Value::Num(v);
+                    if let [.., Value::Num(a), Value::Num(b)] = self.stack[..] {
+                        let v = $f(a, b);
+                        self.stack.pop();
+                        if let Some(last) = self.stack.last_mut() {
+                            *last = Value::Num(v);
+                        }
                     } else {
                         let v = tri!(self.slow_math($slow));
                         self.give(2, v);
@@ -579,10 +592,7 @@ impl Vm {
             }
             macro_rules! compare {
                 ($f:expr, $slow:expr) => {{
-                    let len = self.stack.len();
-                    let v = if let (Value::Num(a), Value::Num(b)) =
-                        (&self.stack[len - 2], &self.stack[len - 1])
-                    {
+                    let v = if let [.., Value::Num(a), Value::Num(b)] = self.stack[..] {
                         $f(a, b)
                     } else {
                         tri!(self.slow_compare($slow))
@@ -620,8 +630,32 @@ impl Vm {
                         self.stack.swap(len - 1, len - 2);
                     }
                     Op::LdLoc(at) => {
-                        let v = self.stack[base + at as usize].clone();
+                        let v = copy(&self.stack[base + at as usize]);
                         self.stack.push(v);
+                    }
+                    Op::LdLoc2(a, b) => {
+                        let v = copy(&self.stack[base + usize::from(a)]);
+                        self.stack.push(v);
+                        let v = copy(&self.stack[base + usize::from(b)]);
+                        self.stack.push(v);
+                    }
+                    Op::LdLocInt(at, v) => {
+                        let of = copy(&self.stack[base + usize::from(at)]);
+                        self.stack.push(of);
+                        self.stack.push(Value::Num(f64::from(v)));
+                    }
+                    Op::IncLoc(at) => {
+                        if let Value::Num(v) = &mut self.stack[base + at as usize] {
+                            *v += 1.0;
+                        } else {
+                            let v = self.stack[base + at as usize].clone();
+                            let v = match tri!(self.to_numeric(&v)) {
+                                Value::Big(b) => Value::Big(Rc::new(*b + 1)),
+                                Value::Num(v) => Value::Num(v + 1.0),
+                                v => v,
+                            };
+                            self.stack[base + at as usize] = v;
+                        }
                     }
                     Op::LdLocT(at) => {
                         let v = self.stack[base + at as usize].clone();
@@ -1007,7 +1041,7 @@ impl Vm {
                         self.give(1, Value::Str(Text::from(text)));
                     }
                     Op::Inc | Op::Dec => {
-                        let by = if op == Op::Inc { 1.0 } else { -1.0 };
+                        let by = if matches!(op, Op::Inc) { 1.0 } else { -1.0 };
                         let len = self.stack.len();
                         if let Value::Num(v) = &mut self.stack[len - 1] {
                             *v += by;
@@ -1041,6 +1075,18 @@ impl Vm {
                     Op::JumpFalse(to) => {
                         let v = self.pop();
                         if !self.truthy(&v) {
+                            jump!(to);
+                        }
+                    }
+                    Op::JumpLess(to) | Op::JumpNotLess(to) => {
+                        let less = if let [.., Value::Num(a), Value::Num(b)] = self.stack[..] {
+                            a < b
+                        } else {
+                            tri!(self.slow_compare(Op::Less))
+                        };
+                        self.stack.pop();
+                        self.stack.pop();
+                        if less == matches!(op, Op::JumpLess(_)) {
                             jump!(to);
                         }
                     }

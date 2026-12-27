@@ -1390,6 +1390,7 @@ impl Vm {
         self.held_free.push(at);
     }
 
+    #[inline]
     pub fn is_full(&self) -> bool {
         self.heap.made >= self.heap.patience || self.text_made > 48 << 20
     }
@@ -1450,6 +1451,7 @@ impl Vm {
     }
 }
 
+#[inline]
 pub fn to_i32(v: f64) -> i32 {
     let whole = v as i32;
     if f64::from(whole) == v {

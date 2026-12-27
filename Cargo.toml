@@ -100,6 +100,8 @@ opt-level = 3
 
 [profile.dev.package.zelqa-woff]
 opt-level = 3
+[profile.dev.package.zelqa-js]
+opt-level = 3
 
 [profile.release]
 panic = "abort"
@@ -125,4 +127,7 @@ opt-level = 3
 
 
 [profile.release.package.zelqa-woff]
+opt-level = 3
+# Scripts of a page: every step goes through one loop.
+[profile.release.package.zelqa-js]
 opt-level = 3

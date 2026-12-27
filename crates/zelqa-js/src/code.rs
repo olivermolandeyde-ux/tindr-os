@@ -26,6 +26,11 @@ pub enum Op {
     Swap,
     /// Variables of this call; those functions inside speak of are in boxes.
     LdLoc(u32),
+    /// Two of them, and one with a small number after it.
+    LdLoc2(u16, u16),
+    LdLocInt(u16, i32),
+    /// Adds one to a variable that is a number most likely.
+    IncLoc(u32),
     LdLocT(u32),
     StLoc(u32),
     /// As the one above, and the value stays.
@@ -120,6 +125,9 @@ pub enum Op {
     ToNumeric,
     ToText,
     Jump(u32),
+    /// Off if the one is less than the other, or if it is not.
+    JumpLess(u32),
+    JumpNotLess(u32),
     JumpFalse(u32),
     JumpTrue(u32),
     /// Jump and keep the value, or drop it and go on.

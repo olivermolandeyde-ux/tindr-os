@@ -59,6 +59,8 @@ enum Out {
 
 struct State {
     code: Code,
+    /// The last place that something leads to.
+    led: usize,
     scopes: Vec<Scope>,
     next: u32,
     around: Vec<Around>,
@@ -307,13 +309,48 @@ impl Compiler<'_> {
     }
 
     fn emit(&mut self, op: Op) -> usize {
-        let ops = &mut self.s().code.ops;
+        let state = self.s();
+        let ops = &mut state.code.ops;
+        // Steps that often follow each other are one, unless something leads in between.
+        let len = ops.len();
+        let last = (len > state.led).then(|| ops[len - 1]);
+        let one = match (last, op) {
+            (Some(Op::LdLoc(a)), Op::LdLoc(b)) if a.max(b) < 65536 => {
+                Some(Op::LdLoc2(a as u16, b as u16))
+            }
+            (Some(Op::LdLoc(a)), Op::Int(v)) if a < 65536 => Some(Op::LdLocInt(a as u16, v)),
+            (Some(Op::Less), Op::JumpTrue(to)) => Some(Op::JumpLess(to)),
+            (Some(Op::Less), Op::JumpFalse(to)) => Some(Op::JumpNotLess(to)),
+            _ => None,
+        };
+        if let Some(one) = one {
+            ops[len - 1] = one;
+            return len - 1;
+        }
+        if let Op::Pop = op
+            && len >= state.led + 2
+            && let [.., Op::Dup, Op::StLoc(at)] = ops[..]
+        {
+            ops.truncate(len - 2);
+            if let [.., Op::LdLoc(from), Op::Inc] = ops[state.led.min(len - 2)..]
+                && from == at
+            {
+                ops.truncate(len - 4);
+                ops.push(Op::IncLoc(at));
+            } else {
+                ops.push(Op::StLoc(at));
+            }
+            return ops.len() - 1;
+        }
         ops.push(op);
         ops.len() - 1
     }
 
+    /// The place of the next step, which something may lead to.
     fn here(&mut self) -> u32 {
-        self.s().code.ops.len() as u32
+        let state = self.s();
+        state.led = state.code.ops.len();
+        state.led as u32
     }
 
     /// Makes the jump at `at` lead to `to`.
@@ -323,6 +360,8 @@ impl Compiler<'_> {
             Op::Jump(_) => Op::Jump(to),
             Op::JumpFalse(_) => Op::JumpFalse(to),
             Op::JumpTrue(_) => Op::JumpTrue(to),
+            Op::JumpLess(_) => Op::JumpLess(to),
+            Op::JumpNotLess(_) => Op::JumpNotLess(to),
             Op::FalseKeep(_) => Op::FalseKeep(to),
             Op::TrueKeep(_) => Op::TrueKeep(to),
             Op::ThereKeep(_) => Op::ThereKeep(to),
@@ -347,7 +386,7 @@ impl Compiler<'_> {
     }
 
     fn place(&mut self, at: u32) {
-        let here = self.here();
+        let here = self.s().code.ops.len() as u32;
         self.s().code.places.push((here, at));
     }
 
@@ -556,6 +595,7 @@ impl Compiler<'_> {
 
     fn state(&mut self, f: &Func, name: Name) -> State {
         State {
+            led: 0,
             code: Code {
                 ops: Vec::new(),
                 consts: Vec::new(),
@@ -1574,8 +1614,10 @@ impl Compiler<'_> {
                 }
                 let past = self.test(a, short)?;
                 let all = self.test(b, when)?;
-                let here = self.here();
-                self.lead_all(past, here);
+                if !past.is_empty() {
+                    let here = self.here();
+                    self.lead_all(past, here);
+                }
                 return Ok(all);
             }
             _ => {}
@@ -2192,8 +2234,10 @@ impl Compiler<'_> {
                 self.emit(Op::Dup);
                 self.place(*at);
                 self.store(*name);
-                let here = self.here();
-                self.lead_all(past, here);
+                if !past.is_empty() {
+                    let here = self.here();
+                    self.lead_all(past, here);
+                }
             }
             Expr::Dot(o, name, _, at) if !matches!(**o, Expr::Super(_)) => {
                 self.expr(o)?;
