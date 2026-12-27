@@ -3707,3 +3707,12 @@ fn enter_sends_one_line_without_a_button_and_suggestions_are_not_sent() {
     assert_eq!(fields::fitting(el, "a", "😀x"), "😀");
     assert_eq!(fields::fitting(el, "ab", "😀"), "");
 }
+
+#[test]
+fn fields_of_no_size_fill_their_cells_in_a_grid() {
+    let body = "<div style='display:grid;grid-template-columns:1fr 1fr;gap:10px;width:190px'>\
+                <input name=a><input name=b><input name=c style='width:40px'></div>";
+    let (shown, _) = typed(body, |_, _| {});
+    let wide: Vec<i32> = shown.layout.interactive.iter().map(|i| i.rect.w).collect();
+    assert_eq!(wide, [90, 90, 46]);
+}

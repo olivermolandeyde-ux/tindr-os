@@ -1089,8 +1089,9 @@ impl Flow {
         let auto = [0, 1, 2, 3].map(|n| look.margin[n].is_auto());
         // One that is shaped by its height is as wide as that makes it.
         let shaped = look.ratio.is_some() && !look.height.is_auto();
-        // In a column a picture of no size is stretched across it, as it is not in a grid.
-        let own = (!look.width.is_auto() || shaped) && !(column && b.natural);
+        // In a column a picture of no size is stretched across it, as it is not in a grid,
+        // where a field of no size is.
+        let own = (!look.width.is_auto() || shaped) && !((column || look.control) && b.natural);
         let fills = matches!(across, Align::Stretch | Align::Auto) && !own && !auto[1] && !auto[3];
         let mut inner = (w - margin[1] - margin[3]).max(0);
         for (limit, most) in [(&look.most[0], true), (&look.least[0], false)] {
