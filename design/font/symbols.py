@@ -146,10 +146,22 @@ L = (0, MID - T, AXIS + T, MID + T); R = (AXIS - T, MID - T, W, MID + T)
 U = (AXIS - T, MID - T, AXIS + T, HIGH); D = (AXIS - T, LOW, AXIS + T, MID + T)
 for ch, arms in (("\u2500", [(0, MID - T, W, MID + T)]), ("\u2502", [(AXIS - T, LOW, AXIS + T, HIGH)]),
                  ("\u250c", [R, D]), ("\u2510", [L, D]), ("\u2514", [R, U]), ("\u2518", [L, U]),
-                 ("\u256d", [R, D]), ("\u256e", [L, D]), ("\u2570", [R, U]), ("\u256f", [L, U]),
+                 
                  ("\u251c", [R, U, D]), ("\u2524", [L, U, D]), ("\u252c", [L, R, D]), ("\u2534", [L, R, U]),
                  ("\u253c", [L, R, U, D])):
     cell(ch, arms)
+BEND = 230
+def corner_round(sx, sy):
+    cx, cy = AXIS + sx * BEND, MID + sy * BEND
+    def arc(r):
+        return [(cx - sx * r * math.cos(i * math.pi / 2 / 12), cy - sy * r * math.sin(i * math.pi / 2 / 12)) for i in range(13)]
+    edge, end = (W if sx > 0 else 0), (HIGH if sy > 0 else LOW)
+    big, small = BEND + T, BEND - T
+    outer, inner = arc(big), arc(small)
+    shape = [(edge, cy - sy * big)] + [(cx, cy - sy * big)][:0] + outer[::-1][0:] + [(AXIS - sx * T, end), (AXIS + sx * T, end)] + inner + [(edge, cy - sy * small)]
+    return [(round(x), round(y)) for x, y in shape]
+for ch, sx, sy in (("\u256d", 1, -1), ("\u256e", -1, -1), ("\u2570", 1, 1), ("\u256f", -1, 1)):
+    fills.append((ch, W, [corner_round(sx, sy)]))
 G = 120  # half the way between the two lines of a double one
 A, B, C, E = AXIS - G, AXIS + G, MID - G, MID + G
 def h(y, x0=0, x1=W): return (x0, y - T, x1, y + T)
@@ -270,10 +282,12 @@ lines("\u21d4", [[(150, 440), (450, 440)], [(150, 220), (450, 220)], [(380, 590)
                  [(220, 590), (20, 330), (220, 70)]], 58)
 lines("\u21d5", [[(200, 130), (200, 530)], [(400, 130), (400, 530)], [(40, 470), (300, 690), (560, 470)],
                  [(40, 190), (300, -30), (560, 190)]], 58)
-tr = [(10, 0), (590, 0), (300, 680)]
-outer, inner = ring(tr, 50)
-cells.append(("\u26a0", W, [outer, inner, turned(box(262, 200, 338, 440), outer),
-                             turned(box(262, 70, 338, 145), outer)]))
+tr = [(5, -20), (595, -20), (300, 740)]
+outer, inner = ring(tr, 48)
+cells.append(("\u26a0", W, [outer, inner, turned(box(255, 210, 345, 470), outer),
+                             turned(box(255, 55, 345, 150), outer)]))
+mail = box(10, 60, 590, 560)
+cells.append(("\u2709", W, ring(mail, 56) + [turned(thick([(30, 540), (300, 300), (570, 540)], 64), mail)]))
 five = star(300, 320, 300, 130)
 cells.append(("\u2605", W, [five])); cells.append(("\u2606", W, ring(five, 45)))
 love = [(x * 0.95 + 300, y) for x, y in centred(round_heart())]
@@ -365,7 +379,9 @@ for ch, adv, parts, move in glyphs:
 open(path, "a").write("\n".join(out) + "\n")
 
 rs = ["// SPDX-License-Identifier: Apache-2.0",
-      "//! The signs that web pages use which are shapes and not lines: squares, discs,",
+      "//! Written by design/font/symbols.py: do not edit, change that and run it again.",
+      "//!",
+      "//! The signs of web pages and terminals that are drawn as outlines: squares, discs,",
       "//! triangles, stars, hearts and boxes, filled or hollow,",
       "//! as outlines in thousandths of the size. Drawn for ZELQA from plain geometry.",
       "", "use crate::fjord::fill_contours;", "use crate::{FP, Style, Typeface, WEIGHT_BOLD, typographic_weight};", "use alloc::vec::Vec;", "",
@@ -407,6 +423,32 @@ fn to_fp(units: i16, size: u32) -> i32 {
     (i64::from(units) * i64::from(size) * i64::from(FP) / 1000) as i32
 }
 
+/// Half the widths of the light and the heavy line.
+const HALVES: [i16; 2] = [35, 70];
+
+/// Where an edge of a line stands, on a whole pixel, when `v` is one: a line is a whole
+/// number of pixels wide, set around where its middle falls. `flip` where more units
+/// are fewer pixels.
+fn line_edge(
+    v: i16,
+    middles: &[i16],
+    size: u32,
+    flip: bool,
+    at: impl Fn(i16) -> i32,
+) -> Option<i32> {
+    let (middle, half) = middles.iter().find_map(|&m| {
+        let half = (v - m).abs();
+        HALVES.contains(&half).then_some((m, half))
+    })?;
+    let wide = ((to_fp(2 * half, size) + FP / 2) / FP).max(1) * FP;
+    let first = (at(middle) - wide / 2 + FP / 2).div_euclid(FP) * FP;
+    Some(if (v < middle) != flip {
+        first
+    } else {
+        first + wide
+    })
+}
+
 impl Typeface for Symbols {
     fn has_glyph(&self, c: char) -> bool {
         self.sign(c).is_some()
@@ -433,14 +475,30 @@ impl Typeface for Symbols {
             WEIGHT_BOLD => &[(-14, 0), (14, 0), (0, 24)],
             _ => &[(0, 0)],
         };
-        // Lines and blocks end on whole pixels, the same ones their neighbours start on,
-        // or a seam would show where two cells each cover part of a pixel.
+        // Lines and blocks of a table stand on whole pixels: the cells end on the same
+        // ones their neighbours start on, so no seam shows, and every line is as wide
+        // as every other, whatever part of a pixel its cell starts at.
         let joined = ('\\u{2500}'..='\\u{259f}').contains(&c);
         let whole = |v: i32| (v + FP / 2).div_euclid(FP) * FP;
         let (left, right) = (whole(x), whole(x + to_fp(600, style.size)));
-        let across = move |px: i16| match joined {
-            true => left + (i64::from(right - left) * i64::from(px) / 600) as i32,
-            false => x + to_fp(px, style.size),
+        let across = move |px: i16| {
+            let span = i64::from(right - left);
+            let flat = |units: i16| left + (span * i64::from(units) / 600) as i32;
+            match joined {
+                false => x + to_fp(px, style.size),
+                true if px == 0 || px == 600 => flat(px),
+                true => line_edge(px, &[300, 180, 420], style.size, false, flat)
+                    .unwrap_or_else(|| flat(px)),
+            }
+        };
+        let up = move |py: i16| {
+            let flat = |units: i16| baseline - to_fp(units, style.size);
+            match joined {
+                false => flat(py),
+                // Upwards in the outlines is towards less on the screen.
+                true => line_edge(py, &[330, 210, 450], style.size, true, flat)
+                    .unwrap_or_else(|| flat(py)),
+            }
         };
         let shapes: Vec<Vec<(i32, i32)>> = moves
             .iter()
@@ -448,7 +506,7 @@ impl Typeface for Symbols {
                 let at = move |&(px, py): &(i16, i16)| {
                     (
                         across(px + dx),
-                        baseline - to_fp(py + dy, style.size),
+                        up(py + dy),
                     )
                 };
                 outlines.iter().map(move |o| o.iter().map(at).collect())

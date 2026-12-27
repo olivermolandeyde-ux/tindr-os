@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The signs that web pages use which are shapes and not lines: squares, discs,
+//! Written by design/font/symbols.py: do not edit, change that and run it again.
+//!
+//! The signs of web pages and terminals that are drawn as outlines: squares, discs,
 //! triangles, stars, hearts and boxes, filled or hollow,
 //! as outlines in thousandths of the size. Drawn for ZELQA from plain geometry.
 
@@ -378,34 +380,146 @@ const SIGNS: &[Sign] = &[
     (
         '\u{256d}',
         600,
-        &[
-            &[(265, 295), (600, 295), (600, 365), (265, 365)],
-            &[(265, -450), (335, -450), (335, 365), (265, 365)],
-        ],
+        &[&[
+            (600, 365),
+            (530, 365),
+            (495, 363),
+            (461, 356),
+            (429, 345),
+            (398, 329),
+            (369, 310),
+            (343, 287),
+            (320, 261),
+            (301, 232),
+            (285, 201),
+            (274, 169),
+            (267, 135),
+            (265, 100),
+            (265, -450),
+            (335, -450),
+            (335, 100),
+            (337, 125),
+            (342, 150),
+            (350, 175),
+            (361, 198),
+            (375, 219),
+            (392, 238),
+            (411, 255),
+            (432, 269),
+            (455, 280),
+            (480, 288),
+            (505, 293),
+            (530, 295),
+            (600, 295),
+        ]],
     ),
     (
         '\u{256e}',
         600,
-        &[
-            &[(0, 295), (335, 295), (335, 365), (0, 365)],
-            &[(265, -450), (335, -450), (335, 365), (265, 365)],
-        ],
+        &[&[
+            (0, 365),
+            (70, 365),
+            (105, 363),
+            (139, 356),
+            (171, 345),
+            (203, 329),
+            (231, 310),
+            (257, 287),
+            (280, 261),
+            (299, 232),
+            (315, 201),
+            (326, 169),
+            (333, 135),
+            (335, 100),
+            (335, -450),
+            (265, -450),
+            (265, 100),
+            (263, 125),
+            (258, 150),
+            (250, 175),
+            (239, 198),
+            (225, 219),
+            (208, 238),
+            (189, 255),
+            (168, 269),
+            (145, 280),
+            (120, 288),
+            (95, 293),
+            (70, 295),
+            (0, 295),
+        ]],
     ),
     (
         '\u{256f}',
         600,
-        &[
-            &[(0, 295), (335, 295), (335, 365), (0, 365)],
-            &[(265, 295), (335, 295), (335, 1090), (265, 1090)],
-        ],
+        &[&[
+            (0, 295),
+            (70, 295),
+            (105, 297),
+            (139, 304),
+            (171, 315),
+            (203, 331),
+            (231, 350),
+            (257, 373),
+            (280, 399),
+            (299, 428),
+            (315, 459),
+            (326, 491),
+            (333, 525),
+            (335, 560),
+            (335, 1090),
+            (265, 1090),
+            (265, 560),
+            (263, 535),
+            (258, 510),
+            (250, 485),
+            (239, 462),
+            (225, 441),
+            (208, 422),
+            (189, 405),
+            (168, 391),
+            (145, 380),
+            (120, 372),
+            (95, 367),
+            (70, 365),
+            (0, 365),
+        ]],
     ),
     (
         '\u{2570}',
         600,
-        &[
-            &[(265, 295), (600, 295), (600, 365), (265, 365)],
-            &[(265, 295), (335, 295), (335, 1090), (265, 1090)],
-        ],
+        &[&[
+            (600, 295),
+            (530, 295),
+            (495, 297),
+            (461, 304),
+            (429, 315),
+            (398, 331),
+            (369, 350),
+            (343, 373),
+            (320, 399),
+            (301, 428),
+            (285, 459),
+            (274, 491),
+            (267, 525),
+            (265, 560),
+            (265, 1090),
+            (335, 1090),
+            (335, 560),
+            (337, 535),
+            (342, 510),
+            (350, 485),
+            (361, 462),
+            (375, 441),
+            (392, 422),
+            (411, 405),
+            (432, 391),
+            (455, 380),
+            (480, 372),
+            (505, 367),
+            (530, 365),
+            (600, 365),
+        ]],
     ),
     (
         '\u{2580}',
@@ -4912,10 +5026,26 @@ const CELLS: &[Sign] = &[
         '\u{26a0}',
         600,
         &[
-            &[(10, 0), (590, 0), (300, 680)],
-            &[(300, 553), (514, 50), (86, 50)],
-            &[(262, 200), (338, 200), (338, 440), (262, 440)],
-            &[(262, 70), (338, 70), (338, 145), (262, 145)],
+            &[(5, -20), (595, -20), (300, 740)],
+            &[(300, 607), (525, 28), (75, 28)],
+            &[(255, 210), (345, 210), (345, 470), (255, 470)],
+            &[(255, 55), (345, 55), (345, 150), (255, 150)],
+        ],
+    ),
+    (
+        '\u{2709}',
+        600,
+        &[
+            &[(10, 60), (590, 60), (590, 560), (10, 560)],
+            &[(66, 504), (534, 504), (534, 116), (66, 116)],
+            &[
+                (9, 516),
+                (300, 257),
+                (591, 516),
+                (549, 564),
+                (300, 343),
+                (51, 564),
+            ],
         ],
     ),
 ];
@@ -4947,6 +5077,32 @@ fn to_fp(units: i16, size: u32) -> i32 {
     (i64::from(units) * i64::from(size) * i64::from(FP) / 1000) as i32
 }
 
+/// Half the widths of the light and the heavy line.
+const HALVES: [i16; 2] = [35, 70];
+
+/// Where an edge of a line stands, on a whole pixel, when `v` is one: a line is a whole
+/// number of pixels wide, set around where its middle falls. `flip` where more units
+/// are fewer pixels.
+fn line_edge(
+    v: i16,
+    middles: &[i16],
+    size: u32,
+    flip: bool,
+    at: impl Fn(i16) -> i32,
+) -> Option<i32> {
+    let (middle, half) = middles.iter().find_map(|&m| {
+        let half = (v - m).abs();
+        HALVES.contains(&half).then_some((m, half))
+    })?;
+    let wide = ((to_fp(2 * half, size) + FP / 2) / FP).max(1) * FP;
+    let first = (at(middle) - wide / 2 + FP / 2).div_euclid(FP) * FP;
+    Some(if (v < middle) != flip {
+        first
+    } else {
+        first + wide
+    })
+}
+
 impl Typeface for Symbols {
     fn has_glyph(&self, c: char) -> bool {
         self.sign(c).is_some()
@@ -4973,21 +5129,35 @@ impl Typeface for Symbols {
             WEIGHT_BOLD => &[(-14, 0), (14, 0), (0, 24)],
             _ => &[(0, 0)],
         };
-        // Lines and blocks end on whole pixels, the same ones their neighbours start on,
-        // or a seam would show where two cells each cover part of a pixel.
+        // Lines and blocks of a table stand on whole pixels: the cells end on the same
+        // ones their neighbours start on, so no seam shows, and every line is as wide
+        // as every other, whatever part of a pixel its cell starts at.
         let joined = ('\u{2500}'..='\u{259f}').contains(&c);
         let whole = |v: i32| (v + FP / 2).div_euclid(FP) * FP;
         let (left, right) = (whole(x), whole(x + to_fp(600, style.size)));
-        let across = move |px: i16| match joined {
-            true => left + (i64::from(right - left) * i64::from(px) / 600) as i32,
-            false => x + to_fp(px, style.size),
+        let across = move |px: i16| {
+            let span = i64::from(right - left);
+            let flat = |units: i16| left + (span * i64::from(units) / 600) as i32;
+            match joined {
+                false => x + to_fp(px, style.size),
+                true if px == 0 || px == 600 => flat(px),
+                true => line_edge(px, &[300, 180, 420], style.size, false, flat)
+                    .unwrap_or_else(|| flat(px)),
+            }
+        };
+        let up = move |py: i16| {
+            let flat = |units: i16| baseline - to_fp(units, style.size);
+            match joined {
+                false => flat(py),
+                // Upwards in the outlines is towards less on the screen.
+                true => line_edge(py, &[330, 210, 450], style.size, true, flat)
+                    .unwrap_or_else(|| flat(py)),
+            }
         };
         let shapes: Vec<Vec<(i32, i32)>> = moves
             .iter()
             .flat_map(|&(dx, dy)| {
-                let at = move |&(px, py): &(i16, i16)| {
-                    (across(px + dx), baseline - to_fp(py + dy, style.size))
-                };
+                let at = move |&(px, py): &(i16, i16)| (across(px + dx), up(py + dy));
                 outlines.iter().map(move |o| o.iter().map(at).collect())
             })
             .collect();

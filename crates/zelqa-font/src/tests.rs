@@ -933,37 +933,37 @@ const PASSED: &[(char, u32)] = &[
     ('☰', 0x68cc26f7),
     ('⋮', 0x519312b4),
     ('⋯', 0x23e62589),
-    ('⚠', 0x6529fa0a),
+    ('⚠', 0xadd7e631),
     ('ℹ', 0xe6d67f7c),
-    ('✉', 0x21216104),
-    ('─', 0xc2e19ed0),
-    ('│', 0xceadfa60),
-    ('┌', 0xd4c31992),
-    ('┐', 0x9ff61dfe),
-    ('└', 0x545f51a1),
-    ('┘', 0x2aa8da69),
-    ('╭', 0xd4c31992),
-    ('╮', 0x9ff61dfe),
-    ('╰', 0x545f51a1),
-    ('╯', 0x2aa8da69),
-    ('├', 0xbf64421a),
-    ('┤', 0xff6b6c64),
-    ('┬', 0x452a73ba),
-    ('┴', 0xbae413d0),
-    ('┼', 0x82c79600),
-    ('═', 0x37a5066e),
-    ('║', 0x92970cbf),
-    ('╔', 0x37289bf0),
-    ('╗', 0xb1be5094),
-    ('╚', 0x886e9376),
-    ('╝', 0x79a42725),
+    ('✉', 0xf828ed6a),
+    ('─', 0x75b8447d),
+    ('│', 0x71d0548b),
+    ('┌', 0xceb0175e),
+    ('┐', 0xfbc93708),
+    ('└', 0x2babf9dc),
+    ('┘', 0x1ce137d1),
+    ('╭', 0x1cf7c9a2),
+    ('╮', 0xfd3f0d7d),
+    ('╰', 0x7f81f7f0),
+    ('╯', 0x61713ad7),
+    ('├', 0x488d3ab1),
+    ('┤', 0xada69492),
+    ('┬', 0x7c902d7c),
+    ('┴', 0x51407659),
+    ('┼', 0x1f5f6b6c),
+    ('═', 0x128236d6),
+    ('║', 0x3e228c2d),
+    ('╔', 0x66f7a7b7),
+    ('╗', 0x87a8b50d),
+    ('╚', 0x7de264e7),
+    ('╝', 0xfda9f488),
     ('█', 0x5dec512b),
     ('▀', 0x8e57337),
     ('▄', 0x8d07c8eb),
-    ('━', 0x1509ff8c),
-    ('┃', 0x287551d5),
-    ('┄', 0x3985e4d5),
-    ('╌', 0xd349058f),
+    ('━', 0xf8f64a68),
+    ('┃', 0xed0cb824),
+    ('┄', 0xc165ad82),
+    ('╌', 0x58053756),
     ('▌', 0xeeed3b51),
     ('▐', 0xe6dda11e),
     ('░', 0x4a4c027a),
@@ -973,20 +973,20 @@ const PASSED: &[(char, u32)] = &[
     ('⠙', 0xd39d76cc),
     ('⠹', 0x8df36bfc),
     ('⣿', 0xd1f1be9f),
-    ('┏', 0x37c7dab7),
-    ('┓', 0xa4e5238d),
-    ('┗', 0xe51fb168),
-    ('┛', 0xc0189c13),
-    ('┣', 0x283fea7),
-    ('┫', 0xb516d9cc),
-    ('┳', 0x2c2ef2d3),
-    ('┻', 0xb0935209),
-    ('╋', 0xa56c4206),
-    ('╠', 0x46a36c27),
-    ('╣', 0xd733217f),
-    ('╦', 0xe92f52de),
-    ('╩', 0x46ce6ac1),
-    ('╬', 0xfd59425),
+    ('┏', 0xe369634b),
+    ('┓', 0xe5681f49),
+    ('┗', 0x3c861257),
+    ('┛', 0x77f8e9bd),
+    ('┣', 0x825399a5),
+    ('┫', 0x4c8c32b3),
+    ('┳', 0x1932280a),
+    ('┻', 0xd2972178),
+    ('╋', 0x55429012),
+    ('╠', 0x50e392d1),
+    ('╣', 0x6a019029),
+    ('╦', 0xa31f07bb),
+    ('╩', 0x6f69e856),
+    ('╬', 0x9af7e0ab),
     ('▁', 0x7b8cf3b8),
     ('▂', 0xef68f7b7),
     ('▃', 0x8260892b),
@@ -1098,4 +1098,134 @@ fn braille_has_a_dot_for_each_bit_of_its_number() {
             .collect();
         assert_eq!(dots(bits), want, "{bits:x}");
     }
+}
+
+/// What a terminal inks for `c` in a cell 40 px high in letters, and the cell's width.
+fn in_a_cell(c: char) -> (std::collections::BTreeMap<(i32, i32), u8>, i32) {
+    use crate::fjord::{Family, TextFace};
+    let stack = TextFace::new(Family::Mono, false).stack();
+    let style = Style {
+        size: 40,
+        tracking: 0,
+        weight: WEIGHT_REGULAR,
+    };
+    let mut pixels = std::collections::BTreeMap::new();
+    let mut s = std::string::String::new();
+    s.push(c);
+    Typeface::draw_text(&stack, &s, 0, 60 * FP, &style, &mut |x, y, a| {
+        if a > 100 {
+            pixels.insert((x, y), a);
+        }
+    });
+    (pixels, Typeface::measure(&stack, &s, &style) / FP)
+}
+
+#[test]
+fn every_join_of_a_table_reaches_the_sides_it_says() {
+    // l, r, u, d: the sides an arm goes out to.
+    let joins = [
+        ("lr", "─━═"),
+        ("ud", "│┃║"),
+        ("rd", "┌┏╔╭"),
+        ("ld", "┐┓╗╮"),
+        ("ru", "└┗╚╰"),
+        ("lu", "┘┛╝╯"),
+        ("rud", "├┣╠"),
+        ("lud", "┤┫╣"),
+        ("lrd", "┬┳╦"),
+        ("lru", "┴┻╩"),
+        ("lrud", "┼╋╬"),
+    ];
+    for (arms, chars) in joins {
+        for c in chars.chars() {
+            let (pixels, wide) = in_a_cell(c);
+            // The row of the lines is 0.33 of the letters above the line they stand on.
+            let (row, top, low) = (60 - 13, 60 - 40, 60 + 15);
+            let reaches = |x0: i32, x1: i32, y0: i32, y1: i32| {
+                pixels
+                    .keys()
+                    .any(|p| p.0 >= x0 && p.0 <= x1 && p.1 >= y0 && p.1 <= y1)
+            };
+            let found: std::string::String = [
+                ('l', reaches(0, 0, row - 8, row + 8)),
+                ('r', reaches(wide - 1, wide, row - 8, row + 8)),
+                ('u', reaches(0, wide, top, top)),
+                ('d', reaches(0, wide, low, low)),
+            ]
+            .iter()
+            .filter(|s| s.1)
+            .map(|s| s.0)
+            .collect();
+            assert_eq!(found, arms, "{c}");
+        }
+    }
+}
+
+#[test]
+fn every_line_of_a_table_is_as_wide_in_every_column() {
+    use crate::fjord::{Family, TextFace};
+    let stack = TextFace::new(Family::Mono, false).stack();
+    for size in [13, 14, 16, 28] {
+        let style = Style {
+            size,
+            tracking: 0,
+            weight: WEIGHT_REGULAR,
+        };
+        let mut pixels = std::collections::BTreeMap::new();
+        Typeface::draw_text(
+            &stack,
+            "│││││││││││",
+            0,
+            50 * FP,
+            &style,
+            &mut |x, y, a| {
+                pixels.insert((x, y), a);
+            },
+        );
+        let row: std::vec::Vec<(i32, u8)> = pixels
+            .iter()
+            .filter(|p| p.0.1 == 45 && *p.1 > 0)
+            .map(|p| (p.0.0, *p.1))
+            .collect();
+        // Black pixels only, as many for each of the eleven bars.
+        assert!(row.iter().all(|p| p.1 == 255), "{size}: {row:?}");
+        assert_eq!(row.len() % 11, 0, "{size}: {row:?}");
+    }
+}
+
+#[test]
+fn arrows_in_a_cell_and_the_heavy_ones_point_the_way_they_say() {
+    let weight = |pixels: std::collections::BTreeMap<(i32, i32), u8>| {
+        let part = |of: fn(&(i32, i32)) -> i32| {
+            let low = pixels.keys().map(of).min().expect("ink");
+            let high = pixels.keys().map(of).max().expect("ink");
+            let sum: i64 = pixels.keys().map(|p| i64::from(of(p) - low)).sum();
+            sum * 100 / pixels.len() as i64 / i64::from(high - low)
+        };
+        (part(|p| p.0), part(|p| p.1))
+    };
+    let cell = |c| weight(in_a_cell(c).0);
+    let large = |c| weight(shape(c));
+    assert!(cell('→').0 > 54 && cell('←').0 < 46);
+    assert!(cell('↓').1 > 54 && cell('↑').1 < 46);
+    assert!(cell('⇒').0 > 50 && cell('⇐').0 < 50);
+    for (c, right, down) in [
+        ('↗', true, false),
+        ('↘', true, true),
+        ('↙', false, true),
+        ('↖', false, false),
+    ] {
+        for at in [cell(c), large(c)] {
+            assert_eq!((at.0 > 50, at.1 > 50), (right, down), "{c} {at:?}");
+        }
+    }
+    assert!(large('➡').0 > 52 && large('⬅').0 < 48);
+    assert!(large('⬇').1 > 52 && large('⬆').1 < 48);
+    // A spade comes to a point at the top, and a club is round there.
+    let crown = |c| {
+        let pixels = shape(c);
+        let top = pixels.keys().map(|p| p.1).min().expect("ink");
+        pixels.keys().filter(|p| p.1 <= top + 4).count()
+    };
+    assert!(crown('♠') < crown('♣'));
 }
