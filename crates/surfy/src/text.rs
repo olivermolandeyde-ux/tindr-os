@@ -7,6 +7,8 @@ use zelqa_fetch::Url;
 /// The most text kept of one page, in bytes.
 const MOST_TEXT: usize = 20_000;
 const MOST_TITLE: usize = 160;
+/// Less than this in what a page calls its content, and the whole page is read.
+const LEAST_OWN: usize = 200;
 
 #[derive(Debug, Clone, Default)]
 pub struct Read {
@@ -67,18 +69,40 @@ pub fn read(html: &str, address: &Url) -> Read {
             }
         }
     }
-    let mut text = String::new();
-    shown(doc.body().unwrap_or(&doc.root), &mut text);
-    out.text = words(&text, MOST_TEXT);
+    // Where a page says which part is its own content, that part alone is read, unless it
+    // is next to nothing.
+    let text_of = |el: &Element| {
+        let mut text = String::new();
+        shown(el, &mut text);
+        words(&text, MOST_TEXT)
+    };
+    let own = all
+        .iter()
+        .find(|el| el.tag == "main" || el.tag == "article");
+    out.text = own.map(|el| text_of(el)).unwrap_or_default();
+    if out.text.len() < LEAST_OWN {
+        out.text = text_of(doc.body().unwrap_or(&doc.root));
+    }
     out
 }
 
 /// The text a reader sees, without menus and what is around the content.
 fn shown(el: &Element, out: &mut String) {
     const LEFT_OUT: &[&str] = &[
-        "script", "style", "noscript", "template", "svg", "nav", "footer", "form", "head",
+        "script", "style", "noscript", "template", "svg", "nav", "footer", "form", "head", "aside",
+        "button", "dialog",
     ];
-    if LEFT_OUT.contains(&el.tag.as_str()) || el.attr("hidden").is_some() || out.len() > MOST_TEXT {
+    // A link to further down the same page is a way past the menus, not something to read.
+    let skip = el.tag == "a" && el.attr("href").is_some_and(|h| h.starts_with('#'));
+    let menu = el
+        .attr("role")
+        .is_some_and(|r| ["navigation", "banner", "contentinfo", "dialog"].contains(&r));
+    if LEFT_OUT.contains(&el.tag.as_str())
+        || skip
+        || menu
+        || el.attr("hidden").is_some()
+        || out.len() > MOST_TEXT
+    {
         return;
     }
     for child in &el.children {

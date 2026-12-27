@@ -246,3 +246,41 @@ fn a_slow_site_does_not_hold_back_the_others() {
     let asked = asked.lock().unwrap();
     assert_eq!(asked.iter().filter(|p| *p == "/robots.txt").count(), 1);
 }
+
+#[test]
+fn what_is_read_of_a_page_is_its_content_and_not_its_menus() {
+    let at = zelqa_fetch::Url::parse("https://sted.no/a").unwrap();
+    let story = "Fjellet er høyt og blått. ".repeat(12);
+    let page = format!(
+        "<body><a href='#innhold'>Hopp til innholdet</a><header role=banner>Meny</header>\
+         <aside>Reklame</aside><button>Lukk</button><main><h1>Fjell</h1><p>{story}</p></main>\
+         <div>Mer fra oss</div></body>"
+    );
+    let read = crate::text::read(&page, &at);
+    assert!(
+        read.text.starts_with("Fjell Fjellet er høyt"),
+        "{}",
+        read.text
+    );
+    for around in ["Hopp", "Meny", "Reklame", "Lukk", "Mer fra"] {
+        assert!(!read.text.contains(around), "{around}: {}", read.text);
+    }
+    // A page whose content element is next to empty is read whole.
+    let thin = "<body><main><p>Kort.</p></main><p>Selve teksten står her.</p></body>";
+    assert!(crate::text::read(thin, &at).text.contains("Selve teksten"));
+}
+
+#[test]
+fn a_hit_says_where_it_is_in_words_and_looks_like_something() {
+    let hit = crate::index::Hit {
+        url: "https://www.sted.no/om/norges-fjell?x=1".into(),
+        title: "Fjell".into(),
+        snippet: "Høyt.".into(),
+    };
+    let page = crate::server::page("fjell", &[hit], 3);
+    assert!(
+        page.contains("<p class=\"where\">sted.no › om › norges fjell</p>"),
+        "{page}"
+    );
+    assert!(page.contains("class=\"hit\"") && page.contains("prefers-color-scheme:dark"));
+}

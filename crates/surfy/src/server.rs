@@ -54,34 +54,78 @@ pub fn unescaped(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// How the pages look: one calm column, in the colours of ZELQA, light or dark as the
+/// reader has it.
+const STYLE: &str = "\
+body{font-family:sans-serif;margin:0;background:#f3f5f4;color:#0f181c;line-height:1.5}\
+main{max-width:640px;margin:0 auto;padding:24px 20px 40px}\
+.brand{font-size:28px;font-weight:700;margin:0 0 4px}\
+.asked{color:#4e5f66;margin:0 0 20px}\
+.hit{background:#fff;border:1px solid #e1e5e4;border-radius:12px;padding:14px 18px;margin:0 0 12px}\
+.where{color:#4e5f66;font-size:13px;margin:0 0 2px}\
+h2{font-size:18px;line-height:1.3;margin:0 0 6px}\
+a{color:#1a56b0;text-decoration:none}\
+a:hover{text-decoration:underline}\
+.about{margin:0;color:#26343f;font-size:15px}\
+.foot{color:#4e5f66;font-size:13px;margin:24px 0 0}\
+@media (prefers-color-scheme:dark){\
+body{background:#0b1216;color:#e8eef1}\
+.hit{background:#14181d;border-color:#262d34}\
+.asked,.where,.foot{color:#9ba6b1}\
+.about{color:#c6d2dc}\
+a{color:#7db4ff}}";
+
+/// Where a page is, as a reader takes it in: the site, and then the way down it.
+fn place(url: &str) -> String {
+    let bare = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let bare = bare.split(['?', '#']).next().unwrap_or(bare);
+    let mut parts = bare.split('/').filter(|p| !p.is_empty());
+    let site = parts.next().unwrap_or("");
+    let mut out = site.strip_prefix("www.").unwrap_or(site).to_string();
+    for part in parts.take(3) {
+        out.push_str(" › ");
+        let part = unescaped(&part.replace('+', "%2B"));
+        let part = part.replace(['-', '_'], " ");
+        match part.chars().count() > 32 {
+            true => {
+                out.extend(part.chars().take(31));
+                out.push('…');
+            }
+            false => out.push_str(&part),
+        }
+    }
+    out
+}
+
 /// The page for a question, or the front page for none.
 pub fn page(question: &str, hits: &[Hit], pages: usize) -> String {
     let asked = escaped(question);
-    let mut body = String::new();
+    let mut body = String::from("<main><h1 class=\"brand\">Surfy</h1>");
     if question.is_empty() {
-        body.push_str("<h1>Surfy</h1><p>Skriv det du vil finne i adressefeltet.</p>");
+        body.push_str("<p class=\"asked\">Skriv det du vil finne i adressefeltet.</p>");
     } else {
-        body.push_str(&format!("<h2>Treff for «{asked}»</h2>"));
+        body.push_str(&format!("<p class=\"asked\">Treff for «{asked}»</p>"));
         if hits.is_empty() {
             body.push_str("<p>Ingen treff. Prøv andre ord.</p>");
         }
     }
     for hit in hits {
         body.push_str(&format!(
-            "<h3><a href=\"{url}\">{title}</a></h3><p><small>{url}</small></p><p>{snippet}</p>",
+            "<div class=\"hit\"><p class=\"where\">{place}</p>\
+             <h2><a href=\"{url}\">{title}</a></h2><p class=\"about\">{snippet}</p></div>",
+            place = escaped(&place(&hit.url)),
             url = escaped(&hit.url),
             title = escaped(&hit.title),
             snippet = escaped(&hit.snippet),
         ));
     }
     body.push_str(&format!(
-        "<hr><p><small>Surfy søker i {pages} sider fra utvalgte nettsteder.</small></p>"
+        "<p class=\"foot\">Surfy søker i {pages} sider fra utvalgte nettsteder.</p></main>"
     ));
     format!(
         "<!doctype html><html lang=\"nb\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width\">\
-         <title>{}Surfy</title>\
-         <style>body{{font-family:sans-serif;margin:24px}}</style></head><body>{body}</body></html>",
+         <title>{}Surfy</title><style>{STYLE}</style></head><body>{body}</body></html>",
         match question {
             "" => String::new(),
             _ => format!("{asked} – "),
