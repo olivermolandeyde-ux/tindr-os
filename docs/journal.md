@@ -3100,3 +3100,17 @@ celler, vil få skjeve kolonner (ZELQAs terminal regner én).
   x86 feilet én gang i full kjøring og gikk gjennom tre ganger alene.
 - **Ikke forklart:** første times stresstest på ARM64 stoppet på minne (96 → 105 MB, f016a36).
   Neste kjøring lå flatt på 100 MB med flatt kjerneminne. Kjøres på nytt.
+
+## 2026-12-27: stresstesten på ARM64 går gjennom
+
+`cargo xtask endurance 1 arm` på ec84704: OK etter 68 runder, 544 apper avsluttet. Minnet
+steg én gang fra 96–97 til 99–100 MB og lå så flatt. Første kjøring (105 MB) kjørte uten
+planleggerrettelsen; hva som vokste den gangen, er ikke påvist.
+
+## 2026-12-27: Surfy tatt i bruk
+
+Oliver satte opp serveren. Nett søker nå med `https://surfy.konfidensiell.no` og har den som
+snarvei. Prøvd herfra: forsiden og søk svarer 200, og de ekte sidene tegnes riktig av
+ZELQAs nettlesermotor på verten. Ikke prøvd: oppslag fra selve ZELQA over TLS (skymiljøet
+bytter ut sertifikatene). Surfy søker i 1100 sider, så mange søk gir ingen treff, og
+utdragene begynner ofte med sidenes menytekst.
