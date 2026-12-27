@@ -367,7 +367,7 @@ app Nettleser {
                                     }
                                 }
                             }
-                            .maksBredde(520)
+                            .maksBredde(640)
                         }
                         if !sist.erTom {
                             Kolonne(avstand: .xs, justering: .strekk) {
