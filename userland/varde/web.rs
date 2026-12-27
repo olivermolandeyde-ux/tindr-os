@@ -144,7 +144,7 @@ impl Web {
                     status: 0,
                     url: asked,
                     headers: Vec::new(),
-                    body: why.said().as_bytes().to_vec(),
+                    body: why.said().into_bytes(),
                 })
             }
         })

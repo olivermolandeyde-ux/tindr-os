@@ -438,6 +438,9 @@ fn a_fetch_says_how_far_it_has_come_and_every_failure_has_its_words() {
         Error::Tls(TlsError::UnknownIssuer),
         Error::Tls(TlsError::Expired),
     ];
+    let alert = |n| Error::Tls(TlsError::PeerAlert(n)).said();
+    assert!(alert(40).contains("varsel 40"), "{}", alert(40));
+    assert!(alert(70).contains("TLS 1.3"), "{}", alert(70));
     let said: std::collections::BTreeSet<_> = all.iter().map(Error::said).collect();
     assert_eq!(said.len(), all.len());
 }

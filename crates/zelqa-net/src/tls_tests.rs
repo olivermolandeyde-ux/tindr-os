@@ -180,7 +180,7 @@ fn tls_malformed_records_are_rejected() {
     assert_eq!(
         c.feed(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
             .unwrap_err(),
-        TlsError::PeerAlert
+        TlsError::PeerAlert(40)
     );
     // Plaintext handshake that is not a ServerHello.
     let mut c = new_client("zelqa.test", b"e6").unwrap();

@@ -89,7 +89,20 @@ pub enum Error {
 
 impl Error {
     /// What went wrong, said to the one who asked for the page.
-    pub fn said(&self) -> &'static str {
+    pub fn said(&self) -> String {
+        // The number tells what the server would not have.
+        match self {
+            Error::Tls(TlsError::PeerAlert(70)) => "tjeneren har ikke TLS 1.3, som er det ZELQA \
+                                                    kan (varsel 70)"
+                .to_string(),
+            Error::Tls(TlsError::PeerAlert(n)) => {
+                alloc::format!("tjeneren avslo den sikre forbindelsen (TLS, varsel {n})")
+            }
+            _ => self.plain().to_string(),
+        }
+    }
+
+    fn plain(&self) -> &'static str {
         match self {
             Error::BadAddress => "adressen er ikke gyldig",
             Error::NoNetwork => "maskinen har ikke nett",
@@ -100,7 +113,7 @@ impl Error {
             Error::TimedOut => "det tok for lang tid",
             Error::Tls(why) => match why {
                 TlsError::Unsupported => "tjeneren krever en sikring ZELQA ikke har ennå (TLS)",
-                TlsError::PeerAlert => "tjeneren avslo den sikre forbindelsen (TLS)",
+                TlsError::PeerAlert(_) => "tjeneren avslo den sikre forbindelsen (TLS)",
                 TlsError::UnknownIssuer => "sertifikatet er ikke utstedt av noen ZELQA stoler på",
                 TlsError::Expired => "sertifikatet er ikke gyldig nå; går klokken riktig?",
                 TlsError::HostnameMismatch => "sertifikatet gjelder et annet navn",

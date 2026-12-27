@@ -95,8 +95,9 @@ pub enum TlsError {
     BadKeyExchange,
     /// AEAD authentication failed on a record.
     Decrypt,
-    /// The server sent a fatal alert or closed during the handshake.
-    PeerAlert,
+    /// The server sent a fatal alert or closed during the handshake; the alert's
+    /// number as RFC 8446 has it.
+    PeerAlert(u8),
     /// The peer closed the TLS session cleanly.
     Closed,
     /// A length exceeds a fixed cap.
@@ -121,7 +122,7 @@ impl TlsError {
             TlsError::BadSignature => "TLS signature did not verify",
             TlsError::BadKeyExchange => "invalid key exchange shared secret",
             TlsError::Decrypt => "TLS record authentication failed",
-            TlsError::PeerAlert => "TLS peer sent an alert",
+            TlsError::PeerAlert(_) => "TLS peer sent an alert",
             TlsError::Closed => "TLS session is closed",
             TlsError::TooLarge => "TLS data exceeds a size limit",
             TlsError::Incomplete => "TLS handshake is not complete",
@@ -749,7 +750,7 @@ impl Client {
                 Ok(())
             }
             // Alert in plaintext is only valid before the handshake keys exist.
-            0x15 => Err(TlsError::PeerAlert),
+            0x15 => Err(TlsError::PeerAlert(payload.get(1).copied().unwrap_or(0))),
             // Plaintext handshake: only the ServerHello.
             0x16 => {
                 if self.stage != Stage::ServerHello {
@@ -812,12 +813,12 @@ impl Client {
                         let desc = content[1];
                         if desc == 0 {
                             if self.stage != Stage::Done {
-                                return Err(TlsError::PeerAlert);
+                                return Err(TlsError::PeerAlert(desc));
                             }
                             self.closed = true;
                             Ok(())
                         } else {
-                            Err(TlsError::PeerAlert)
+                            Err(TlsError::PeerAlert(desc))
                         }
                     }
                     _ => Err(TlsError::BadRecord),
