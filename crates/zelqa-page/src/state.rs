@@ -194,7 +194,9 @@ impl Page {
     pub fn proto_of(&self, node: &Node) -> Id {
         let known = |name: &str| self.protos.get(name).copied();
         let found = match node.kind {
-            ELEMENT if node.drawn => known("#drawn"),
+            ELEMENT if node.drawn => {
+                known(&alloc::format!("svg:{}", node.tag)).or_else(|| known("#drawn"))
+            }
             ELEMENT => known(&node.tag).or_else(|| known("#element")),
             TEXT => known("#text"),
             crate::nodes::NOTE => known("#comment"),

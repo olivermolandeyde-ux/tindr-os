@@ -3197,3 +3197,11 @@ skriptet ser hele siden, også det som står under det; bokser som skal rulle in
 i full høyde; tekst fra høyre til venstre; `mask-image`; `word-spacing`; `<iframe>`; lagring
 og kapsler (cookies) huskes ikke etter at siden er lukket. `crypto.getRandomValues` er ikke
 trygg nok til nøkler.
+
+**Senere samme kveld: typene sider leter etter.** YouTube viste bare grått skjelett, fordi
+hele typer manglet. Alt Chromium tilbyr skript, ble telt opp (10 459 navn) og sammenlignet.
+Kjernetypene er lagt til (noder, attributter, stilark, SVG, historikk, ytelse og felt på hvert
+element), og hver funksjon ligger nå på den typen standarden sier. Det er 2 600 navn på plass.
+Det som ikke kan gjøres (VR, USB, videosamtaler, WebGL, lyd), er utelatt, så sider ser det.
+YouTube viser nå forside og søketreff. Mangler: søkefeltet og menyen til venstre i toppen, og
+avspilling av video. I nettets prøver: 30 filer bedre, 1 verre (`document.write` og rekkefølge).

@@ -36,6 +36,7 @@ const WEB: &str = concat!(
     include_str!("web/3_page.js"),
     include_str!("web/4_net.js"),
     include_str!("web/5_window.js"),
+    include_str!("web/6_rest.js"),
 );
 
 /// The most steps of one piece of work, about as many as take two seconds; and the most

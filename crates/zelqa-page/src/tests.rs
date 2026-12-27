@@ -104,7 +104,7 @@ macro_rules! as_in_a_browser {
     )*};
 }
 
-as_in_a_browser! { tree events loading net }
+as_in_a_browser! { tree events loading net kinds }
 
 #[test]
 fn what_a_script_wants_of_the_app_is_told() {

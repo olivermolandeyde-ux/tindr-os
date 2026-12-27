@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<body><p id="p" class="a" title="t">x<svg id="s"><path d="M0 0"/><linearGradient/></svg></p><table id="t"><tr><td>1</td></tr></table><style>@media print { p { color: red } } p { margin: 0 }</style>
+<script>
+const say = (...a) => console.log(a.map(String).join(' ')), p = document.getElementById('p');
+// Libraries look for things on the kind that has them.
+for (const n of ['Element.matches', 'Element.getAttributeNames', 'Element.children', 'Element.attributes', 'Node.children', 'Node.matches', 'Document.querySelector', 'DocumentFragment.querySelector', 'CharacterData.remove', 'Node.parentNode', 'History.pushState', 'Performance.now', 'HTMLTableElement.createTHead', 'CSSStyleSheet.cssRules']) { const [c, m] = n.split('.'); say(n, Object.hasOwn(window[c].prototype, m)); }
+for (const [v, C] of [[p.attributes, NamedNodeMap], [p.attributes[0], Attr], [document.doctype, DocumentType], [document.implementation, DOMImplementation], [history, History], [screen, Screen], [performance, Performance], [crypto, Crypto], [getSelection(), Selection], [document.styleSheets, StyleSheetList], [document.styleSheets[0].cssRules[0], CSSMediaRule], [document.styleSheets[0].cssRules[1], CSSStyleRule], [document.querySelector('path'), SVGPathElement], [document.querySelector('path'), SVGGeometryElement], [document.getElementById('s'), SVGGraphicsElement], [p, HTMLParagraphElement]]) say(C.name, v instanceof C, Object.prototype.toString.call(v));
+for (const n of ['CDATASection', 'ProcessingInstruction', 'Attr']) { say(n, typeof window[n]); try { new window[n](); say('made'); } catch (e) { if (n !== 'Attr') say(e.name); } }
+const a = p.getAttributeNode('title'); say(a.name, a.value, a.ownerElement === p, p.attributes.length, p.attributes.title === a, 'title' in p.attributes, [...p.attributes].map(x => x.name)); a.value = 'u'; say(p.title); p.title = 'v'; say(a.value);
+const b = document.createAttribute('data-x'); b.value = '1'; say(p.setAttributeNode(b), p.dataset.x, b.ownerElement === p); p.removeAttributeNode(b); say(p.hasAttribute('data-x'), b.value, b.ownerElement);
+// A page that puts functions of its own in the place of the old.
+const old = Element.prototype.getAttributeNames; Element.prototype.getAttributeNames = function () { return Array.from(this.attributes, x => x.name); }; say(p.getAttributeNames()); Element.prototype.getAttributeNames = old;
+const was = Element.prototype.matches; Element.prototype.matches = Element.prototype.webkitMatchesSelector; say(p.matches('.a')); Element.prototype.matches = was;
+const t = document.getElementById('t'); t.createTHead().insertRow().insertCell().textContent = 'h'; t.createCaption().textContent = 'c'; say(t.innerHTML, t.rows[1].sectionRowIndex); t.deleteRow(0); t.deleteCaption(); say(t.innerHTML);
+const r = document.createRange(), q = document.createRange(); r.selectNodeContents(p); q.setStart(p.firstChild, 1); q.setEnd(p, 1); say(r.compareBoundaryPoints(Range.START_TO_START, q), r.isPointInRange(p, 1), r.intersectsNode(p.firstChild), r.comparePoint(document.body, 0));
+const begun = performance.now(); while (performance.now() - begun < 1); say('time goes');
+scheduler.postTask(() => 'done', { priority: 'background' }).then(say); say(new DOMException('', 'AbortError').code, Node.ENTITY_NODE, typeof VRDisplay);
+</script></body>

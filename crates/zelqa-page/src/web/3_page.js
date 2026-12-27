@@ -222,6 +222,7 @@
     status: 'loaded', size: 0, check: () => true, load: () => Promise.resolve([]), add() { return this; }, delete() { return false; }, clear() { }, has() { return false; }, forEach() { },
     get ready() { return Promise.resolve(fonts); }, [Symbol.iterator]: () => [][Symbol.iterator](),
   });
+  const apart = {};
   // A page of its own, that is not shown: a fragment that does what a document does.
   const detached = markup => {
     const doc = N.read(markup);
@@ -241,7 +242,7 @@
     const all = {};
     for (const name of ['createElement', 'createElementNS', 'createTextNode', 'createComment', 'createDocumentFragment', 'createRange', 'createTreeWalker', 'createNodeIterator', 'importNode', 'adoptNode']) all[name] = (...a) => document[name](...a);
     return hide(doc, {
-      ...all, get documentElement() { return top; }, get head() { return top.querySelector('head'); }, get body() { return top.querySelector('body'); },
+      ...apart, ...all, get documentElement() { return top; }, get head() { return top.querySelector('head'); }, get body() { return top.querySelector('body'); },
       get title() { return top.querySelector('title')?.textContent ?? ''; }, get implementation() { return document.implementation; }, get baseURI() { return document.baseURI; }, defaultView: null,
     });
   };

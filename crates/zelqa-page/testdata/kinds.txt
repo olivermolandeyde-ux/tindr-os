@@ -1,0 +1,48 @@
+Element.matches true
+Element.getAttributeNames true
+Element.children true
+Element.attributes true
+Node.children false
+Node.matches false
+Document.querySelector true
+DocumentFragment.querySelector true
+CharacterData.remove true
+Node.parentNode true
+History.pushState true
+Performance.now true
+HTMLTableElement.createTHead true
+CSSStyleSheet.cssRules true
+NamedNodeMap true [object NamedNodeMap]
+Attr true [object Attr]
+DocumentType true [object DocumentType]
+DOMImplementation true [object DOMImplementation]
+History true [object History]
+Screen true [object Screen]
+Performance true [object Performance]
+Crypto true [object Crypto]
+Selection true [object Selection]
+StyleSheetList true [object StyleSheetList]
+CSSMediaRule true [object CSSMediaRule]
+CSSStyleRule true [object CSSStyleRule]
+SVGPathElement true [object SVGPathElement]
+SVGGeometryElement true [object SVGPathElement]
+SVGGraphicsElement true [object SVGSVGElement]
+HTMLParagraphElement true [object HTMLParagraphElement]
+CDATASection function
+TypeError
+ProcessingInstruction function
+TypeError
+Attr function
+title t true 3 true true id,class,title
+u
+v
+null 1 true
+false 1 null
+id,class,title
+true
+<caption>c</caption><thead><tr><td>h</td></tr></thead><tbody><tr><td>1</td></tr></tbody> 0
+<thead></thead><tbody><tr><td>1</td></tr></tbody>
+-1 true true -1
+time goes
+20 6 undefined
+done

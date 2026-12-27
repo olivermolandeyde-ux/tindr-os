@@ -375,4 +375,3 @@
   lately(RegExp, { escape: s => String(s).replace(/^[0-9a-zA-Z]/, c => '\\x' + c.charCodeAt(0).toString(16)).replace(/[\^$\\.*+?()[\]{}|\/]/g, '\\$&') });
   for (const M of [Map, WeakMap]) lately(M.prototype, { getOrInsert(k, v) { if (!this.has(k)) this.set(k, v); return this.get(k); }, getOrInsertComputed(k, f) { if (!this.has(k)) this.set(k, f(k)); return this.get(k); } });
   lately(Error, { isError: v => v instanceof Error, captureStackTrace(o) { o.stack = new Error().stack; } });
-})

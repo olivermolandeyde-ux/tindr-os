@@ -88,7 +88,12 @@ const ALL: &[(&str, u32, Native)] = &[
         Ok(Value::Obj(doc))
     }),
     ("agent", 0, |vm, _| Ok(vm.text(AGENT))),
-    ("now", 0, |vm, _| Ok(Value::Num(page(vm).now))),
+    ("now", 0, |vm, _| {
+        // It goes on a little each time it is asked, so that nobody waits for it in vain.
+        let p = page(vm);
+        p.now += 0.005;
+        Ok(Value::Num(p.now))
+    }),
     ("begun", 0, |vm, _| Ok(Value::Num(page(vm).begun))),
     ("wake", 1, |vm, a| {
         let at = vm.arg(a, 0);
