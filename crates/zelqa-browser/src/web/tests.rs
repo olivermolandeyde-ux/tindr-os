@@ -3716,3 +3716,50 @@ fn fields_of_no_size_fill_their_cells_in_a_grid() {
     let wide: Vec<i32> = shown.layout.interactive.iter().map(|i| i.rect.w).collect();
     assert_eq!(wide, [90, 90, 46]);
 }
+
+#[test]
+fn what_can_be_pressed_stands_in_the_order_of_the_page() {
+    let body = "<style></style><form><div style='position:relative'><input name=user></div>\
+                <div><input name=pw type=password></div><button>Go</button></form>";
+    let (shown, _) = typed(body, |_, _| {});
+    let tops: Vec<i32> = shown.layout.interactive.iter().map(|i| i.rect.y).collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+}
+
+#[test]
+fn a_choice_is_as_wide_as_its_widest_and_odd_kinds_have_a_start() {
+    let body = "<select name=s><option>a</option><option>en veldig lang en</option></select>";
+    let wide = |step: bool| {
+        let (shown, _) = typed(body, |dom, fields| {
+            if step {
+                fields.step(dom, called(dom, "s"), 1);
+            }
+        });
+        shown.layout.interactive[0].rect.w
+    };
+    assert_eq!(wide(false), wide(true));
+    let page = dom_of(
+        "<form><input type=range name=r min=10 max=20><input type=color name=c>\
+         <input type=email name=e value=' a@b.no '><input name=t value=' x '></form>",
+    );
+    let dom = Dom::new(&page.root);
+    let sent = Fields::default().send(&dom, called(&dom, "t"));
+    assert_eq!(sent, None);
+    let sent = Fields::default().send(&dom, called(&dom, "c"));
+    assert_eq!(sent, None);
+    let page = dom_of(
+        "<form><input type=range name=r min=10 max=20><input type=color name=c>\
+         <input type=email name=e value=' a@b.no '><button>ok</button></form>",
+    );
+    let dom = Dom::new(&page.root);
+    let sent = Fields::default().send(&dom, called(&dom, "r")).unwrap();
+    assert_eq!(sent.body, "r=15&c=%23000000&e=a%40b.no");
+}
+
+#[test]
+fn a_label_with_very_much_in_it_is_no_work() {
+    let body = format!("<label>{}", "<span>a </span>".repeat(20_000));
+    let at = Instant::now();
+    let (_, _) = typed(&body, |_, _| {});
+    assert!(at.elapsed().as_secs() < 8, "{:?}", at.elapsed());
+}

@@ -2976,3 +2976,12 @@ av; skjulte felt sendes; CRLF-linjer og tomme første linjer i tekstområder bli
 merkelapper inne i `<textarea>` er tekst; Enter sender ikke skjemaer med flere linjer uten
 knapp; felt i `<datalist>` sendes ikke. Ny vurdering gjenstår.
 
+## 2026-12-27: skjemaer, fjerde vurdering
+
+Fersk underagent (commit 7f0b677): utseende og bruk 4, kode og tester 4. 12 av 13 plantede
+feil ble fanget. Rettet: Tab følger rekkefølgen på siden (også etter klikk på en etikett);
+lenker inne i etiketter kan trykkes; valgfeltet er like bredt som det bredeste valget; en
+stor etikett er ikke lenger tung; `range` og `color` sender nettleserens startverdi;
+`email` og `url` trimmes; GET fra https sendes aldri over http. Gjenstår: et skjema brutt
+av feil nøsting av merkelapper sender ikke feltene utenfor. Ny vurdering gjenstår.
+

@@ -29,7 +29,7 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
     (gallerier kan nå grensen) Skjemaer virker: tekstfelt, passord, tekstområde,
     avkryssing, radioknapper, valg, send og nullstill, med GET og POST. Mangler: nedtrekksliste
     (klikk går til neste valg), markering i felt, å sette skrivemerket med pekeren, dato- og
-    glidefelt, filopplasting, infokapsler. Et skjema sendt med GET og passord havner i adressen
+    glidefelt, filopplasting, infokapsler, skjema brutt av feil nøsting. Et skjema sendt med GET og passord havner i adressen
     og dermed i listen over besøkte sider, som i andre nettlesere.
 11. [ ] Surfy på Olivers server.
 12. [ ] Skript (JavaScript).

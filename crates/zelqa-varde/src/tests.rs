@@ -7088,3 +7088,79 @@ fn hidden_fields_are_sent_and_not_shown() {
     tap(&mut b, 0);
     assert_eq!(last_fetch(&b), "http://fjell.no/sok?a=1&b=2");
 }
+
+#[test]
+fn tab_goes_from_field_to_field_as_the_page_has_them() {
+    let mut b = with_page(
+        "<form action='/sok'><div style='position:relative'><input name=user></div>\
+         <div><input name=pw type=password></div><button>Go</button></form>",
+    );
+    tap(&mut b, 0);
+    b.write("kari");
+    b.key(Key::Tab);
+    b.write("hemmelig");
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(last_fetch(&b), "http://fjell.no/sok?user=kari&pw=hemmelig");
+}
+
+#[test]
+fn after_a_press_on_a_label_tab_goes_on_from_its_field() {
+    let page = "<form action='/sok'><p><label for=e>E-post</label> <input id=e name=e></p>\
+        <p><label for=p>Passord</label> <input id=p name=p type=password></p>\
+        <p><input name=n> <button>Go</button></p></form>";
+    for (nth, then) in [(0, "e=en&p=to&n="), (1, "e=&p=en&n=to")] {
+        let mut b = with_page(page);
+        let labels: Vec<usize> = {
+            let i = b.first(Kind::Web);
+            let stops = b.nodes()[i].page.as_ref().unwrap().stops(page_wide(&b, i));
+            (0..stops.len())
+                .filter(|&n| matches!(stops[n].1, crate::web::Stop::Label(_)))
+                .collect()
+        };
+        tap(&mut b, labels[nth]);
+        b.write("en");
+        b.key(Key::Tab);
+        b.write("to");
+        b.key(Key::Enter);
+        settle(&mut b);
+        assert_eq!(last_fetch(&b), format!("http://fjell.no/sok?{then}"));
+    }
+}
+
+#[test]
+fn a_link_inside_a_label_is_a_link_and_arrows_change_a_choice_that_was_pressed() {
+    let page = "<style>label{display:block}</style><form action='/sok'>\
+        <label><input type=checkbox name=c> Jeg godtar <a href='/vilkar'>vilkårene</a></label>\
+        <select name=s><option>a</option><option>b</option><option>c</option></select>\
+        <button>Go</button></form>";
+    let mut b = with_page(page);
+    follow(&mut b, "/vilkar");
+    assert_eq!(last_fetch(&b), "http://fjell.no/vilkar");
+    let mut b = with_page(page);
+    let i = b.first(Kind::Web);
+    let stops = b.nodes()[i].page.as_ref().unwrap().stops(page_wide(&b, i));
+    let select = stops
+        .iter()
+        .position(|s| {
+            s.0.w > 25 && s.0.w < 60 && s.0.h < 24 && matches!(s.1, crate::web::Stop::Field(_))
+        })
+        .expect("the choice");
+    tap(&mut b, select);
+    b.key(Key::Down);
+    tap(&mut b, select + 1);
+    assert_eq!(last_fetch(&b), "http://fjell.no/sok?s=c");
+}
+
+#[test]
+fn a_secure_page_sends_nothing_in_the_open_by_get_either() {
+    let mut b = nett();
+    let disk = b.machine.0.clone();
+    let page = "<form action='http://fjell.no/s'><input name=q value=1><button>g</button></form>";
+    disk.borrow_mut()
+        .pages
+        .insert("https://fjell.no/s".into(), (200, page.into()));
+    visit(&mut b, "https://fjell.no/s");
+    tap(&mut b, 1);
+    assert_eq!(last_fetch(&b), "https://fjell.no/s?q=1");
+}

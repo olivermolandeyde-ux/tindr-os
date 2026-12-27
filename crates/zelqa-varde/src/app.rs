@@ -1569,7 +1569,13 @@ impl App {
         let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
         let (x, y) = ((x - r.x).div_euclid(k), (y - r.y + gone).div_euclid(k));
         let stops = page.stops(width);
-        stops.iter().position(|l| l.0.contains(x, y))
+        // What is inside a label is pressed before the label itself.
+        let under = |label: bool| {
+            stops
+                .iter()
+                .position(|l| l.0.contains(x, y) && matches!(l.1, Stop::Label(_)) == label)
+        };
+        under(false).or_else(|| under(true))
     }
 
     /// Tells the app that link `on` of the page in node `id` was followed.
@@ -1578,6 +1584,12 @@ impl App {
             return;
         };
         let stops = page.stops(width);
+        // A press on the name of a field is one on it: Tab goes on from the field.
+        if let Some(&(_, Stop::Label(at))) = stops.get(on)
+            && let Some(field) = stops.iter().position(|s| s.1 == Stop::Field(at))
+        {
+            self.link = Some((id, field));
+        }
         let href = match stops.get(on) {
             Some((_, Stop::Link(href))) => href,
             Some(&(_, Stop::Field(at) | Stop::Label(at))) => {
@@ -1644,7 +1656,6 @@ impl App {
             return true;
         }
         if matches!(key, Key::Up | Key::Down)
-            && self.by_keys
             && let Some(at) = at_field()
             && let Some(did) = page.step(at, if key == Key::Up { -1 } else { 1 })
         {

@@ -3,6 +3,7 @@
 //! sent when one is submitted. Elements are known by their place in the [`Dom`].
 
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -54,6 +55,10 @@ pub fn fitting<'a>(el: &Element, held: &str, new: &'a str) -> &'a str {
         !fits
     });
     end.map_or(new, |(i, _)| &new[..i])
+}
+
+fn kind_of(el: &Element) -> String {
+    el.attr("type").unwrap_or("").to_ascii_lowercase()
 }
 
 /// Which control `el` is, if it is one.
@@ -116,7 +121,21 @@ impl Fields {
             let said = el.text();
             said.strip_prefix('\n').unwrap_or(&said).to_string()
         } else {
-            el.attr("value").unwrap_or("").replace(['\r', '\n'], "")
+            // One the page gives no value has that a browser would start it with.
+            let start = match kind_of(el).as_str() {
+                "color" => "#000000".to_string(),
+                "range" => {
+                    let said = |name: &str, or: f32| {
+                        let v = el.attr(name).and_then(|v| v.trim().parse::<f32>().ok());
+                        v.filter(|v| v.is_finite()).unwrap_or(or)
+                    };
+                    let (least, most) = (said("min", 0.0), said("max", 100.0));
+                    format!("{}", least + (most.max(least) - least) / 2.0)
+                }
+                _ => String::new(),
+            };
+            el.attr("value")
+                .map_or(start, |v| v.replace(['\r', '\n'], ""))
         }
     }
 
@@ -290,6 +309,9 @@ impl Fields {
                 continue;
             }
             let values = match kind {
+                Control::Line(_) if matches!(kind_of(el).as_str(), "email" | "url") => {
+                    Vec::from([self.text(dom, at).trim().to_string()])
+                }
                 Control::Line(_) | Control::Area => Vec::from([self.text(dom, at)]),
                 Control::Hidden => Vec::from([el.attr("value").unwrap_or("").to_string()]),
                 Control::Tick | Control::Radio if self.is_ticked(dom, at) => {

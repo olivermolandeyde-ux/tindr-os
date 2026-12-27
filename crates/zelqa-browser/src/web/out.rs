@@ -106,6 +106,10 @@ struct Inside {
 }
 
 struct Painter<'a> {
+    /// For each thing that can be pressed, where in the page it stands.
+    order: Vec<usize>,
+    /// The label asked about last, and the field it names.
+    named: Option<(usize, Option<usize>)>,
     pictures: &'a Pictures,
     drawings: BTreeMap<usize, Rc<Look>>,
     maker: &'a Maker<'a>,
@@ -503,6 +507,7 @@ impl<'a> Painter<'a> {
             _ => Action::Button { id },
         };
         self.layout.interactive.push(Interactive { rect, action });
+        self.order.push(at);
     }
 
     /// The tick in a box, the dot of a radio button, the wedge of a choice.
@@ -573,7 +578,12 @@ impl<'a> Painter<'a> {
     fn link(&mut self, at: usize, rect: PxRect, cut: PxRect) {
         let el = self.dom.nodes[at].el;
         let action = if el.tag == "label" {
-            let Some(named) = fields::labelled(self.dom, at) else {
+            let named = match self.named {
+                Some((label, named)) if label == at => named,
+                _ => fields::labelled(self.dom, at),
+            };
+            self.named = Some((at, named));
+            let Some(named) = named else {
                 return;
             };
             Action::Button {
@@ -602,6 +612,7 @@ impl<'a> Painter<'a> {
             return;
         }
         self.layout.interactive.push(Interactive { rect, action });
+        self.order.push(at);
     }
 
     fn name(&mut self, at: usize, y: i32) {
@@ -776,7 +787,8 @@ impl<'a> Painter<'a> {
         };
         if let Some(link) = frag.link.filter(|&l| clicked && !own(l)) {
             self.link(link, rect, around.cut);
-            linked = true;
+            // What leads somewhere inside a label still does.
+            linked = self.dom.nodes[link].el.tag != "label";
         }
         if let Some(at) = frag.at.filter(|_| !hidden && part != Part::Grounds) {
             self.pressable(at, rect, around.cut);
@@ -1179,6 +1191,8 @@ fn pass(
     }
     let whole = PxRect::new(0, -LOWEST, wide, 2 * LOWEST);
     let mut painter = Painter {
+        order: Vec::new(),
+        named: None,
         drawings: drawings.borrow().clone(),
         maker: &maker,
         drawn: 0,
@@ -1208,7 +1222,15 @@ fn pass(
     painter.stack(&page, inside, false, None);
     let low = painter.low.max(page.y + page.h);
     layout.paints = painter.layout.paints;
-    layout.interactive = painter.layout.interactive;
+    // In the order of the page, which the keyboard goes by: what is placed by others is
+    // painted out of it.
+    let mut pressed: Vec<(usize, Interactive)> = painter
+        .order
+        .into_iter()
+        .zip(painter.layout.interactive)
+        .collect();
+    pressed.sort_by_key(|p| p.0);
+    layout.interactive = pressed.into_iter().map(|p| p.1).collect();
     layout.anchors = painter.layout.anchors;
     layout.pictures = painter.layout.pictures;
     layout.height = low.clamp(1, LOWEST);

@@ -659,6 +659,15 @@ impl Maker<'_> {
                 let all = fields::options(self.dom, at);
                 let chosen = self.fields.choice(self.dom, at);
                 let label = chosen.map_or_else(String::new, |n| fields::label_of(self.dom, all[n]));
+                // As wide as the widest of them, so that nothing moves with the choice.
+                if own.width.is_auto() {
+                    let widest = all.iter().take(500).map(|&o| {
+                        let called = unbroken(&fields::label_of(self.dom, o));
+                        wide(&called, &text)
+                    });
+                    let widest = widest.max().unwrap_or(0).min(600 * FP);
+                    own.width = Len::px((widest + FP - 1).div_euclid(FP) as f32 + across as f32);
+                }
                 kids.push(words(&unbroken(&label), &Rc::new(text), None));
             }
             Control::Submit | Control::Reset | Control::Plain => {
