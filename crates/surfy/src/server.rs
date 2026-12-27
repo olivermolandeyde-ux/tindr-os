@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The search page: plain HTML with no scripts, over HTTP.
 
-use crate::index::{Hit, Index};
+use crate::index::{Hit, Index, words_of};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -54,26 +54,60 @@ pub fn unescaped(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// How the pages look: one calm column, in the colours of ZELQA, light or dark as the
-/// reader has it.
+/// How the pages look: ZELQA's own night, a field to search in, and the hits one after
+/// another with room between them. No scripts and nothing fetched from elsewhere.
 const STYLE: &str = "\
-body{font-family:sans-serif;margin:0;background:#f3f5f4;color:#0f181c;line-height:1.5}\
-main{max-width:640px;margin:0 auto;padding:24px 20px 40px}\
-.brand{font-size:28px;font-weight:700;margin:0 0 4px}\
-.asked{color:#4e5f66;margin:0 0 20px}\
-.hit{background:#fff;border:1px solid #e1e5e4;border-radius:12px;padding:14px 18px;margin:0 0 12px}\
-.where{color:#4e5f66;font-size:13px;margin:0 0 2px}\
-h2{font-size:18px;line-height:1.3;margin:0 0 6px}\
-a{color:#1a56b0;text-decoration:none}\
+*{box-sizing:border-box}\
+body{font-family:sans-serif;margin:0;background:#0b1216;color:#e8eef1;line-height:1.55}\
+.front{max-width:620px;margin:0 auto;padding:96px 20px 40px;text-align:center}\
+.front .brand{font-size:64px;font-weight:700;letter-spacing:-1px;margin:0 0 24px;color:#f1f6fa}\
+.top{border-bottom:1px solid #1d2228;background:#10171d}\
+.top .in{max-width:720px;margin:0 auto;padding:16px 20px;display:flex;align-items:center;gap:20px}\
+.top .brand{font-size:24px;font-weight:700;color:#f1f6fa;margin:0}\
+.top form{flex:1;margin:0}\
+form .field{display:flex;gap:8px;background:#14181d;border:1px solid #2b343c;border-radius:28px;padding:6px 6px 6px 20px}\
+input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:#e8eef1;font-family:sans-serif;font-size:16px}\
+button{border:0;border-radius:22px;background:#c6d2dc;color:#0f151b;font-weight:700;font-size:15px;padding:9px 22px}\
+.results{max-width:720px;margin:0 auto;padding:20px 20px 40px}\
+.asked{color:#9ba6b1;font-size:14px;margin:0 0 24px}\
+.hit{margin:0 0 28px}\
+.where{display:flex;align-items:center;gap:8px;color:#9ba6b1;font-size:13px;margin:0 0 4px}\
+.mark{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:11px;background:#1d2a33;color:#c6d2dc;text-align:center;font-weight:700;font-size:12px}\
+h2{font-size:20px;font-weight:600;line-height:1.35;margin:0 0 6px}\
+a{color:#8cc2ff;text-decoration:none}\
 a:hover{text-decoration:underline}\
-.about{margin:0;color:#26343f;font-size:15px}\
-.foot{color:#4e5f66;font-size:13px;margin:24px 0 0}\
-@media (prefers-color-scheme:dark){\
-body{background:#0b1216;color:#e8eef1}\
-.hit{background:#14181d;border-color:#262d34}\
-.asked,.where,.foot{color:#9ba6b1}\
-.about{color:#c6d2dc}\
-a{color:#7db4ff}}";
+.about{margin:0;color:#c0c9d1;font-size:15px}\
+.about b{color:#f1f6fa}\
+.foot{color:#7d8893;font-size:13px;margin:32px 0 0}";
+
+/// The field to search in, holding what was asked.
+fn field(asked: &str) -> String {
+    format!(
+        "<form action=\"/\" method=\"get\" role=\"search\"><div class=\"field\">\
+         <input type=\"text\" name=\"q\" value=\"{asked}\" placeholder=\"Søk med Surfy\" \
+         aria-label=\"Søk med Surfy\" maxlength=\"{MOST_QUESTION}\"><button>Søk</button></div></form>"
+    )
+}
+
+/// `text` as markup, with the words that were asked for set in bold.
+fn marked(text: &str, question: &str) -> String {
+    let wanted: Vec<String> = words_of(question).collect();
+    let mut out = String::new();
+    for (i, word) in text.split(' ').enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        match words_of(word).any(|w| wanted.contains(&w)) {
+            true => {
+                out.push_str("<b>");
+                out.push_str(&escaped(word));
+                out.push_str("</b>");
+            }
+            false => out.push_str(&escaped(word)),
+        }
+    }
+    out
+}
 
 /// Where a page is, as a reader takes it in: the site, and then the way down it.
 fn place(url: &str) -> String {
@@ -100,31 +134,44 @@ fn place(url: &str) -> String {
 /// The page for a question, or the front page for none.
 pub fn page(question: &str, hits: &[Hit], pages: usize) -> String {
     let asked = escaped(question);
-    let mut body = String::from("<main><h1 class=\"brand\">Surfy</h1>");
-    if question.is_empty() {
-        body.push_str("<p class=\"asked\">Skriv det du vil finne i adressefeltet.</p>");
+    let foot =
+        format!("<p class=\"foot\">Surfy søker i {pages} sider fra utvalgte nettsteder.</p>");
+    let body = if question.is_empty() {
+        let field = field("");
+        format!("<div class=\"front\"><h1 class=\"brand\">Surfy</h1>{field}{foot}</div>")
     } else {
-        body.push_str(&format!("<p class=\"asked\">Treff for «{asked}»</p>"));
-        if hits.is_empty() {
-            body.push_str("<p>Ingen treff. Prøv andre ord.</p>");
+        let mut body = format!(
+            "<div class=\"top\"><div class=\"in\"><a class=\"brand\" href=\"/\">Surfy</a>{}</div></div>\
+             <div class=\"results\">",
+            field(&asked)
+        );
+        match hits.len() {
+            0 => body.push_str(&format!(
+                "<p>Ingen treff for «{asked}». Prøv andre eller færre ord.</p>"
+            )),
+            _ => body.push_str(&format!("<p class=\"asked\">Treff for «{asked}»</p>")),
         }
-    }
-    for hit in hits {
-        body.push_str(&format!(
-            "<div class=\"hit\"><p class=\"where\">{place}</p>\
-             <h2><a href=\"{url}\">{title}</a></h2><p class=\"about\">{snippet}</p></div>",
-            place = escaped(&place(&hit.url)),
-            url = escaped(&hit.url),
-            title = escaped(&hit.title),
-            snippet = escaped(&hit.snippet),
-        ));
-    }
-    body.push_str(&format!(
-        "<p class=\"foot\">Surfy søker i {pages} sider fra utvalgte nettsteder.</p></main>"
-    ));
+        for hit in hits {
+            let place = place(&hit.url);
+            let mark: String = place.chars().take(1).flat_map(char::to_uppercase).collect();
+            body.push_str(&format!(
+                "<div class=\"hit\"><p class=\"where\"><span class=\"mark\">{mark}</span>{place}</p>\
+                 <h2><a href=\"{url}\">{title}</a></h2><p class=\"about\">{snippet}</p></div>",
+                mark = escaped(&mark),
+                place = escaped(&place),
+                url = escaped(&hit.url),
+                title = escaped(&hit.title),
+                snippet = marked(&hit.snippet, question),
+            ));
+        }
+        body.push_str(&foot);
+        body.push_str("</div>");
+        body
+    };
     format!(
         "<!doctype html><html lang=\"nb\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width\">\
+         <meta name=\"color-scheme\" content=\"dark\">\
          <title>{}Surfy</title><style>{STYLE}</style></head><body>{body}</body></html>",
         match question {
             "" => String::new(),

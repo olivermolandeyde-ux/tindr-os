@@ -272,15 +272,31 @@ fn what_is_read_of_a_page_is_its_content_and_not_its_menus() {
 
 #[test]
 fn a_hit_says_where_it_is_in_words_and_looks_like_something() {
-    let hit = crate::index::Hit {
+    let hit = |title: &str, snippet: &str| crate::index::Hit {
         url: "https://www.sted.no/om/norges-fjell?x=1".into(),
-        title: "Fjell".into(),
-        snippet: "Høyt.".into(),
+        title: title.into(),
+        snippet: snippet.into(),
     };
-    let page = crate::server::page("fjell", &[hit], 3);
+    let page = crate::server::page("fjell", &[hit("Fjell", "Høyt.")], 3);
     assert!(
-        page.contains("<p class=\"where\">sted.no › om › norges fjell</p>"),
+        page.contains("</span>sted.no › om › norges fjell</p>"),
         "{page}"
     );
-    assert!(page.contains("class=\"hit\"") && page.contains("prefers-color-scheme:dark"));
+    assert!(page.contains("class=\"hit\""), "{page}");
+    // The field holds what was asked, and asks this server again.
+    assert!(page.contains("<form action=\"/\" method=\"get\""));
+    assert!(page.contains("name=\"q\" value=\"fjell\""));
+    // The words asked for stand out, and nothing of a page gets in as markup.
+    let marked = crate::server::page("høyt \"<i>", &[hit("<i>", "Det er Høyt her <script>")], 1);
+    assert!(
+        marked.contains("<b>Høyt</b> her &lt;script&gt;"),
+        "{marked}"
+    );
+    assert!(
+        marked.contains("value=\"høyt &quot;&lt;i&gt;\""),
+        "{marked}"
+    );
+    assert!(!marked.contains("<i>") && !marked.contains("<script>"));
+    let front = crate::server::page("", &[], 7);
+    assert!(front.contains("class=\"front\"") && front.contains("name=\"q\" value=\"\""));
 }
