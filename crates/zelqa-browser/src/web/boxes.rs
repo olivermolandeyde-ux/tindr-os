@@ -772,7 +772,15 @@ impl Maker<'_> {
             false => c,
         };
         let of = |c: char| wide(shown(c).encode_utf8(&mut [0; 4]), &text);
-        let mut used = 0;
+        // Some of what follows the caret is seen too, so that one sees where one is.
+        let mut ahead = 0;
+        for c in value[split..].chars() {
+            if ahead >= room / 4 {
+                break;
+            }
+            ahead += of(c);
+        }
+        let mut used = ahead;
         let mut from = split;
         for (i, c) in value[..split].char_indices().rev() {
             used += of(c);
@@ -781,6 +789,7 @@ impl Maker<'_> {
             }
             from = i;
         }
+        used -= ahead;
         let before: String = value[from..split].chars().map(shown).collect();
         let mut after = String::new();
         for c in value[split..].chars() {

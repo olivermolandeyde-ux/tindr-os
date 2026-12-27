@@ -3869,3 +3869,60 @@ fn an_option_with_a_label_and_no_value_sends_its_words() {
     let sent = Fields::default().send(&dom, called(&dom, "s")).unwrap();
     assert_eq!(sent.body, "s=Skrevet");
 }
+
+#[test]
+fn the_pages_own_marks_follow_what_the_user_has_ticked_and_chosen() {
+    let body = "<input type=checkbox name=c checked><i></i>\
+        <input type=radio name=r checked><i></i><input type=radio name=r><i></i>\
+        <select name=s><option>a</option><option>b</option></select>\
+        <input name=t placeholder=p><i></i>";
+    let css = "i{display:inline-block;width:4px;height:4px;margin:0 2px}\
+        input:checked+i{background:#fe0001} input:not(:checked)+i{background:#0100fe}\
+        input:placeholder-shown+i{background:#00fe01}\
+        input:not([type]):not(:placeholder-shown)+i{background:#fefe00}";
+    let inks = |do_to: &dyn Fn(&Dom<'_>, &mut Fields)| {
+        let root = parse_page(&format!("<html><body>{body}</body></html>")).root;
+        let mut fields = Fields::default();
+        do_to(&Dom::new(&root), &mut fields);
+        let mut sheets = Sheets::default();
+        sheets.add(css);
+        let (fonts, pictures) = (Rc::default(), Pictures::default());
+        let shown = show_filled(&root, &sheets, (&fonts, &pictures, &fields), 600, 100);
+        let marks = shown.layout.paints.iter().filter_map(|p| match p {
+            Paint::Box { rect, fill, .. } if rect.w == 4 && rect.h == 4 => Some(fill.0),
+            _ => None,
+        });
+        marks.collect::<Vec<_>>()
+    };
+    let (on, off) = (Color::rgb(254, 0, 1), Color::rgb(1, 0, 254));
+    let (empty, written) = (Color::rgb(0, 254, 1), Color::rgb(254, 254, 0));
+    assert_eq!(inks(&|_, _| {}), [on, on, off, empty]);
+    let after = inks(&|dom, fields| {
+        fields.press(dom, called(dom, "c"));
+        let second = called(dom, "r") + 2;
+        fields.press(dom, second);
+        assert!(fields.write(dom, called(dom, "t"), "x".to_string()));
+    });
+    assert_eq!(after, [off, off, on, written]);
+}
+
+#[test]
+fn a_caret_moved_back_in_a_long_line_has_some_of_what_follows_in_sight() {
+    let long = "abcdefghij".repeat(10);
+    let body = "<input name=a style='width:100px'>";
+    let (shown, _) = typed(body, |dom, fields| {
+        let a = called(dom, "a");
+        assert!(fields.write(dom, a, long.clone()));
+        fields.focus = Some((a, 50));
+    });
+    let parts: Vec<i32> = shown
+        .layout
+        .paints
+        .iter()
+        .filter_map(|p| match p {
+            Paint::Text { width, .. } => Some(*width),
+            _ => None,
+        })
+        .collect();
+    assert!(parts.len() == 2 && parts[1] > 15, "{parts:?}");
+}

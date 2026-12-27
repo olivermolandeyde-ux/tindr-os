@@ -53,6 +53,10 @@ pub struct Dom<'a> {
     pub ids: BTreeMap<&'a str, usize>,
     /// The radio buttons the page ticks that count, found out when first asked.
     pub(super) winners: OnceCell<BTreeSet<usize>>,
+    /// What the user has done to the fields, as selectors ask of it: what is ticked or
+    /// chosen, and what shows its placeholder. Unset, the page's own words count.
+    pub(super) ticked: Option<BTreeSet<usize>>,
+    pub(super) unwritten: BTreeSet<usize>,
 }
 
 impl<'a> Dom<'a> {
@@ -62,6 +66,8 @@ impl<'a> Dom<'a> {
             nodes: Vec::new(),
             ids: BTreeMap::new(),
             winners: OnceCell::new(),
+            ticked: None,
+            unwritten: BTreeSet::new(),
         };
         dom.take(root, None, None);
         dom

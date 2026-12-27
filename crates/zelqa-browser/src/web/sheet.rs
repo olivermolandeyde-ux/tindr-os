@@ -70,6 +70,8 @@ enum Simple {
     Has(Vec<Selector>),
     Link,
     Checked,
+    /// `:placeholder-shown`.
+    Unwritten,
     Disabled,
     Always,
     Never,
@@ -986,6 +988,7 @@ fn pseudo(name: &str, inside: Option<&str>, depth: usize) -> Option<Simple> {
         "has" => Simple::Has(many(inside, depth)),
         "link" | "any-link" => Simple::Link,
         "checked" => Simple::Checked,
+        "placeholder-shown" => Simple::Unwritten,
         "disabled" => Simple::Disabled,
         "enabled" | "defined" | "read-write" | "optional" | "valid" => Simple::Always,
         // The pointer, the keyboard and the past are not known when a page is laid out.
@@ -1182,7 +1185,11 @@ fn simply(simple: &Simple, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
             *steps <= MOST_STEPS && all.iter().any(|s| fits(s, dom, inner, steps))
         }),
         Simple::Link => el.tag == "a" && el.attr("href").is_some(),
-        Simple::Checked => el.attr("checked").is_some() || el.attr("selected").is_some(),
+        Simple::Checked => match &dom.ticked {
+            Some(ticked) => ticked.contains(&at),
+            None => el.attr("checked").is_some() || el.attr("selected").is_some(),
+        },
+        Simple::Unwritten => dom.unwritten.contains(&at),
         Simple::Disabled => el.attr("disabled").is_some(),
         Simple::Always => true,
         Simple::Never => false,

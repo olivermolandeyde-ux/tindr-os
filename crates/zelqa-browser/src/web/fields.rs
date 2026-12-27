@@ -244,6 +244,38 @@ impl Fields {
         taken.map(|o| value_of(dom, o)).collect()
     }
 
+    /// Tells `dom` what is ticked, chosen and not yet written, for the page's style.
+    pub fn show_in(&self, dom: &mut Dom<'_>) {
+        let mut ticked = BTreeSet::new();
+        let mut unwritten = BTreeSet::new();
+        for at in 0..dom.nodes.len() {
+            let el = dom.nodes[at].el;
+            match control(el) {
+                Some(Control::Tick | Control::Radio) if self.is_ticked(dom, at) => {
+                    ticked.insert(at);
+                }
+                Some(Control::Choice) => {
+                    let all = options(dom, at);
+                    let many = el.attr("multiple").is_some() && !self.chosen.contains_key(&at);
+                    if many {
+                        let said = |o: &usize| dom.nodes[*o].el.attr("selected").is_some();
+                        ticked.extend(all.into_iter().filter(said));
+                    } else if let Some(n) = self.choice(dom, at) {
+                        ticked.insert(all[n]);
+                    }
+                }
+                Some(Control::Line(_) | Control::Area)
+                    if el.attr("placeholder").is_some() && self.text(dom, at).is_empty() =>
+                {
+                    unwritten.insert(at);
+                }
+                _ => {}
+            }
+        }
+        dom.ticked = Some(ticked);
+        dom.unwritten = unwritten;
+    }
+
     /// Puts all in the form of `at` back to what the page says.
     pub fn reset(&mut self, dom: &Dom<'_>, at: usize) {
         let Some(form) = form_of(dom, at) else {

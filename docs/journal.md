@@ -2998,3 +2998,10 @@ feil ble fanget. Rettet: avkryssing og radioknapper er små bokser uansett hva s
 `input`; `::placeholder` følges; `<option label>` uten verdi sender teksten. Ny vurdering
 gjenstår.
 
+## 2026-12-27: skjemaer, sjuende vurdering
+
+Fersk underagent (commit e7058ac): utseende og bruk 4, kode og tester 5. 10 av 10 plantede
+feil ble fanget. Rettet: sidens `:checked` følger det brukeren har krysset av og valgt (så
+skjermen viser det som sendes); `:placeholder-shown` virker; egentegnede bokser tegnes bare
+av siden; litt av teksten etter skrivemerket vises i lange felt. Ny vurdering gjenstår.
+

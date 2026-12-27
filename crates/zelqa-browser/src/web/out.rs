@@ -534,7 +534,7 @@ impl<'a> Painter<'a> {
         let ticked = || fields.is_ticked(self.dom, at);
         let white = Color::rgb(255, 255, 255);
         match kind {
-            Some(Control::Tick | Control::Radio) => {
+            Some(Control::Tick | Control::Radio) if !look_is_bare => {
                 // A square no larger than it looks well, in the middle of its box.
                 let side = rect.w.min(rect.h).min(20);
                 if side < 8 {
@@ -566,27 +566,17 @@ impl<'a> Painter<'a> {
                 } else {
                     2
                 };
-                let drawn = !look_is_bare;
-                if drawn {
-                    fill(self, square, round, if ticked() { blue } else { edge });
-                }
+                fill(self, square, round, if ticked() { blue } else { edge });
                 if kind == Some(Control::Radio) {
-                    if drawn {
-                        fill(self, part(if ticked() { 2 } else { 1 }), round, inside_of);
-                    }
+                    fill(self, part(if ticked() { 2 } else { 1 }), round, inside_of);
                     if ticked() {
                         fill(self, part(4), round, blue);
                     }
                     return;
                 }
                 if !ticked() {
-                    if drawn {
-                        fill(self, part(1), 1, inside_of);
-                    }
+                    fill(self, part(1), 1, inside_of);
                     return;
-                }
-                if !drawn {
-                    fill(self, square, 2, blue);
                 }
                 // Two strokes, of small squares.
                 let dot = (side / 7).max(1);
@@ -1045,7 +1035,8 @@ pub fn show_filled(
     wide: i32,
     high: i32,
 ) -> Shown {
-    let dom = Dom::new(root);
+    let mut dom = Dom::new(root);
+    fields.show_in(&mut dom);
     let wide = wide.clamp(120, 4000);
     let mut holding = sheets.holding(wide as f32, high.max(200) as f32);
     if sheets.asks_of_boxes() {
