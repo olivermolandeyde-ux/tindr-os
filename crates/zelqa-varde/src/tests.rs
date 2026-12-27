@@ -6816,6 +6816,11 @@ fn a_press_on_the_words_of_a_label_is_one_on_its_field() {
     settle(&mut b);
     assert_eq!(last_fetch(&b), "http://fjell.no/sok?c=on&n=Ola");
     // Tab goes from field to field and past their names.
+    let mut b = nett();
+    let disk = b.machine.0.clone();
+    disk.borrow_mut()
+        .pages
+        .insert(SKJEMA.into(), (200, page.into()));
     visit(&mut b, SKJEMA);
     b.key(Key::Tab);
     b.write(" ");
