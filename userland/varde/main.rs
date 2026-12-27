@@ -316,6 +316,9 @@ fn read_the_screen(display: u64) -> ! {
     }
 }
 
+/// How long a new app waits to be invited.
+const INVITE_NS: u64 = 10_000_000_000;
+
 #[unsafe(no_mangle)]
 pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     // An app runs confined. If it can start a program it is not, and it does not go on.
@@ -323,12 +326,11 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         zelqa_rt::spawn("varde.elf", 0, 0) == zelqa_rt::ERR_DENIED,
         "not confined",
     );
-    // The parent invites this Task right after starting it.
+    // The parent invites this Task right after starting it, but on a busy machine it may
+    // be a while before the parent runs again: wait by the clock, not by a count of tries.
+    let deadline = uptime_ns().saturating_add(INVITE_NS);
     let mut display = host();
-    for _ in 0..1_000_000u32 {
-        if !failed(display) {
-            break;
-        }
+    while failed(display) && uptime_ns() < deadline {
         yield_now();
         display = host();
     }
