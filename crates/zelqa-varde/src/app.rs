@@ -1166,6 +1166,18 @@ impl App {
         }
         let focused = self.focused();
         let kind = focused.map(|i| self.host.tree.nodes[i].kind);
+        // Pasting into a field of a web page.
+        if let Some(i) = focused.filter(|_| kind == Some(Kind::Web))
+            && mods.ctrl
+            && matches!(key, Key::Char('v' | 'V'))
+            && let Some((page, width)) = self.page_at(i)
+            && let Some(did) = page.paste(&self.clipboard)
+        {
+            let (id, r) = (self.id(i), self.layout.rects[i]);
+            self.did(id, did);
+            self.show_field(&page, width, id, r);
+            return;
+        }
         if let Some(i) = focused.filter(|_| kind == Some(Kind::Web))
             && !mods.ctrl
             && self.page_key(i, key, mods)
@@ -1567,11 +1579,18 @@ impl App {
     fn did(&mut self, id: i32, did: Did) {
         match did {
             Did::Nothing => {}
-            Did::Changed => self.stale = true,
+            Did::Changed => {
+                // The page may be higher than before, and so scroll.
+                self.arrange();
+                self.stale = true;
+            }
             Did::Sent { url, body } => {
                 self.returning = false;
                 self.host.sending = body.map(|body| (url.clone(), body));
                 self.tell_text(id, event::LINK, &url);
+                // An app that did not ask for it at once never will: it must not go
+                // with a later request.
+                self.host.sending = None;
             }
         }
     }
@@ -1601,6 +1620,14 @@ impl App {
             && let Some(at) = at_field()
         {
             let did = page.press(at);
+            self.did(id, did);
+            return true;
+        }
+        if matches!(key, Key::Up | Key::Down)
+            && self.by_keys
+            && let Some(at) = at_field()
+            && let Some(did) = page.step(at, if key == Key::Up { -1 } else { 1 })
+        {
             self.did(id, did);
             return true;
         }

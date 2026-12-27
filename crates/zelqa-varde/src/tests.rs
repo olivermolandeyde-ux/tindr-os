@@ -6830,3 +6830,121 @@ fn a_press_on_the_words_of_a_label_is_one_on_its_field() {
     settle(&mut b);
     assert_eq!(last_fetch(&b), "http://fjell.no/sok?c=on&n=Kai");
 }
+
+#[test]
+fn what_a_form_posts_never_goes_with_an_address_one_types() {
+    // The app is busy with a slow page when the form is sent, and fetches nothing.
+    let mut b = skjema();
+    tap(&mut b, 9);
+    b.write("kari");
+    b.machine.0.borrow_mut().slow = "http://fjell.no/treg".into();
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.ctrl('a');
+    b.write("fjell.no/treg");
+    b.key(Key::Enter);
+    tap(&mut b, 10);
+    b.machine.0.borrow_mut().slow.clear();
+    settle(&mut b);
+    visit(&mut b, "http://fjell.no/inn");
+    assert!(b.machine.0.borrow().sent.is_empty());
+}
+
+#[test]
+fn forms_go_only_to_the_web_without_the_place_on_the_page_and_stay_secure() {
+    let mut b = nett();
+    let page = "<form action='javascript:alert(1)'><input type=submit value=a></form>\
+        <form action='data:text/html,x'><input type=submit value=b></form>\
+        <form action='/sok?old=1#topp'><input type=submit value=c></form>\
+        <form action='http://fjell.no/inn#x' method=post><input type=submit value=d></form>";
+    let secure = "https://fjell.no/s";
+    let disk = b.machine.0.clone();
+    disk.borrow_mut()
+        .pages
+        .insert(secure.into(), (200, page.into()));
+    visit(&mut b, secure);
+    let before = b.machine.0.borrow().fetches.len();
+    tap(&mut b, 0);
+    tap(&mut b, 1);
+    assert_eq!(b.machine.0.borrow().fetches.len(), before);
+    tap(&mut b, 2);
+    assert_eq!(last_fetch(&b), "https://fjell.no/sok?");
+    visit(&mut b, "https://fjell.no/s");
+    tap(&mut b, 3);
+    assert_eq!(b.machine.0.borrow().sent[0].url, "https://fjell.no/inn");
+}
+
+#[test]
+fn a_growing_area_is_scrolled_after_and_text_is_pasted_and_walked_in_lines() {
+    let mut b = nett();
+    let page = "<form action='/sok'><p>x</p><textarea name=t></textarea><br><input name=n>\
+        <input type=submit></form>";
+    let disk = b.machine.0.clone();
+    disk.borrow_mut()
+        .pages
+        .insert(SKJEMA.into(), (200, page.into()));
+    visit(&mut b, SKJEMA);
+    tap(&mut b, 0);
+    for _ in 0..60 {
+        b.key(Key::Enter);
+    }
+    b.write("nede");
+    settle(&mut b);
+    let i = b.first(Kind::Web);
+    let id = b.nodes()[i].id;
+    let gone = b.app.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+    assert!(gone > 300, "{gone}");
+    // Up to the line over, Home and End within one line.
+    let mut b = nett();
+    let disk = b.machine.0.clone();
+    disk.borrow_mut()
+        .pages
+        .insert(SKJEMA.into(), (200, page.into()));
+    visit(&mut b, SKJEMA);
+    tap(&mut b, 0);
+    b.write("abc");
+    b.key(Key::Enter);
+    b.write("de");
+    b.key(Key::Up);
+    b.write("X");
+    b.key(Key::Home);
+    b.write("H");
+    b.key(Key::Down);
+    b.key(Key::End);
+    b.write("!");
+    // What is copied in the address field is pasted in the page.
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.ctrl('a');
+    b.write("limt inn");
+    b.ctrl('a');
+    b.ctrl('c');
+    tap(&mut b, 1);
+    b.ctrl('v');
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(
+        last_fetch(&b),
+        "http://fjell.no/sok?t=HabXc%0D%0Ade%21&n=limt+inn"
+    );
+}
+
+#[test]
+fn arrows_go_through_the_choices_when_the_keyboard_is_on_one() {
+    let mut b = nett();
+    let page = "<form action='/sok'><select name=s><option>a</option><option>b</option>\
+        <option>c</option></select><input type=submit></form>";
+    let disk = b.machine.0.clone();
+    disk.borrow_mut()
+        .pages
+        .insert(SKJEMA.into(), (200, page.into()));
+    visit(&mut b, SKJEMA);
+    b.key(Key::Tab);
+    b.key(Key::Down);
+    b.key(Key::Down);
+    b.key(Key::Up);
+    b.key(Key::Tab);
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(last_fetch(&b), "http://fjell.no/sok?s=b");
+}

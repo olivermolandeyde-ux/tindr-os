@@ -10,8 +10,8 @@ use super::dom::Dom;
 use crate::html::Element;
 
 /// The longest text a field takes, and the most that is sent, in bytes.
-pub const MOST_WRITTEN: usize = 16 * 1024;
-const MOST_SENT: usize = 64 * 1024;
+pub const MOST_WRITTEN: usize = 256 * 1024;
+const MOST_SENT: usize = 2 * 1024 * 1024;
 
 /// What a control is, as far as the user is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,19 +89,42 @@ impl Fields {
         }
     }
 
-    /// Writes `text` at `at`; `false` when it is too long.
-    pub fn write(&mut self, at: usize, text: String) -> bool {
-        let fits = text.len() <= MOST_WRITTEN && self.written.len() < 256;
-        if fits || self.written.contains_key(&at) && text.len() <= MOST_WRITTEN {
-            self.written.insert(at, text);
-            return true;
+    /// Writes `text` at `at`; `false` when it is too long. One that the page made longer
+    /// than that may still be made shorter.
+    pub fn write(&mut self, dom: &Dom<'_>, at: usize, text: String) -> bool {
+        if text.len() > MOST_WRITTEN && text.len() >= self.text(dom, at).len() {
+            return false;
         }
-        false
+        if self.written.len() >= 256 && !self.written.contains_key(&at) {
+            return false;
+        }
+        self.written.insert(at, text);
+        true
     }
 
     pub fn is_ticked(&self, dom: &Dom<'_>, at: usize) -> bool {
-        let said = || dom.nodes[at].el.attr("checked").is_some();
-        self.ticked.get(&at).copied().unwrap_or_else(said)
+        if let Some(&ticked) = self.ticked.get(&at) {
+            return ticked;
+        }
+        let el = dom.nodes[at].el;
+        if el.attr("checked").is_none() {
+            return false;
+        }
+        let Some(name) = el.attr("name") else {
+            return true;
+        };
+        if control(el) != Some(Control::Radio) {
+            return true;
+        }
+        // Where the page ticks several of a group, the last of them counts.
+        let form = form_of(dom, at);
+        !(at + 1..dom.nodes.len()).any(|other| {
+            let el = dom.nodes[other].el;
+            el.attr("checked").is_some()
+                && el.attr("name") == Some(name)
+                && control(el) == Some(Control::Radio)
+                && form_of(dom, other) == form
+        })
     }
 
     /// A press on the box or radio button at `at`.
@@ -139,18 +162,37 @@ impl Fields {
         }
         let said = all
             .iter()
-            .position(|&o| dom.nodes[o].el.attr("selected").is_some());
-        said.or((!all.is_empty()).then_some(0))
+            .rposition(|&o| dom.nodes[o].el.attr("selected").is_some());
+        said.or_else(|| all.iter().position(|&o| usable(dom, o)))
     }
 
-    /// Takes the choice `steps` further on, round to the first after the last.
+    /// Takes the choice `steps` further on, round to the first after the last, past
+    /// those that cannot be taken.
     pub fn step(&mut self, dom: &Dom<'_>, at: usize, steps: isize) {
-        let all = options(dom, at).len() as isize;
-        if all > 0 {
-            let now = self.choice(dom, at).unwrap_or(0) as isize;
-            self.chosen
-                .insert(at, (now + steps).rem_euclid(all) as usize);
+        let all = options(dom, at);
+        let count = all.len() as isize;
+        let mut now = self.choice(dom, at).unwrap_or(0) as isize;
+        for _ in 0..count {
+            now = (now + steps).rem_euclid(count);
+            if usable(dom, all[now as usize]) {
+                self.chosen.insert(at, now as usize);
+                return;
+            }
         }
+    }
+
+    /// The values the `<select>` at `at` sends.
+    fn taken(&self, dom: &Dom<'_>, at: usize) -> Vec<String> {
+        let all = options(dom, at);
+        let many = dom.nodes[at].el.attr("multiple").is_some();
+        let taken: Vec<usize> = if many && !self.chosen.contains_key(&at) {
+            let said = |o: &usize| dom.nodes[*o].el.attr("selected").is_some();
+            all.into_iter().filter(said).collect()
+        } else {
+            self.choice(dom, at).map(|n| all[n]).into_iter().collect()
+        };
+        let taken = taken.into_iter().filter(|&o| usable(dom, o));
+        taken.map(|o| value_of(dom, o)).collect()
     }
 
     /// Puts all in the form of `at` back to what the page says.
@@ -180,6 +222,10 @@ impl Fields {
                 control(dom.nodes[at].el) == Some(Control::Submit) && form_of(dom, at) == Some(form)
             }),
         };
+        // Where the first button cannot be used, Enter sends nothing.
+        if button.is_some_and(|at| disabled(dom, at)) {
+            return None;
+        }
         let of_form = dom.nodes[form].el;
         let said = |name: &str, own: &str| {
             let button = button.and_then(|at| dom.nodes[at].el.attr(own));
@@ -198,28 +244,29 @@ impl Fields {
             if name.is_empty() || disabled(dom, at) || form_of(dom, at) != Some(form) {
                 continue;
             }
-            let value = match kind {
-                Control::Line(_) | Control::Area => self.text(dom, at),
-                Control::Hidden => el.attr("value").unwrap_or("").to_string(),
+            let values = match kind {
+                Control::Line(_) | Control::Area => Vec::from([self.text(dom, at)]),
+                Control::Hidden => Vec::from([el.attr("value").unwrap_or("").to_string()]),
                 Control::Tick | Control::Radio if self.is_ticked(dom, at) => {
-                    el.attr("value").unwrap_or("on").to_string()
+                    Vec::from([el.attr("value").unwrap_or("on").to_string()])
                 }
-                Control::Choice => match self.choice(dom, at) {
-                    Some(n) => value_of(dom, options(dom, at)[n]),
-                    None => continue,
-                },
-                Control::Submit if button == Some(at) => el.attr("value").unwrap_or("").to_string(),
+                Control::Choice => self.taken(dom, at),
+                Control::Submit if button == Some(at) => {
+                    Vec::from([el.attr("value").unwrap_or("").to_string()])
+                }
                 _ => continue,
             };
-            if body.len() + 3 * (name.len() + value.len()) > MOST_SENT {
-                return None;
+            for value in values {
+                if body.len() + name.len() + value.len() > MOST_SENT {
+                    return None;
+                }
+                if !body.is_empty() {
+                    body.push('&');
+                }
+                encode(name, &mut body);
+                body.push('=');
+                encode(&value, &mut body);
             }
-            if !body.is_empty() {
-                body.push('&');
-            }
-            encode(name, &mut body);
-            body.push('=');
-            encode(&value, &mut body);
         }
         Some(Sending {
             action: said("action", "formaction").trim().to_string(),
@@ -277,6 +324,13 @@ pub fn disabled(dom: &Dom<'_>, at: usize) -> bool {
 pub fn options(dom: &Dom<'_>, at: usize) -> Vec<usize> {
     let all = dom.within(at);
     all.filter(|&o| dom.nodes[o].el.tag == "option").collect()
+}
+
+/// Whether an `<option>` can be taken.
+pub fn usable(dom: &Dom<'_>, option: usize) -> bool {
+    let off = |at: usize| dom.nodes[at].el.attr("disabled").is_some();
+    let group = dom.nodes[option].parent;
+    !off(option) && !group.is_some_and(|g| dom.nodes[g].el.tag == "optgroup" && off(g))
 }
 
 /// What an `<option>` is called.

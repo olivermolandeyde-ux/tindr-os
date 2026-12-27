@@ -963,11 +963,31 @@ pub fn show_filled(
                 (fonts, pictures, fields),
                 (wide, high),
                 &holding,
-                Some(&mut boxes),
+                (&BTreeMap::new(), Some(&mut boxes)),
             );
             if !holding.ask(boxes) {
                 break;
             }
+        }
+    }
+    let mut widths = BTreeMap::new();
+    let (shown, unsure) = pass(
+        &dom,
+        sheets,
+        (fonts, pictures, fields),
+        (wide, high),
+        &holding,
+        (&widths, None),
+    );
+    if !unsure {
+        return shown;
+    }
+    // What is written is cut to the width of its field, which is known now.
+    for i in &shown.layout.interactive {
+        if let Action::TextInput { id } = &i.action
+            && let Ok(at) = id.parse()
+        {
+            widths.insert(at, i.rect.w);
         }
     }
     pass(
@@ -976,8 +996,9 @@ pub fn show_filled(
         (fonts, pictures, fields),
         (wide, high),
         &holding,
-        None,
+        (&widths, None),
     )
+    .0
 }
 
 /// How wide the insides of the boxes are that go by names for rules to ask of.
@@ -1001,8 +1022,8 @@ fn pass(
     (fonts, pictures, fields): (&Rc<Fonts>, &Pictures, &Fields),
     (wide, high): (i32, i32),
     holding: &Holding,
-    boxes: Option<&mut Boxes>,
-) -> Shown {
+    (widths, boxes): (&BTreeMap<usize, i32>, Option<&mut Boxes>),
+) -> (Shown, bool) {
     let mut plain = Sheets::default();
     plain.add(PLAIN);
     let top = dom
@@ -1028,6 +1049,8 @@ fn pass(
         fonts,
         pictures,
         fields,
+        widths,
+        unsure: Cell::new(false),
         holding,
         window,
         counted: RefCell::default(),
@@ -1048,10 +1071,11 @@ fn pass(
         ..Layout::default()
     };
     let Some(mut body) = made.into_iter().find(|b| b.is_block()) else {
-        return Shown {
+        let shown = Shown {
             layout,
             behind: None,
         };
+        return (shown, false);
     };
     // The paper of the page is that of its outermost box, or else of its body.
     let is_body = |b: &Bx| b.at.is_some_and(|at| dom.nodes[at].el.tag == "body");
@@ -1106,10 +1130,11 @@ fn pass(
     let page = flow.page(&body);
     if let Some(boxes) = boxes {
         measured(&page, boxes);
-        return Shown {
+        let shown = Shown {
             layout,
             behind: None,
         };
+        return (shown, false);
     }
     let whole = PxRect::new(0, -LOWEST, wide, 2 * LOWEST);
     let mut painter = Painter {
@@ -1146,10 +1171,11 @@ fn pass(
     layout.anchors = painter.layout.anchors;
     layout.pictures = painter.layout.pictures;
     layout.height = low.clamp(1, LOWEST);
-    Shown {
+    let shown = Shown {
         layout,
         behind: behind.map(color),
-    }
+    };
+    (shown, maker.unsure.get())
 }
 
 /// All the words painted, for tests and for those who listen.

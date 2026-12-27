@@ -503,18 +503,65 @@ impl Page {
             }
             Key::Left => caret -= before,
             Key::Right => caret += after,
-            Key::Home => caret = 0,
-            Key::End => caret = text.len(),
+            Key::Home => caret = line_of(&text, caret).0,
+            Key::End => caret = line_of(&text, caret).1,
+            Key::Up | Key::Down if area => {
+                let (start, end) = line_of(&text, caret);
+                let column = text[start..caret].chars().count();
+                let other = match key {
+                    Key::Up if start > 0 => Some(line_of(&text, start - 1)),
+                    Key::Down if end < text.len() => Some(line_of(&text, end + 1)),
+                    _ => None,
+                };
+                if let Some((start, end)) = other {
+                    let at = text[start..end].char_indices().nth(column);
+                    caret = at.map_or(end, |(i, _)| start + i);
+                }
+            }
             _ => return None,
         }
         if let Some(c) = put {
             text.insert(caret, c);
             caret += c.len_utf8();
         }
-        if held.write(at, text) {
+        if held.write(&dom, at, text) {
             held.focus = Some((at, caret));
         }
         drop(held);
+        Some(self.changed())
+    }
+
+    /// Puts `new` where the caret is, as when it is pasted.
+    pub(crate) fn paste(&self, new: &str) -> Option<Did> {
+        let at = self.writing()?;
+        let dom = Dom::new(&self.doc.root);
+        let area = dom.nodes[at].el.tag == "textarea";
+        let mut held = self.fields.borrow_mut();
+        let mut text = held.text(&dom, at);
+        let mut caret = held.focus.map_or(0, |f| f.1).min(text.len());
+        while !text.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        let new = match area {
+            true => new.to_string(),
+            false => new.replace(['\r', '\n'], " "),
+        };
+        text.insert_str(caret, &new);
+        if held.write(&dom, at, text) {
+            held.focus = Some((at, caret + new.len()));
+        }
+        drop(held);
+        Some(self.changed())
+    }
+
+    /// Takes the choice of the field at `at` further on or back.
+    pub(crate) fn step(&self, at: usize, steps: isize) -> Option<Did> {
+        let dom = Dom::new(&self.doc.root);
+        let el = dom.nodes.get(at)?.el;
+        if fields::control(el) != Some(Control::Choice) || fields::disabled(&dom, at) {
+            return None;
+        }
+        self.fields.borrow_mut().step(&dom, at, steps);
         Some(self.changed())
     }
 
@@ -533,6 +580,12 @@ impl Page {
             return Did::Nothing;
         };
         url.truncate(url.find('#').unwrap_or(url.len()));
+        // What is written on a secure page is not sent on in the open.
+        if self.address.starts_with("https://")
+            && let Some(rest) = url.strip_prefix("http://")
+        {
+            url = format!("https://{rest}");
+        }
         if post {
             return Did::Sent {
                 url,
@@ -578,6 +631,13 @@ impl Page {
         let laid = self.laid(width);
         laid.anchors.iter().find(|a| a.0 == name).map(|a| a.1)
     }
+}
+
+/// Where the line that byte `at` of `text` is in begins and ends.
+fn line_of(text: &str, at: usize) -> (usize, usize) {
+    let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |n| at + n);
+    (start, end)
 }
 
 /// The pixels of a picture file.

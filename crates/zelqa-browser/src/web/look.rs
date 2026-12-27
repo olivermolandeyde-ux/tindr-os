@@ -255,6 +255,8 @@ pub struct Look {
     pub closed: bool,
     /// Stands over a table.
     pub caption: bool,
+    /// A field of a form: it stands in a line by its words, though it cuts what is in it.
+    pub control: bool,
     /// It stands under it instead.
     pub below: bool,
     /// A table whose first row says how wide its columns are.
@@ -371,6 +373,7 @@ impl Look {
             scrolls: false,
             closed: false,
             caption: false,
+            control: false,
             below: false,
             fixed: false,
             masked: false,

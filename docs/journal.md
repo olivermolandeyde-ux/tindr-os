@@ -2948,3 +2948,14 @@ Rettet etter vurderingen:
 
 Står igjen (sjeldent): `visibility:visible` inne i skjult svg tegnes ikke, og et lite
 ikon krymper ikke i en trang flex-rad.
+
+## 2026-12-27: skjemaer i nettsider, første vurdering
+
+Fersk underagent (commit 55fec8a): utseende og bruk 3, kode og tester 3. Alvorligst: et
+POST-skjema kunne bli sendt senere, når brukeren skrev inn samme adresse. 3 av 14 plantede
+feil ble fanget. Rettet: POST kan bare følge hentingen den ble laget for; lange skjulte
+verdier sendes; tekstområder ruller med; felt med bredde fra siden klippes riktig; valg,
+radioknapper og avslåtte knapper som i andre nettlesere; lim inn; piler i tekstområder og
+valg; felt, knapper og tekst på samme linje; avslåtte felt grå; passord fra en https-side
+sendes aldri over http. Ny vurdering gjenstår.
+

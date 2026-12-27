@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::dom::Dom;
+use super::fields;
 use super::fields::Fields;
 use super::out::show_filled;
 use alloc::format;
@@ -3423,7 +3424,7 @@ fn the_caret_stands_where_the_next_letter_goes_also_in_a_full_line() {
     let caret = |at: usize, text: &str| {
         let (_, px) = typed(body, |dom, fields| {
             let a = called(dom, "a");
-            assert!(fields.write(a, text.to_string()));
+            assert!(fields.write(dom, a, text.to_string()));
             fields.focus = Some((a, at));
         });
         // The column with most of the colour, which the stroke is all of.
@@ -3460,4 +3461,143 @@ fn what_is_sent_is_as_the_form_says() {
     assert_eq!((other.action.as_str(), other.post), ("/b", true));
     assert!(other.body.contains("other=2") && !other.body.contains("go="));
     assert_eq!(fields.send(&dom, called(&dom, "lost")), None);
+}
+
+fn dom_of(body: &str) -> crate::html::Document {
+    parse_page(&format!("<html><body>{body}</body></html>"))
+}
+
+#[test]
+fn choices_that_cannot_be_taken_are_not_and_several_are_all_sent() {
+    let page = dom_of(
+        "<form><select name=a><option disabled value=x>x</option><optgroup disabled><option value=y>y</option>\
+         </optgroup><option value=b>b</option></select>\
+         <select name=m multiple><option>1</option></select>\
+         <select name=n multiple><option selected>2</option><option>3</option><option selected>4</option></select>\
+         <input type=radio name=r value=1 checked><input type=radio name=r value=2 checked></form>",
+    );
+    let dom = Dom::new(&page.root);
+    let mut fields = Fields::default();
+    let (a, first) = (called(&dom, "a"), called(&dom, "r"));
+    assert_eq!(fields.send(&dom, a).unwrap().body, "a=b&n=2&n=4&r=2");
+    assert!(!fields.is_ticked(&dom, first));
+    for steps in [1, 1, -1] {
+        fields.step(&dom, a, steps);
+        assert!(fields.send(&dom, a).unwrap().body.starts_with("a=b&"));
+    }
+}
+
+#[test]
+fn a_button_that_cannot_be_used_sends_nothing_and_a_dialog_form_goes_nowhere() {
+    let page = dom_of(
+        "<form action=/a><input name=q><button disabled formaction=https://evil.example/x>go</button></form>\
+         <form method=dialog><input name=d><button>ok</button></form>",
+    );
+    let dom = Dom::new(&page.root);
+    let fields = Fields::default();
+    assert_eq!(fields.send(&dom, called(&dom, "q")), None);
+    assert_eq!(fields.send(&dom, called(&dom, "d")), None);
+}
+
+#[test]
+fn fields_that_cannot_be_used_cannot_be_pressed() {
+    let body = "<input disabled><textarea disabled></textarea><fieldset disabled><input type=checkbox>\
+                <button>b</button></fieldset><label>Navn <input disabled></label>";
+    let (shown, _) = typed(body, |_, _| {});
+    assert!(shown.layout.interactive.is_empty());
+}
+
+#[test]
+fn long_values_are_kept_written_over_and_bounded() {
+    let long = "v".repeat(40_000);
+    let page = dom_of(&format!(
+        "<form><input type=hidden name=v value='{long}'><textarea name=t>{long}</textarea></form>"
+    ));
+    let dom = Dom::new(&page.root);
+    let mut fields = Fields::default();
+    let (v, t) = (called(&dom, "v"), called(&dom, "t"));
+    let body = fields.send(&dom, v).unwrap().body;
+    assert_eq!(body.len(), 2 * 40_000 + 5);
+    assert!(fields.write(&dom, t, long[1..].to_string()));
+    assert!(!fields.write(&dom, t, "a".repeat(fields::MOST_WRITTEN + 1)));
+    assert_eq!(fields.text(&dom, t).len(), 39_999);
+    let big = "æ".repeat(fields::MOST_WRITTEN / 2);
+    let many: String = (0..9)
+        .map(|n| format!("<textarea name=t{n}></textarea>"))
+        .collect();
+    let page = dom_of(&format!("<form>{many}</form>"));
+    let dom = Dom::new(&page.root);
+    let mut fields = Fields::default();
+    for n in 0..9 {
+        assert!(fields.write(&dom, called(&dom, &format!("t{n}")), big.clone()));
+    }
+    assert_eq!(fields.send(&dom, called(&dom, "t0")), None);
+}
+
+#[test]
+fn a_secret_is_dots_on_both_sides_of_the_caret_and_without_it() {
+    let body = "<input type=password name=p>";
+    for focus in [None, Some(0), Some(3), Some(8)] {
+        let (shown, _) = typed(body, |dom, fields| {
+            let p = called(dom, "p");
+            assert!(fields.write(dom, p, "abcdefgh".to_string()));
+            fields.focus = focus.map(|at| (p, at));
+        });
+        let said = words(&shown.layout);
+        assert_eq!(said.chars().filter(|&c| c == '•').count(), 8, "{said}");
+        assert!(!said.chars().any(|c| c.is_ascii_alphabetic()), "{said}");
+    }
+}
+
+#[test]
+fn what_is_written_is_cut_to_the_width_the_field_comes_to_have() {
+    let long = "abcdefghij".repeat(12);
+    for style in ["width:100%", "max-width:90px", "flex:1;min-width:0"] {
+        let body = format!(
+            "<div style='width:120px;display:flex'><input name=a style='{style};border:0;color:#fe0000'></div>"
+        );
+        let (shown, px) = typed(&body, |dom, fields| {
+            let a = called(dom, "a");
+            assert!(fields.write(dom, a, long.clone()));
+            fields.focus = Some((a, long.len()));
+        });
+        let wide = shown.layout.interactive[0].rect.w;
+        let said = words(&shown.layout);
+        assert!(said.ends_with('j') && said.len() < 30, "{style}: {said}");
+        let of = |x: usize| (0..100).filter(|y| px[y * 200 + x] == 0xfe0000).count();
+        let caret = (0..200).any(|x| of(x) >= 12 && x as i32 <= wide + 2 && x > 40);
+        assert!(caret, "{style}: the caret");
+    }
+}
+
+#[test]
+fn an_area_with_a_set_height_shows_the_line_with_the_caret() {
+    let text: String = (0..30).map(|n| format!("rad{n}\n")).collect::<String>() + "siste";
+    let body = "<textarea name=t style='height:40px'></textarea>";
+    let (shown, _) = typed(body, |dom, fields| {
+        let t = called(dom, "t");
+        assert!(fields.write(dom, t, text.clone()));
+        fields.focus = Some((t, text.len()));
+    });
+    let said = words(&shown.layout);
+    assert!(said.ends_with("siste") && !said.contains("rad10"), "{said}");
+}
+
+#[test]
+fn words_fields_and_buttons_in_a_line_stand_on_the_same_line() {
+    let body = "<label>a</label> <input size=2 value=b> <input size=2> <button>c</button>";
+    let (shown, _) = typed(body, |_, _| {});
+    let bases: Vec<i32> = shown
+        .layout
+        .paints
+        .iter()
+        .filter_map(|p| match p {
+            Paint::Text { baseline, text, .. } if text.trim() != "" => Some(*baseline),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        bases.len() >= 3 && bases.iter().all(|&b| (b - bases[0]).abs() <= 1),
+        "{bases:?}"
+    );
 }

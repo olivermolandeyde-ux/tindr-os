@@ -192,6 +192,8 @@ input[type=submit], input[type=button], input[type=reset], input[type=file], inp
 input[type=checkbox], input[type=radio] { box-sizing: border-box; padding: 0; margin: 3px 3px 3px 4px }
 input[type=radio] { border-radius: 50% }
 input[type=hidden] { display: none }
+input:disabled, textarea:disabled, select:disabled, button:disabled { color: #8a8a8a; background: #f4f4f4;
+  border-color: #c9c9c9 }
 ";
 
 #[derive(Debug)]
@@ -204,6 +206,10 @@ pub struct Maker<'a> {
     pub pictures: &'a Pictures,
     /// What has been written and chosen in its fields.
     pub fields: &'a Fields,
+    /// How wide its fields came to be when the page was laid out before.
+    pub widths: &'a BTreeMap<usize, i32>,
+    /// Set when a field with something in it has a width that is only known by that.
+    pub unsure: Cell<bool>,
     /// The drawings of the page, by the place of their `<svg>`.
     pub drawings: &'a RefCell<BTreeMap<usize, Rc<Look>>>,
     /// The elements by their `id`, found out when a drawing first asks.
@@ -561,6 +567,7 @@ impl Maker<'_> {
         if own.display == Display::Inline {
             own.display = Display::InlineBlock;
         }
+        own.control = !matches!(kind, Control::Tick | Control::Radio);
         let edge = |own: &Look, n: usize| own.padding[n].size(None).unwrap_or(0) + own.border[n];
         let down = if own.border_box {
             edge(own, 0) + edge(own, 2)
@@ -620,14 +627,38 @@ impl Maker<'_> {
         let mut text = own.child();
         text.line = LineHeight::Px(line as f32);
         match kind {
-            Control::Line(hidden) => self.one_line(at, hidden, own, text, across, &mut kids),
+            Control::Line(hidden) => {
+                let room = self.room(at, own, across);
+                self.one_line(at, hidden, text, room, &mut kids);
+            }
             Control::Area => {
                 text.spaces = Spaces::Kept;
+                let room = self.room(at, own, across) * FP;
                 let value = self.fields.text(self.dom, at);
                 match self.caret(at, &value) {
                     Some(caret) => {
+                        // Where it is not as high as it likes, its lines are left out
+                        // from the top until the caret is seen.
+                        let high = own.height.size(None).map(|h| (h - down) / line);
+                        let mut from = 0;
+                        if let Some(seen) = high {
+                            let mut left = seen.max(1);
+                            let mut end = caret;
+                            loop {
+                                let start = value[..end].rfind('\n').map_or(0, |n| n + 1);
+                                left -= wide(&value[start..end], &text) / room.max(FP) + 1;
+                                if left < 0 {
+                                    break;
+                                }
+                                from = start;
+                                if start == 0 {
+                                    break;
+                                }
+                                end = start - 1;
+                            }
+                        }
                         let text = Rc::new(text);
-                        kids.push(words(&value[..caret], &text, None));
+                        kids.push(words(&value[from..caret], &text, None));
                         kids.push(caret_box(&text));
                         kids.push(words(&value[caret..], &text, None));
                     }
@@ -655,6 +686,12 @@ impl Maker<'_> {
             }
             Control::Tick | Control::Radio | Control::Hidden => {}
         }
+        // An empty one stands in its line as one with words does.
+        if kids.is_empty() && own.control {
+            let mut text = own.child();
+            text.line = LineHeight::Px(line as f32);
+            kids.push(words("\u{a0}", &Rc::new(text), None));
+        }
         let mut made = finished(look, kids, link);
         made.at = Some(at);
         out.push(made);
@@ -670,17 +707,25 @@ impl Maker<'_> {
         Some(caret)
     }
 
+    /// How much room the words of the field at `at` have, in CSS pixels.
+    fn room(&self, at: usize, own: &Look, across: i32) -> i32 {
+        if let Some(&wide) = self.widths.get(&at) {
+            let pad = |n: usize| own.padding[n].size(None).unwrap_or(0) + own.border[n];
+            return (wide - pad(1) - pad(3)).max(8);
+        }
+        // Laid out, it may come to another width than it says, by its share of a row or
+        // the room around it: then the page is laid out once more. A few letters fit
+        // any field.
+        if self.fields.text(self.dom, at).len() > 6 {
+            self.unsure.set(true);
+        }
+        let said = own.width.size(None);
+        said.map_or(300, |w| (w - across).max(8))
+    }
+
     /// What is in a line: only as much of it as there is room for, so that it never
     /// goes over into another, and so that the caret is seen.
-    fn one_line(
-        &self,
-        at: usize,
-        hidden: bool,
-        own: &Look,
-        mut text: Look,
-        across: i32,
-        kids: &mut Vec<Bx>,
-    ) {
+    fn one_line(&self, at: usize, hidden: bool, mut text: Look, room: i32, kids: &mut Vec<Bx>) {
         text.spaces = Spaces::NoWrap;
         let value = self.fields.text(self.dom, at);
         let caret = self.caret(at, &value);
@@ -692,8 +737,7 @@ impl Maker<'_> {
             true => part.chars().map(|_| '•').collect(),
             false => unbroken(part),
         };
-        // Where its width is not known before the page is laid out, about a line.
-        let room = own.width.size(None).map_or(300, |w| (w - across).max(8)) * FP;
+        let room = room * FP;
         let split = caret.unwrap_or(0);
         let (mut before, mut after) = (dots(&value[..split]), dots(&value[split..]));
         let mut used = wide(&before, &text);
@@ -933,7 +977,6 @@ impl Maker<'_> {
     }
 }
 
-#[inline(never)]
 /// The words a field shows while nothing is written in it.
 fn hint(el: &Element, mut look: Look, kids: &mut Vec<Bx>) {
     let said = el.attr("placeholder").unwrap_or("");

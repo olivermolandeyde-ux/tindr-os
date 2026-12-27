@@ -232,7 +232,7 @@ pub fn parse_page(input: &str) -> Document {
 fn longest(key: &str, lenient: bool, value: &str) -> usize {
     // Pictures written out in the page are long as well.
     let written = key == "src" && value.starts_with("data:");
-    if lenient && (matches!(key, "d" | "points") || written) {
+    if lenient && (matches!(key, "d" | "points" | "value") || written) {
         MAX_OUTLINE
     } else {
         MAX_TEXT
