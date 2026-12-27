@@ -2774,3 +2774,9 @@ dataene.
 krever det ikke lenger; de andre rammetypene avvises fortsatt. Ny test: samme bilde lagret
 begge veier gir nøyaktig de samme pikslene. Høyst 64 skanninger per bilde.
 
+## 2026-12-27: store JPEG-bilder pakkes ut mindre
+
+Et mobilbilde (12 megapiksler) ble ikke vist. Nå pakkes JPEG inntil 16 megapiksler ut i
+halv eller kvart størrelse, uten at hele bildet noen gang ligger i minnet. PNG har fortsatt
+grensen på 3,7 megapiksler.
+

@@ -31,6 +31,25 @@ pub const MAX_DIMENSION: u32 = 4096;
 /// Largest accepted image size, in pixels.
 pub const MAX_PIXELS: u64 = 4_194_304;
 
+/// The largest picture [`decode_within`] makes smaller, in pixels and along a side.
+pub const MAX_SOURCE_PIXELS: u64 = 16_777_216;
+pub const MAX_SOURCE_SIDE: u32 = 8192;
+
+/// How many times smaller, along each side, a picture of `width` by `height` is made
+/// to have at most `most` pixels: 1, 2 or 4; `None` when that is not enough.
+pub fn shrink_for(width: u32, height: u32, most: u64) -> Option<u32> {
+    if width > MAX_SOURCE_SIDE
+        || height > MAX_SOURCE_SIDE
+        || u64::from(width) * u64::from(height) > MAX_SOURCE_PIXELS
+    {
+        return None;
+    }
+    [1, 2, 4].into_iter().find(|&by| {
+        let (w, h) = (width.div_ceil(by), height.div_ceil(by));
+        w <= MAX_DIMENSION && h <= MAX_DIMENSION && u64::from(w) * u64::from(h) <= most
+    })
+}
+
 /// The most scans a progressive image may have: each takes work for the whole of it.
 pub const MAX_SCANS: u32 = 64;
 
@@ -333,6 +352,17 @@ struct Component {
 
 /// Decodes one JPEG image into RGB pixels.
 pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
+    decoded(bytes, None)
+}
+
+/// As [`decode`], but a picture of more than `most` pixels, or too large for
+/// [`decode`], is made a half or a quarter as wide and high, without ever being held
+/// in its full size.
+pub fn decode_within(bytes: &[u8], most: u64) -> Result<Image, Error> {
+    decoded(bytes, Some(most.min(MAX_PIXELS)))
+}
+
+fn decoded(bytes: &[u8], most: Option<u64>) -> Result<Image, Error> {
     if bytes.len() < 2 || bytes[0] != 0xff || bytes[1] != 0xd8 {
         return Err(Error::MissingSoi);
     }
@@ -345,6 +375,8 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
     let mut seen_scan = false;
     let mut progressive = false;
     let mut scans = 0u32;
+    // How many times smaller the picture is made.
+    let mut by = 1usize;
 
     loop {
         // Every segment starts with 0xFF followed by the marker code; fill
@@ -367,10 +399,10 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
                 let (width, height, mut comps) = frame.ok_or(Error::BadMarker)?;
                 if progressive {
                     for comp in &mut comps {
-                        transform(comp, &quant)?;
+                        transform(comp, &quant, by)?;
                     }
                 }
-                return finish(width, height, comps);
+                return finish(width, height, comps, by);
             }
             0xd8 => return Err(Error::BadMarker),
             0x01 => continue, // TEM has no payload
@@ -406,7 +438,18 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
                 }
                 let len = segment_len(bytes, pos)?;
                 progressive = marker == 0xc2;
-                frame = Some(parse_sof(&bytes[pos + 2..pos + 2 + len])?);
+                let (width, height, comps) = parse_sof(&bytes[pos + 2..pos + 2 + len])?;
+                by = match most {
+                    Some(most) => shrink_for(width, height, most).ok_or(Error::TooLarge)? as usize,
+                    None if width > MAX_DIMENSION
+                        || height > MAX_DIMENSION
+                        || u64::from(width) * u64::from(height) > MAX_PIXELS =>
+                    {
+                        return Err(Error::TooLarge);
+                    }
+                    None => 1,
+                };
+                frame = Some((width, height, comps));
                 pos += 2 + len;
             }
             0xc1 | 0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
@@ -416,7 +459,7 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
                 let len = segment_len(bytes, pos)?;
                 let (width, height, comps) = frame.as_mut().ok_or(Error::BadScan)?;
                 if scans == 0 {
-                    allocate(*width, *height, comps, true)?;
+                    allocate(*width, *height, comps, true, by)?;
                 }
                 scans += 1;
                 if scans > MAX_SCANS {
@@ -446,7 +489,7 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
                 let mut comps = comps;
                 parse_sos(&bytes[pos + 2..pos + 2 + len], &mut comps)?;
                 pos += 2 + len;
-                let (mcus_x, mcus_y) = allocate(width, height, &mut comps, false)?;
+                let (mcus_x, mcus_y) = allocate(width, height, &mut comps, false, by)?;
                 let mut reader = BitReader::new(bytes, pos);
                 decode_scan(
                     &mut reader,
@@ -454,6 +497,7 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
                     mcus_x,
                     mcus_y,
                     restart_interval,
+                    by,
                     &quant,
                     &dc_tables,
                     &ac_tables,
@@ -475,6 +519,7 @@ fn allocate(
     height: u32,
     comps: &mut [Component],
     progressive: bool,
+    by: usize,
 ) -> Result<(usize, usize), Error> {
     let max_h = comps.iter().map(|c| c.h).max().unwrap_or(1);
     let max_v = comps.iter().map(|c| c.v).max().unwrap_or(1);
@@ -483,20 +528,20 @@ fn allocate(
     for comp in comps {
         comp.blocks_x = mcus_x * comp.h;
         comp.blocks_y = mcus_y * comp.v;
-        comp.stride = comp.blocks_x * 8;
-        let size = comp
-            .stride
-            .checked_mul(comp.blocks_y * 8)
+        comp.stride = comp.blocks_x * (8 / by);
+        let whole = comp
+            .blocks_x
+            .checked_mul(comp.blocks_y * 64)
             .ok_or(Error::TooLarge)?;
-        if size > (MAX_PIXELS as usize) * 2 {
+        if whole > (MAX_SOURCE_PIXELS as usize) * 2 {
             return Err(Error::TooLarge);
         }
-        comp.plane = vec![0u8; size];
+        comp.plane = vec![0u8; whole / (by * by)];
         let own =
             |side: u32, part: usize, most: usize| (side as usize * part).div_ceil(most).div_ceil(8);
         comp.alone = (own(width, comp.h, max_h), own(height, comp.v, max_v));
         if progressive {
-            comp.coefs = vec![0i16; size];
+            comp.coefs = vec![0i16; whole];
         }
     }
     Ok((mcus_x, mcus_y))
@@ -770,24 +815,41 @@ fn refine(
 }
 
 /// Makes the pixels of a component of its coefficients, once all scans have come.
-fn transform(comp: &mut Component, quant: &[Option<[u16; 64]>; 4]) -> Result<(), Error> {
+fn transform(comp: &mut Component, quant: &[Option<[u16; 64]>; 4], by: usize) -> Result<(), Error> {
     let q = quant[comp.tq].as_ref().ok_or(Error::MissingTable)?;
-    for by in 0..comp.blocks_y {
-        for bx in 0..comp.blocks_x {
-            let at = (by * comp.blocks_x + bx) * 64;
+    for down in 0..comp.blocks_y {
+        for across in 0..comp.blocks_x {
+            let at = (down * comp.blocks_x + across) * 64;
             let mut coefs = [0i32; 64];
             for (to, from) in coefs.iter_mut().zip(&comp.coefs[at..at + 64]) {
                 *to = i32::from(*from);
             }
             let block = idct(&coefs, q);
-            for y in 0..8 {
-                let row = (by * 8 + y) * comp.stride + bx * 8;
-                comp.plane[row..row + 8].copy_from_slice(&block[y * 8..y * 8 + 8]);
-            }
+            store(comp, &block, (across, down), by);
         }
     }
     comp.coefs = Vec::new();
     Ok(())
+}
+
+/// Puts a block of pixels in its place in the plane, each `by` by `by` of them as one.
+fn store(comp: &mut Component, block: &[u8; 64], (across, down): (usize, usize), by: usize) {
+    let side = 8 / by;
+    for y in 0..side {
+        let row = (down * side + y) * comp.stride + across * side;
+        for x in 0..side {
+            let mut sum = 0u32;
+            for part in 0..by {
+                let at = (y * by + part) * 8 + x * by;
+                sum += block[at..at + by]
+                    .iter()
+                    .map(|&p| u32::from(p))
+                    .sum::<u32>();
+            }
+            let count = (by * by) as u32;
+            comp.plane[row + x] = ((sum + count / 2) / count) as u8;
+        }
+    }
 }
 
 fn segment_len(bytes: &[u8], pos: usize) -> Result<usize, Error> {
@@ -870,12 +932,6 @@ fn parse_sof(body: &[u8]) -> Result<(u32, u32, Vec<Component>), Error> {
     if width == 0 || height == 0 {
         return Err(Error::BadFrame);
     }
-    if width > MAX_DIMENSION
-        || height > MAX_DIMENSION
-        || u64::from(width) * u64::from(height) > MAX_PIXELS
-    {
-        return Err(Error::TooLarge);
-    }
     let mut comps = Vec::with_capacity(count);
     for i in 0..count {
         let at = 6 + i * 3;
@@ -954,6 +1010,7 @@ fn decode_scan(
     mcus_x: usize,
     mcus_y: usize,
     restart_interval: u32,
+    by: usize,
     quant: &[Option<[u16; 64]>; 4],
     dc_tables: &[Option<Huffman>; 4],
     ac_tables: &[Option<Huffman>; 4],
@@ -981,12 +1038,7 @@ fn decode_scan(
                 for vv in 0..comp.v {
                     for hh in 0..comp.h {
                         let block = decode_block(reader, comp, q, dc, ac)?;
-                        let bx = mx * comp.h + hh;
-                        let by = my * comp.v + vv;
-                        for y in 0..8 {
-                            let row = (by * 8 + y) * comp.stride + bx * 8;
-                            comp.plane[row..row + 8].copy_from_slice(&block[y * 8..y * 8 + 8]);
-                        }
+                        store(comp, &block, (mx * comp.h + hh, my * comp.v + vv), by);
                     }
                 }
             }
@@ -1077,7 +1129,8 @@ fn idct(coefs: &[i32; 64], quant: &[u16; 64]) -> [u8; 64] {
     out
 }
 
-fn finish(width: u32, height: u32, comps: Vec<Component>) -> Result<Image, Error> {
+fn finish(width: u32, height: u32, comps: Vec<Component>, by: usize) -> Result<Image, Error> {
+    let (width, height) = (width.div_ceil(by as u32), height.div_ceil(by as u32));
     let w = width as usize;
     let h = height as usize;
     let total = w.checked_mul(h).ok_or(Error::TooLarge)?;

@@ -255,7 +255,7 @@ impl Page {
         // One there is no room for is not unpacked at all.
         let room = self.pictures.room();
         let fits = |file: &&[u8]| {
-            crate::image::size(file).is_some_and(|(w, h)| w as usize * h as usize <= room)
+            crate::image::held(file).is_some_and(|(w, h)| w as usize * h as usize <= room)
         };
         self.pictures
             .take(source, file.filter(fits).and_then(unpacked))

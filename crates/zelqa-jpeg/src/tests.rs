@@ -458,3 +458,60 @@ fn a_progressive_picture_may_not_have_scans_without_end() {
     many.extend_from_slice(&[0xff, 0xd9]);
     assert_eq!(decode(&many).unwrap_err(), Error::UnsupportedScan);
 }
+
+#[test]
+fn a_picture_made_smaller_is_the_mean_of_its_pixels() {
+    let (base, progressive) = BOTH[0];
+    let full = decode(base).unwrap();
+    for (by, most) in [(2u32, 2000u64), (4, 500)] {
+        let small = decode_within(base, most).unwrap();
+        assert_eq!(small, decode_within(progressive, most).unwrap());
+        assert_eq!(
+            (small.width, small.height),
+            (101u32.div_ceil(by), 67u32.div_ceil(by))
+        );
+        let mut off = 0u64;
+        for y in 0..67 / by {
+            for x in 0..101 / by {
+                let mut sum = 0u32;
+                for j in 0..by {
+                    for i in 0..by {
+                        sum += u32::from(full.pixel(x * by + i, y * by + j).unwrap().g);
+                    }
+                }
+                let mean = sum / (by * by);
+                off += u64::from(mean.abs_diff(u32::from(small.pixel(x, y).unwrap().g)));
+            }
+        }
+        let mean_off = off / u64::from((101 / by) * (67 / by));
+        assert!(mean_off <= 4, "{by}: {mean_off}");
+    }
+    assert_eq!(decode_within(base, 101 * 67).unwrap(), full);
+    assert_eq!(decode_within(base, 10).unwrap_err(), Error::TooLarge);
+}
+
+#[test]
+fn a_large_photograph_comes_out_at_half_its_size() {
+    const LARGE: &[u8] = include_bytes!("../../../assets/jpeg/large.jpg");
+    let image = decode_within(LARGE, 2560 * 1440).unwrap();
+    assert_eq!((image.width, image.height), (1500, 700));
+    let near = |x: u32, rgb: [u8; 3]| {
+        let p = image.pixel(x, 350).unwrap();
+        let off = |a: u8, b: u8| a.abs_diff(b);
+        assert!(
+            off(p.r, rgb[0]) < 8 && off(p.g, rgb[1]) < 8 && off(p.b, rgb[2]) < 8,
+            "{p:?}"
+        );
+    };
+    near(300, [200, 60, 30]);
+    near(1200, [20, 120, 220]);
+}
+
+#[test]
+fn what_is_too_large_even_to_make_smaller_is_refused() {
+    assert_eq!(shrink_for(4032, 3024, 2560 * 1440), Some(2));
+    assert_eq!(shrink_for(4096, 4096, 2560 * 1440), Some(4));
+    assert_eq!(shrink_for(8192, 2048, 2560 * 1440), Some(4));
+    assert_eq!(shrink_for(8193, 10, 2560 * 1440), None);
+    assert_eq!(shrink_for(5000, 4000, 2560 * 1440), None);
+}

@@ -44,9 +44,19 @@ pub fn size(data: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// The size the picture in a file is held in: that of a large JPEG is made smaller.
+pub fn held(data: &[u8]) -> Option<(u32, u32)> {
+    let (w, h) = size(data)?;
+    if !data.starts_with(&[0xff, 0xd8]) {
+        return Some((w, h));
+    }
+    let by = zelqa_jpeg::shrink_for(w, h, MAX_PIXELS)?;
+    Some((w.div_ceil(by), h.div_ceil(by)))
+}
+
 /// The size of the picture in a file, when there is room to unpack it.
 fn fits(data: &[u8]) -> Option<(u32, u32)> {
-    let (w, h) = size(data)?;
+    let (w, h) = held(data)?;
     // The depth stands after the sizes in a PNG's head.
     let deep = data.starts_with(&[0x89, b'P']) && data.get(24) == Some(&16);
     let most = if deep { MAX_PIXELS / 2 } else { MAX_PIXELS };
@@ -64,7 +74,7 @@ pub fn decode(data: &[u8]) -> Option<Picture> {
         u32::from(a) << 24 | part(r) << 16 | part(g) << 8 | part(b)
     };
     let (w, h, px): (u32, u32, Vec<u32>) = if data.starts_with(&[0xff, 0xd8]) {
-        let image = zelqa_jpeg::decode(data).ok()?;
+        let image = zelqa_jpeg::decode_within(data, MAX_PIXELS).ok()?;
         let px = image.pixels.iter().map(|p| argb(p.r, p.g, p.b, 255));
         (image.width, image.height, px.collect())
     } else {
@@ -293,6 +303,17 @@ mod tests {
         assert!(!let_through(2561, 1440, 8));
         assert!(!let_through(8193, 1, 8));
         assert!(!let_through(0, 1, 8));
+        // A photograph of a telephone is a JPEG, and is let through at half its size.
+        let photo = |w: u16, h: u16| {
+            let mut jpeg = vec![0xff, 0xd8, 0xff, 0xc0, 0, 17, 8];
+            jpeg.extend_from_slice(&h.to_be_bytes());
+            jpeg.extend_from_slice(&w.to_be_bytes());
+            jpeg.push(3);
+            jpeg
+        };
+        assert_eq!(super::held(&photo(4032, 3024)), Some((2016, 1512)));
+        assert!(fits(&photo(4032, 3024)).is_some());
+        assert!(fits(&photo(8000, 6000)).is_none());
         assert!(let_through(1920, 960, 16));
         assert!(!let_through(2560, 1440, 16));
     }
