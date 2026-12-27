@@ -17,7 +17,7 @@ use super::fields::{self, Control, Fields};
 use super::flow::{Flow, Frag, Mark};
 use super::letters::Fonts;
 use super::look::{Fit, Look, Position, Window};
-use super::pictures::{Pictures, source};
+use super::pictures::{Pictures, Pix, source};
 use super::sheet::{Beside, Boxes, Holding, Sheets};
 use super::value::{Ink, Len};
 use crate::html::Element;
@@ -1290,4 +1290,60 @@ pub fn words(layout: &Layout) -> String {
         _ => None,
     });
     each.collect()
+}
+
+/// The largest a drawing from a file of its own is made, each way, and the size of one
+/// that says none.
+const DRAWN_AT_MOST: f32 = 1200.0;
+const DRAWN_UNSAID: f32 = 300.0;
+
+/// A drawing that is a file of its own (`.svg`), made into the pixels of a picture.
+pub fn drawn_file(file: &[u8]) -> Option<Pix> {
+    let text = core::str::from_utf8(file).ok()?;
+    if !text.contains("<svg") {
+        return None;
+    }
+    let mut drawing = crate::html::parse_page(text).root.find_tag("svg")?.clone();
+    let said = |name: &str| {
+        let value = drawing.attr(name)?.trim();
+        let value = value.strip_suffix("px").unwrap_or(value);
+        value.parse::<f32>().ok().filter(|v| *v >= 1.0)
+    };
+    let shape = super::drawing::view_box(&drawing).map(|[_, _, w, h]| (w, h));
+    let (w, h) = match (said("width"), said("height"), shape) {
+        (Some(w), Some(h), _) => (w, h),
+        (Some(w), None, Some((bw, bh))) => (w, w * bh / bw),
+        (None, Some(h), Some((bw, bh))) => (h * bw / bh, h),
+        (w, h, shape) => shape.unwrap_or((w.unwrap_or(DRAWN_UNSAID), h.unwrap_or(150.0))),
+    };
+    let small = (DRAWN_AT_MOST / w.max(h)).min(1.0);
+    let size = |v: f32| ((v * small) as i32).max(1);
+    let (w, h) = (size(w), size(h));
+    drawing
+        .attrs
+        .retain(|a| !matches!(a.0.as_str(), "width" | "height" | "style"));
+    drawing.attrs.push((
+        "style".into(),
+        alloc::format!("display:block;width:{w}px;height:{h}px"),
+    ));
+    let mut sheets = Sheets::default();
+    sheets.add("body { margin: 0 }");
+    let mut inside = Vec::new();
+    drawing.walk(&mut inside);
+    for style in inside.iter().filter(|e| e.tag == "style") {
+        sheets.add(&style.text());
+    }
+    let node = |tag: &str, child: Element| Element {
+        tag: tag.into(),
+        attrs: Vec::new(),
+        children: Vec::from([crate::html::Node::Element(child)]),
+    };
+    let page = node("html", node("body", drawing));
+    let shown = show(&page, &sheets, w.max(120), h);
+    let drawn = shown.layout.pictures.first()?;
+    Some(Pix {
+        w: drawn.w,
+        h: drawn.h,
+        px: drawn.px.clone(),
+    })
 }

@@ -4128,3 +4128,40 @@ fn nothing_lies_over_what_would_scroll_in_a_held_box() {
     let shown = sized(css, body, 800);
     assert_eq!(one(&shown, "#654321").1, 320);
 }
+
+#[test]
+fn of_a_set_by_widths_one_wide_enough_is_taken() {
+    let of = |attrs: &str| {
+        let doc = parse_page(&format!("<img {attrs}>"));
+        let img = doc.root.find_tag("img").expect("img");
+        super::pictures::source(img).map(String::from)
+    };
+    // As a newspaper has it: a tiny one in `src`, commas in the addresses.
+    let set = "src='a?w=40' srcset='a?c=1,2&w=40 40w, a?w=720 720w, a?w=1440 1440w'";
+    assert_eq!(of(set).as_deref(), Some("a?w=720"));
+    assert_eq!(
+        of("srcset='big 1440w, mid 720w, small 100w'").as_deref(),
+        Some("mid")
+    );
+    assert_eq!(of("srcset='small 100w, mid 320w'").as_deref(), Some("mid"));
+    // Sets that say how sharp, not how wide, leave `src` to be taken.
+    assert_eq!(of("src=plain srcset='sharp 2x'").as_deref(), Some("plain"));
+    assert_eq!(of("srcset='one 1x, two 2x'").as_deref(), Some("one"));
+}
+
+#[test]
+fn a_drawing_in_a_file_of_its_own_is_made_into_a_picture() {
+    let file = "<?xml version='1.0'?><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 20'>\
+        <style>.a{fill:#123456}</style><rect class='a' width='20' height='20'/></svg>";
+    let pix = super::out::drawn_file(file.as_bytes()).expect("a picture");
+    assert_eq!((pix.w, pix.h), (40, 20));
+    let at = |x: i32, y: i32| pix.px[(y * pix.w + x) as usize];
+    assert_eq!(at(10, 10), 0xff12_3456);
+    // What is not drawn on is seen through.
+    assert_eq!(at(30, 10) >> 24, 0);
+    let large = "<svg width='9000' height='4500'><rect width='9' height='9'/></svg>";
+    let pix = super::out::drawn_file(large.as_bytes()).expect("a picture");
+    assert_eq!((pix.w, pix.h), (1200, 600));
+    assert!(super::out::drawn_file(b"<html>no drawing</html>").is_none());
+    assert!(super::out::drawn_file(&[0, 159, 146, 150]).is_none());
+}

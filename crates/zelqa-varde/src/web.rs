@@ -260,8 +260,12 @@ impl Page {
         let fits = |file: &&[u8]| {
             crate::image::held(file).is_some_and(|(w, h)| w as usize * h as usize <= room)
         };
-        self.pictures
-            .take(source, file.filter(fits).and_then(unpacked))
+        // A drawing says its size in words, and is made no larger than it may be.
+        let picture = file.and_then(|file| match crate::image::size(file) {
+            Some(_) => Some(file).filter(fits).and_then(unpacked),
+            None => zelqa_browser::web::out::drawn_file(file),
+        });
+        self.pictures.take(source, picture)
     }
 
     /// Whether it still waits for its style.
