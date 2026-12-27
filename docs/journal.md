@@ -2919,3 +2919,6 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
 - **Andre vurdering av SVG-tegningene** (068bebe): 4 og 4. Rettet: ikoner uten bredde og høyde i koden var tomme,
   minnet kunne bli stort av sider som gjenbruker en lang kurve mange ganger (kurvene leses nå én gang og siden har en
   øvre grense), og stiplede sirkler hadde en sprekk der de begynner. Nye tester.
+- **Tredje vurdering av SVG-tegningene** (23430fb): 4 og 4. Rettet: budsjettet for tegning målte feil ting og kunne
+  brukes opp i sekunder og minne; skjulte lag ble vist; prosent uten `viewBox` regnet mot vinduet; `color`, `em`,
+  `pathLength` og arvede koordinater i fargeoverganger; og tegningene leses nå når størrelsen er kjent. Nye tester.

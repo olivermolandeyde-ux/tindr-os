@@ -15,7 +15,7 @@ use super::dom::{Child, Dom};
 use super::look::{Display, Look};
 use super::pictures::Pix;
 use super::sheet::{Decl, declarations};
-use super::value::{Ink, Len, filled, ink};
+use super::value::{Ink, filled, ink};
 
 /// The most shapes of one drawing, the most elements followed into each other, and the
 /// largest a drawing is drawn, each way.
@@ -23,7 +23,9 @@ const MOST_SHAPES: usize = 2000;
 const DEEPEST: usize = 24;
 const LARGEST: i32 = 1600;
 /// The most pixels gone over in one drawing, counting each shape's.
-const MOST_WORK: u64 = 24 * 1024 * 1024;
+const MOST_WORK: u64 = 96 * 1024 * 1024;
+/// The most corners of the pieces of one stroke.
+const MOST_CORNERS: u64 = 400_000;
 /// The most steps of all the outlines of a page's drawings, however often each is used.
 pub const MOST_PAGE_STEPS: usize = 400_000;
 
@@ -49,6 +51,9 @@ struct Style {
     /// Whether the stroke keeps its width however the drawing is stretched.
     keeps: bool,
     hidden: bool,
+    /// Said to be nowhere, and the colour it says `currentColor` is.
+    gone: bool,
+    ink: Option<Ink>,
 }
 
 impl Default for Style {
@@ -63,6 +68,8 @@ impl Default for Style {
             pen: Pen::default(),
             keeps: false,
             hidden: false,
+            gone: false,
+            ink: None,
         }
     }
 }
@@ -210,22 +217,38 @@ impl Reader<'_, '_> {
             (text != "inherit").then(|| String::from(text))
         };
         let mut style = from.clone();
+        // The older way to say the colour, where no rule says it.
+        let ruled = said
+            .iter()
+            .copied()
+            .flatten()
+            .chain(&own)
+            .any(|d| d.name == "color");
+        if ruled {
+            style.ink = None;
+        } else if let Some(said) = el
+            .attr("color")
+            .and_then(|c| ink(&c.to_ascii_lowercase(), look.ink))
+        {
+            style.ink = Some(said);
+        }
+        let current = style.ink.unwrap_or(look.ink);
         let color = |text: &str, was: &Color| {
             let lower = text.to_ascii_lowercase();
             if lower == "none" {
                 return Color::None;
             }
             if lower == "currentcolor" {
-                return Color::Flat(look.ink);
+                return Color::Flat(current);
             }
             if let Some(rest) = text.strip_prefix("url(")
                 && let Some((inner, after)) = rest.split_once(')')
             {
                 let id = inner.trim_matches(['"', '\'', ' ']).trim_start_matches('#');
-                let other = ink(after.trim(), look.ink).unwrap_or(Ink::NONE);
+                let other = ink(after.trim(), current).unwrap_or(Ink::NONE);
                 return Color::Named(String::from(id), other);
             }
-            ink(&lower, look.ink).map_or_else(|| was.clone(), Color::Flat)
+            ink(&lower, current).map_or_else(|| was.clone(), Color::Flat)
         };
         if let Some(v) = value("fill") {
             style.fill = color(&v, &style.fill);
@@ -292,7 +315,11 @@ impl Reader<'_, '_> {
         if let Some(v) = value("vector-effect") {
             style.keeps = v == "non-scaling-stroke";
         }
-        style.hidden = look.hidden;
+        style.hidden = from.hidden || look.hidden;
+        if let Some(v) = value("visibility") {
+            style.hidden = v != "visible";
+        }
+        style.gone = value("display").is_some_and(|v| v == "none");
         (look, style)
     }
 
@@ -316,6 +343,20 @@ impl Reader<'_, '_> {
             Some(v) => v == "userSpaceOnUse",
             None => other.as_ref().is_some_and(|o| o.own_measure),
         };
+        // What it does not say itself, the one it points to may.
+        let said = |name: &str| {
+            let mut from = Some(el);
+            for _ in 0..4 {
+                let here = from?;
+                if let Some(v) = here.attr(name) {
+                    return Some(v);
+                }
+                let link = here.attr("href").or_else(|| here.attr("xlink:href"));
+                let id = link.and_then(|h| h.strip_prefix('#'))?;
+                from = self.named(id).map(|at| self.dom().nodes[at].el);
+            }
+            None
+        };
         let view = self.view;
         let coord = |name: &str, fallback: f32| {
             let of = match name {
@@ -324,7 +365,7 @@ impl Reader<'_, '_> {
                 "y1" | "y2" | "cy" => view.1,
                 _ => slant(view),
             };
-            el.attr(name).map(|v| {
+            said(name).map(|v| {
                 let v = v.trim();
                 match v.strip_suffix('%') {
                     Some(p) => p.parse::<f32>().unwrap_or(0.0) / 100.0 * of,
@@ -416,7 +457,7 @@ impl Reader<'_, '_> {
         made
     }
 
-    fn add(&mut self, outline: Rc<Outline>, by: Matrix, style: &Style, look: &Look) {
+    fn add(&mut self, at: usize, outline: Rc<Outline>, by: Matrix, style: &Style, look: &Look) {
         if style.hidden || outline.0.is_empty() || self.shapes.len() >= MOST_SHAPES {
             return;
         }
@@ -425,6 +466,29 @@ impl Reader<'_, '_> {
             return;
         };
         self.maker.steps_left.set(left);
+        let mut style = style.clone();
+        let own_long = self.dom().nodes[at].el.attr("pathlength");
+        let own_long = own_long.and_then(|v| v.trim().parse::<f32>().ok());
+        if let Some(own_long) = own_long.filter(|v| *v > 0.0 && !style.pen.dashes.is_empty()) {
+            // Its dashes are counted as if it were so long.
+            let long: f32 = outline
+                .straight(Matrix::default(), 1.0)
+                .iter()
+                .map(|(spots, closed)| {
+                    let back = spots.first().filter(|_| *closed);
+                    let each = spots.iter().skip(1).chain(back).zip(spots);
+                    each.map(|(b, a)| {
+                        zelqa_draw::sqrt((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1))
+                    })
+                    .sum::<f32>()
+                })
+                .sum();
+            let k = long / own_long;
+            style.pen.from *= k;
+            for dash in &mut style.pen.dashes {
+                *dash *= k;
+            }
+        }
         let named = |color: &Color| match color {
             Color::Named(id, _) => self.gradient(id, look, 0),
             _ => None,
@@ -433,7 +497,7 @@ impl Reader<'_, '_> {
         self.shapes.push(Shape {
             outline,
             by,
-            style: style.clone(),
+            style,
             fill,
             stroke,
         });
@@ -453,7 +517,7 @@ impl Reader<'_, '_> {
             _ => {}
         }
         let (look, style) = self.style(at, parent, from);
-        if look.display == Display::None {
+        if look.display == Display::None || style.gone {
             return;
         }
         let by = match el.attr("transform").and_then(Matrix::read) {
@@ -461,7 +525,15 @@ impl Reader<'_, '_> {
             None => by,
         };
         let view = self.view;
+        let rem = self.maker.window.rem;
         let value = |name: &str| {
+            let letters = |unit: &str, of: f32| {
+                let v = el.attr(name)?.trim().strip_suffix(unit)?.trim();
+                v.parse::<f32>().ok().map(|n| n * of)
+            };
+            if let Some(size) = letters("rem", rem).or_else(|| letters("em", look.px)) {
+                return size;
+            }
             let of = match name {
                 "x" | "cx" | "x1" | "x2" | "width" | "rx" => view.0,
                 "y" | "cy" | "y1" | "y2" | "height" | "ry" => view.1,
@@ -472,7 +544,7 @@ impl Reader<'_, '_> {
         match el.tag.as_str() {
             "path" => {
                 let outline = self.outline(at, || Outline::read(el.attr("d").unwrap_or("")));
-                self.add(outline, by, &style, &look);
+                self.add(at, outline, by, &style, &look);
             }
             "rect" => {
                 let (rx, ry) = (el.attr("rx"), el.attr("ry"));
@@ -484,12 +556,12 @@ impl Reader<'_, '_> {
                     value("height"),
                     round,
                 ));
-                self.add(outline, by, &style, &look);
+                self.add(at, outline, by, &style, &look);
             }
             "circle" => {
                 let r = value("r");
                 let outline = Rc::new(Outline::ellipse((value("cx"), value("cy")), r, r));
-                self.add(outline, by, &style, &look);
+                self.add(at, outline, by, &style, &look);
             }
             "ellipse" => {
                 let outline = Rc::new(Outline::ellipse(
@@ -497,7 +569,7 @@ impl Reader<'_, '_> {
                     value("rx"),
                     value("ry"),
                 ));
-                self.add(outline, by, &style, &look);
+                self.add(at, outline, by, &style, &look);
             }
             "line" => {
                 let mut outline = Outline::default();
@@ -510,12 +582,12 @@ impl Reader<'_, '_> {
                 // A line has nothing to fill.
                 let mut style = style.clone();
                 style.fill = Color::None;
-                self.add(Rc::new(outline), by, &style, &look);
+                self.add(at, Rc::new(outline), by, &style, &look);
             }
             "polyline" | "polygon" => {
                 let text = el.attr("points").unwrap_or("");
                 let outline = self.outline(at, || Outline::points(text, el.tag == "polygon"));
-                self.add(outline, by, &style, &look);
+                self.add(at, outline, by, &style, &look);
             }
             "use" => {
                 let link = el.attr("href").or_else(|| el.attr("xlink:href"));
@@ -588,7 +660,7 @@ impl Reader<'_, '_> {
 }
 
 /// Reads the drawing of `<svg>` element `at`, which looks like `look`.
-pub fn read(maker: &Maker<'_>, at: usize, look: &Look) -> Drawing {
+pub fn read(maker: &Maker<'_>, at: usize, look: &Look, shown: (f32, f32)) -> Drawing {
     let el = maker.dom.nodes[at].el;
     let ratio = el.attr("preserveaspectratio").unwrap_or("").trim();
     let part = |name: &str| {
@@ -600,24 +672,8 @@ pub fn read(maker: &Maker<'_>, at: usize, look: &Look) -> Drawing {
             0.5
         }
     };
-    let own = |name: &str| {
-        el.attr(name)
-            .map(|v| length(Some(v), 0.0))
-            .filter(|v| *v > 0.0)
-    };
-    // Without one of those it is the measure of the box, in pixels.
-    let boxed = |len: &Len, said: Option<f32>, share: f32, fallback: f32| match len {
-        Len::Sum(px, 0.0) => *px,
-        Len::Sum(px, part) => px + part * share / 100.0,
-        _ => said.unwrap_or(fallback),
-    };
-    let view = match view_box(el) {
-        Some([.., w, h]) => (w, h),
-        None => (
-            boxed(&look.width, own("width"), maker.window.wide, 300.0),
-            boxed(&look.height, own("height"), 150.0, 150.0),
-        ),
-    };
+    // Without a viewBox its measure is that of the box it is shown in.
+    let view = view_box(el).map_or(shown, |[.., w, h]| (w, h));
     let mut reader = Reader {
         maker,
         shapes: Vec::new(),
@@ -711,29 +767,41 @@ impl Drawing {
             let lines = shape.outline.straight(by, 1.0);
             let s = &shape.style;
             let bounds = shape.outline.bounds();
-            // What it may cover of the sheet, and every corner it has.
-            let around = lines
-                .iter()
-                .flat_map(|c| &c.0)
-                .fold(None, |b: Option<[f32; 4]>, p| {
-                    let b = b.unwrap_or([p.0, p.1, p.0, p.1]);
-                    Some([b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)])
-                });
-            let wide = s.pen.wide * by.size();
-            let cost = around.map_or(0, |[x0, y0, x1, y1]| {
-                let across = (x1 + wide).min(w as f32) - (x0 - wide).max(0.0);
-                let down = (y1 + wide).min(h as f32) - (y0 - wide).max(0.0);
-                (across.max(0.0) * down.max(0.0)) as u64
-            });
             let spots: u64 = lines.iter().map(|c| c.0.len() as u64).sum();
-            let cost = cost + spots * 64;
-            work = work.saturating_add(cost);
-            if work > MOST_WORK || cost > *left {
-                break;
-            }
-            *left -= cost;
+            // What a fill or a stroke goes over: its box, and each side on every row.
+            let price = |all: &[Vec<(f32, f32)>]| {
+                let mut around = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+                let mut rows = 0.0f32;
+                for piece in all {
+                    let next = piece.iter().skip(1).chain(piece.first());
+                    for (a, b) in piece.iter().zip(next) {
+                        let (top, low) = (a.1.min(b.1).max(0.0), a.1.max(b.1).min(h as f32));
+                        rows += (low - top).max(0.0);
+                        around = [
+                            around[0].min(a.0),
+                            around[1].min(a.1),
+                            around[2].max(a.0),
+                            around[3].max(a.1),
+                        ];
+                    }
+                }
+                let across = around[2].min(w as f32) - around[0].max(0.0);
+                let down = around[3].min(h as f32) - around[1].max(0.0);
+                (across.max(0.0) * down.max(0.0)) as u64 + (rows as u64).saturating_mul(64)
+            };
+            let mut spend = |cost: u64| {
+                work = work.saturating_add(cost);
+                if work > MOST_WORK || cost > *left {
+                    return false;
+                }
+                *left -= cost;
+                true
+            };
             if let Some(paint) = inked(&s.fill, shape.fill.as_ref(), bounds, by) {
                 let all: Vec<_> = lines.iter().map(|c| c.0.clone()).collect();
+                if !spend(price(&all)) {
+                    break;
+                }
                 let how = if s.odd { Fill::Odd } else { Fill::Round };
                 sheet.fill(&all, how, &paint, s.fill_part * s.seen, None);
             }
@@ -745,7 +813,20 @@ impl Drawing {
                 for d in &mut pen.dashes {
                     *d *= size;
                 }
+                // A wide round stroke has many corners at every spot of its line.
+                let round = pen.cap == Cap::Round || pen.join == Join::Round;
+                let each = if round {
+                    16 + (pen.wide as u64).min(180)
+                } else {
+                    8
+                };
+                if spots.saturating_mul(each) > MOST_CORNERS {
+                    break;
+                }
                 let all = pen.along(&lines, 1.0);
+                if !spend(price(&all)) {
+                    break;
+                }
                 sheet.fill(&all, Fill::Round, &paint, s.stroke_part * s.seen, None);
             }
         }

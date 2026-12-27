@@ -11,7 +11,7 @@ use core::cell::{Cell, RefCell};
 use zelqa_gfx::{FP, TextFace, Typeface};
 
 use super::dom::{Child, Dom};
-use super::drawing::{self, Drawing};
+use super::drawing;
 use super::letters::{Fonts, Lettering};
 use super::look::{Counts, Display, Letters, Look, Piece, Sign, Spaces, Window, family, looked};
 use super::pictures::{Pictures, source};
@@ -189,7 +189,7 @@ pub struct Maker<'a> {
     pub fonts: &'a Rc<Fonts>,
     pub pictures: &'a Pictures,
     /// The drawings of the page, by the place of their `<svg>`.
-    pub drawings: &'a RefCell<BTreeMap<usize, Rc<Drawing>>>,
+    pub drawings: &'a RefCell<BTreeMap<usize, Rc<Look>>>,
     /// The elements by their `id`, found out when a drawing first asks.
     pub ids: RefCell<Option<BTreeMap<String, usize>>>,
     /// The outlines of drawings read so far, and how many steps more there may be.
@@ -480,8 +480,8 @@ impl Maker<'_> {
     #[inline(never)]
     fn drawn_picture(&self, at: usize, mut look: Rc<Look>, link: Option<usize>, out: &mut Vec<Bx>) {
         let el = self.dom.nodes[at].el;
-        let drawing = drawing::read(self, at, &look);
-        self.drawings.borrow_mut().insert(at, Rc::new(drawing));
+        // What is in it is read when it is known how large it is shown.
+        self.drawings.borrow_mut().insert(at, look.clone());
         let own = Rc::make_mut(&mut look);
         if own.display == Display::Inline {
             own.display = Display::InlineBlock;

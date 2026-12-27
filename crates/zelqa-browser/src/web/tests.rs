@@ -3081,3 +3081,97 @@ fn the_outlines_of_a_page_are_held_once_and_have_an_end() {
     assert_eq!(count(&drawn("", &last, (20, 40)), 0x0000ff), 81);
     assert_eq!(count(&drawn("", &(body + &last), (20, 40)), 0x0000ff), 0);
 }
+
+#[test]
+fn hidden_parts_and_colours_said_by_the_element_are_heeded() {
+    let body = "<svg width=30 height=10 color='#00f' style='display:block'>\
+        <rect width=10 height=10 fill=currentColor />\
+        <rect x=10 width=10 height=10 fill='#f00' display=none />\
+        <g visibility=hidden><rect x=20 width=10 height=10 fill='#f00' /></g></svg>";
+    let px = drawn("", body, (30, 10));
+    assert_eq!((count(&px, 0x0000ff), count(&px, 0xff0000)), (100, 0));
+}
+
+#[test]
+fn shares_of_a_drawing_without_a_view_box_are_of_the_box_it_is_shown_in() {
+    let body = "<div style='width:100px'><svg width='100%' height=10 style='display:block'><rect width=50% height=10 fill='#00f'/></svg></div>";
+    assert_eq!(count(&drawn("", body, (300, 10)), 0x0000ff), 500);
+    let body = "<p style='font-size:10px;margin:0'><svg width=40 height=30 style='display:block'><rect width=3em height=2em fill='#00f'/></svg></p>";
+    assert_eq!(count(&drawn("", body, (40, 30)), 0x0000ff), 600);
+}
+
+#[test]
+fn a_used_shape_is_placed_and_a_sliced_drawing_covers_its_box() {
+    let body = "<svg width=10 height=10 style='display:block'><defs><rect id=r width=2 height=2 fill='#00f'/></defs><use href=#r x=4 y=6 /></svg>";
+    let px = drawn("", body, (10, 10));
+    assert_eq!(px[6 * 10 + 4], 0x0000ff);
+    assert_eq!(count(&px, 0x0000ff), 4);
+    let body = "<svg viewBox='0 0 20 10' width=10 height=10 preserveAspectRatio='xMinYMin slice' style='display:block'><rect width=10 height=10 fill='#00f'/></svg>";
+    assert_eq!(count(&drawn("", body, (10, 10)), 0x0000ff), 100);
+}
+
+#[test]
+fn a_ring_is_as_long_as_it_says_and_gradients_take_their_direction_from_others() {
+    let ring = |length: &str| {
+        let body = format!(
+            "<svg width=40 height=40 style='display:block'><circle cx=20 cy=20 r=15 fill=none stroke='#000' stroke-width=4 {length} stroke-dasharray='75 100'/></svg>"
+        );
+        drawn("", &body, (40, 40))
+            .iter()
+            .filter(|&&p| p & 255 < 128)
+            .count()
+    };
+    let (whole, part) = (ring("pathLength=75"), ring("pathLength=100"));
+    assert!((part * 100 / whole).abs_diff(75) <= 3, "{part} of {whole}");
+    let body = "<svg width=10 height=10 style='display:block'><defs><linearGradient id=a><stop offset=0 stop-color='#000'/><stop offset=1 stop-color='#fff'/></linearGradient>\
+        <linearGradient id=b href=#a x2=0 y2=1></linearGradient><linearGradient id=c href=#b></linearGradient></defs><rect width=10 height=10 fill='url(#c)'/></svg>";
+    let px = drawn("", body, (10, 10));
+    assert!(
+        (px[5] & 255) < 40 && (px[95] & 255) > 215,
+        "{:06x} {:06x}",
+        px[5],
+        px[95]
+    );
+}
+
+#[test]
+fn drawing_that_costs_too_much_stops() {
+    let zigzag = " L1600 1600 L0 1600 L1600 0".repeat(12_000);
+    let body = format!(
+        "<svg width=1600 height=1600 style='display:block'><path fill=none stroke='#f00' stroke-width=800 stroke-linejoin=round d='M0 0{zigzag}'/></svg>"
+    );
+    let start = Instant::now();
+    drawn("", &body, (1600, 100));
+    let limit = if cfg!(debug_assertions) { 40 } else { 4 };
+    assert!(start.elapsed().as_secs() < limit, "{:?}", start.elapsed());
+    // An ordinary large illustration is drawn to its end.
+    let waves: String = (0..40)
+        .map(|n| {
+            format!(
+                "<path d='M0 {y}Q600 {y} 1200 {y}V800H0z' fill='#{n:02x}0000'/>",
+                y = 10 + n * 4
+            )
+        })
+        .collect();
+    let body = format!(
+        "<svg width=1200 height=800 style='display:block'>{waves}<rect x=0 y=0 width=10 height=10 fill='#00f'/></svg>"
+    );
+    assert_eq!(count(&drawn("", &body, (1200, 40)), 0x0000ff), 100);
+}
+
+#[test]
+fn each_limit_of_the_work_of_a_drawing_holds_by_itself() {
+    let after = "<rect width=1 height=1 fill='#00f'/>";
+    // Many large shapes: the work of going over them.
+    let many = "<rect width=1600 height=1600 fill='#f00'/>".repeat(100);
+    let body = format!(
+        "<svg width=1600 height=1600 style='display:block'>{many}<rect width=10 height=10 fill='#00f'/></svg>"
+    );
+    assert_eq!(count(&drawn("", &body, (1600, 20)), 0x0000ff), 0);
+    // A wide round stroke of many spots, though it covers hardly anything.
+    let zigzag = " L1 1 L0 1".repeat(1300);
+    let body = format!(
+        "<svg width=1 height=1 style='display:block'><path fill=none stroke='#f00' stroke-width=800 stroke-linejoin=round d='M0 0{zigzag}'/>{after}</svg>"
+    );
+    assert_eq!(count(&drawn("", &body, (120, 4)), 0x0000ff), 0);
+}
