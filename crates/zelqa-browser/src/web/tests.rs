@@ -4005,3 +4005,22 @@ fn a_form_of_an_old_page_is_sent_in_its_letters() {
     );
     assert_eq!(sent("", "accept-charset='iso-8859-1'"), old);
 }
+
+#[test]
+fn z_index_means_nothing_to_a_box_that_stands_where_it_falls() {
+    // As on a page of picture tiles: what is in a tile says it lies behind, but it is
+    // not placed, so it is painted over the white of the box around it.
+    let body = "<div style='position:relative;z-index:15'><div style='background:#ffffff;padding:10px'>\
+        <div style='width:40px;height:40px;background:#fe0000;z-index:-1'></div></div></div>";
+    assert_eq!(painted(&page("", body))(30, 30), (0xfe, 0, 0));
+    // Placed, or laid out by a flex box, it does lie behind the white.
+    let placed = body.replace("z-index:-1", "z-index:-1;position:relative");
+    let laid = body.replace("padding:10px", "padding:10px;display:flex");
+    for behind in [placed, laid] {
+        assert_eq!(
+            painted(&page("", &behind))(30, 30),
+            (0xff, 0xff, 0xff),
+            "{behind}"
+        );
+    }
+}

@@ -850,9 +850,16 @@ impl<'a> Painter<'a> {
                 if floats(kid) != *which || *part == Part::None {
                     continue;
                 }
+                // `z-index` counts for a box that is placed, or laid out by a flex or
+                // grid box; on any other it says nothing.
+                let lays = frag.look.as_ref().is_some_and(|l| {
+                    use super::look::Display::{Flex, Grid, InlineFlex, InlineGrid};
+                    matches!(l.display, Flex | InlineFlex | Grid | InlineGrid)
+                });
                 let layer = kid.look.as_ref().and_then(|l| {
-                    let placed = l.position != Position::Normal || l.layer.is_some();
-                    placed.then(|| l.layer.unwrap_or(0))
+                    let placed = l.position != Position::Normal;
+                    let z = l.layer.filter(|_| placed || lays);
+                    (placed || z.is_some()).then(|| z.unwrap_or(0))
                 });
                 match layer {
                     Some(_) if *part == Part::Grounds => {}
