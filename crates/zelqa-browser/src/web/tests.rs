@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use super::dom::Dom;
+use super::fields::Fields;
+use super::out::show_filled;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
@@ -3366,4 +3369,95 @@ fn drawings_fade_with_what_they_stand_in_and_flat_gradients_have_their_other_col
     assert_eq!(seen, Some(128));
     let body = "<svg width=40 height=10 style='display:block'><linearGradient id=g><stop offset=0 stop-color='#000'/></linearGradient><line x1=0 y1=5 x2=40 y2=5 stroke='url(#g) #f00' stroke-width=4 /></svg>";
     assert_eq!(count(&drawn("", body, (40, 10)), 0xff0000), 160);
+}
+
+/// The page of `body` with what has been done to its fields.
+fn typed(body: &str, do_to: impl FnOnce(&Dom<'_>, &mut Fields)) -> (Shown, Vec<u32>) {
+    let html = format!("<html><body>{body}</body></html>");
+    let root = parse_page(&html).root;
+    let mut fields = Fields::default();
+    do_to(&Dom::new(&root), &mut fields);
+    let mut sheets = Sheets::default();
+    sheets.add("body { margin: 0 }");
+    let (fonts, pictures) = (Rc::default(), Pictures::default());
+    let shown = show_filled(&root, &sheets, (&fonts, &pictures, &fields), 200, 100);
+    let mut px = vec![0x00ff_ffffu32; 200 * 100];
+    let mut canvas = zelqa_gfx::Canvas::new(&mut px, 200, 100).expect("a canvas");
+    let palette = zelqa_design::Appearance::Light.palette();
+    let whole = PxRect::new(0, 0, 200, 100);
+    let white = Color::rgb(255, 255, 255);
+    crate::render::paint_at(
+        &mut canvas,
+        &shown.layout,
+        palette,
+        white,
+        ((0, 0), 1),
+        whole,
+        |_| None,
+    );
+    (shown, px)
+}
+
+/// The place in `dom` of the control called `name`.
+fn called(dom: &Dom<'_>, name: &str) -> usize {
+    let found = dom
+        .nodes
+        .iter()
+        .position(|n| n.el.attr("name") == Some(name));
+    found.expect(name)
+}
+
+#[test]
+fn fields_are_boxes_of_their_size_which_the_page_may_style() {
+    let body = "<input name=a><br><input name=b style='width:80px;height:30px;background:#0000fe;border:0'>";
+    let (shown, px) = typed(body, |_, _| {});
+    let rects: Vec<PxRect> = shown.layout.interactive.iter().map(|i| i.rect).collect();
+    assert_eq!((rects[0].w, rects[0].h), (186, 20));
+    assert_eq!((rects[1].w, rects[1].h), (84, 32));
+    assert!(count(&px, 0x0000fe) > 2200);
+}
+
+#[test]
+fn the_caret_stands_where_the_next_letter_goes_also_in_a_full_line() {
+    let body = "<input name=a value='iiiiiiii' style='color:#fe0000;border:0;width:100px'>";
+    let caret = |at: usize, text: &str| {
+        let (_, px) = typed(body, |dom, fields| {
+            let a = called(dom, "a");
+            assert!(fields.write(a, text.to_string()));
+            fields.focus = Some((a, at));
+        });
+        // The column with most of the colour, which the stroke is all of.
+        let of = |x: usize| (0..100).filter(|y| px[y * 200 + x] == 0xfe0000).count();
+        (0..200).max_by_key(|&x| of(x)).filter(|&x| of(x) >= 12)
+    };
+    let start = caret(0, "iiiiiiii").expect("a caret");
+    let end = caret(8, "iiiiiiii").expect("a caret");
+    assert!(start < 8 && end > start + 10, "{start} {end}");
+    let long = "a".repeat(60);
+    let last = caret(60, &long).expect("a caret in a full line");
+    assert!(last > 70 && last < 100, "{last}");
+}
+
+#[test]
+fn what_is_sent_is_as_the_form_says() {
+    let body = "<form action='/a?x=1' method=GET id=f><fieldset disabled><input name=no value=1></fieldset>\
+        <input name=yes value='æ &=%'><input type=radio name=r value=1 checked><input type=radio name=r value=2>\
+        <input type=checkbox name=c value=v checked><input value=nameless>\
+        <select name=s><optgroup><option>a</option><option selected value=2>b</option></optgroup></select>\
+        <textarea name=t>\nfirst\nsecond</textarea><button name=go value=1>Go</button>\
+        <button name=other value=2 formaction=/b formmethod=post>Other</button></form>\
+        <input name=outside form=f value=o><input name=lost value=l>";
+    let root = parse_page(&format!("<html><body>{body}</body></html>")).root;
+    let dom = Dom::new(&root);
+    let fields = Fields::default();
+    let sent = fields.send(&dom, called(&dom, "yes")).expect("sent");
+    assert_eq!((sent.action.as_str(), sent.post), ("/a?x=1", false));
+    assert_eq!(
+        sent.body,
+        "yes=%C3%A6+%26%3D%25&r=1&c=v&s=2&t=first%0D%0Asecond&go=1&outside=o"
+    );
+    let other = fields.send(&dom, called(&dom, "other")).expect("sent");
+    assert_eq!((other.action.as_str(), other.post), ("/b", true));
+    assert!(other.body.contains("other=2") && !other.body.contains("go="));
+    assert_eq!(fields.send(&dom, called(&dom, "lost")), None);
 }

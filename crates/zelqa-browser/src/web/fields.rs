@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The fields of a page's forms: what has been written and chosen in them, and what is
+//! sent when one is submitted. Elements are known by their place in the [`Dom`].
+
+use alloc::collections::BTreeMap;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use super::dom::Dom;
+use crate::html::Element;
+
+/// The longest text a field takes, and the most that is sent, in bytes.
+pub const MOST_WRITTEN: usize = 16 * 1024;
+const MOST_SENT: usize = 64 * 1024;
+
+/// What a control is, as far as the user is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    /// A line to write in; `true` when its letters are hidden.
+    Line(bool),
+    Area,
+    Tick,
+    Radio,
+    Choice,
+    Submit,
+    Reset,
+    /// A button that does nothing without script.
+    Plain,
+    Hidden,
+}
+
+/// Which control `el` is, if it is one.
+pub fn control(el: &Element) -> Option<Control> {
+    let kind = el.attr("type").unwrap_or("").to_ascii_lowercase();
+    Some(match el.tag.as_str() {
+        "textarea" => Control::Area,
+        "select" => Control::Choice,
+        "button" => match kind.as_str() {
+            "button" => Control::Plain,
+            "reset" => Control::Reset,
+            _ => Control::Submit,
+        },
+        "input" => match kind.as_str() {
+            "hidden" => Control::Hidden,
+            "checkbox" => Control::Tick,
+            "radio" => Control::Radio,
+            "submit" | "image" => Control::Submit,
+            "reset" => Control::Reset,
+            "button" | "file" => Control::Plain,
+            "password" => Control::Line(true),
+            _ => Control::Line(false),
+        },
+        _ => return None,
+    })
+}
+
+/// What the user has done to the fields. What is not here is as the page says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fields {
+    written: BTreeMap<usize, String>,
+    ticked: BTreeMap<usize, bool>,
+    chosen: BTreeMap<usize, usize>,
+    /// The field that has the keyboard, and the byte of its text the caret is before.
+    pub focus: Option<(usize, usize)>,
+}
+
+/// Where a form goes when it is submitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sending {
+    /// As the page writes it; empty is the page's own address.
+    pub action: String,
+    pub post: bool,
+    /// The fields, as `application/x-www-form-urlencoded`.
+    pub body: String,
+}
+
+impl Fields {
+    /// The text of the line or area at `at`.
+    pub fn text(&self, dom: &Dom<'_>, at: usize) -> String {
+        if let Some(written) = self.written.get(&at) {
+            return written.clone();
+        }
+        let el = dom.nodes[at].el;
+        if el.tag == "textarea" {
+            let said = el.text();
+            said.strip_prefix('\n').unwrap_or(&said).to_string()
+        } else {
+            el.attr("value").unwrap_or("").replace(['\r', '\n'], "")
+        }
+    }
+
+    /// Writes `text` at `at`; `false` when it is too long.
+    pub fn write(&mut self, at: usize, text: String) -> bool {
+        let fits = text.len() <= MOST_WRITTEN && self.written.len() < 256;
+        if fits || self.written.contains_key(&at) && text.len() <= MOST_WRITTEN {
+            self.written.insert(at, text);
+            return true;
+        }
+        false
+    }
+
+    pub fn is_ticked(&self, dom: &Dom<'_>, at: usize) -> bool {
+        let said = || dom.nodes[at].el.attr("checked").is_some();
+        self.ticked.get(&at).copied().unwrap_or_else(said)
+    }
+
+    /// A press on the box or radio button at `at`.
+    pub fn press(&mut self, dom: &Dom<'_>, at: usize) {
+        match control(dom.nodes[at].el) {
+            Some(Control::Tick) => {
+                let now = self.is_ticked(dom, at);
+                self.ticked.insert(at, !now);
+            }
+            Some(Control::Radio) => {
+                // Only one of those of a name in a form is chosen.
+                let name = dom.nodes[at].el.attr("name");
+                let form = form_of(dom, at);
+                for other in 0..dom.nodes.len() {
+                    let el = dom.nodes[other].el;
+                    if control(el) == Some(Control::Radio)
+                        && name.is_some()
+                        && el.attr("name") == name
+                        && form_of(dom, other) == form
+                    {
+                        self.ticked.insert(other, false);
+                    }
+                }
+                self.ticked.insert(at, true);
+            }
+            _ => {}
+        }
+    }
+
+    /// Which of the choices of the `<select>` at `at` is taken.
+    pub fn choice(&self, dom: &Dom<'_>, at: usize) -> Option<usize> {
+        let all = options(dom, at);
+        if let Some(&chosen) = self.chosen.get(&at) {
+            return (chosen < all.len()).then_some(chosen);
+        }
+        let said = all
+            .iter()
+            .position(|&o| dom.nodes[o].el.attr("selected").is_some());
+        said.or((!all.is_empty()).then_some(0))
+    }
+
+    /// Takes the choice `steps` further on, round to the first after the last.
+    pub fn step(&mut self, dom: &Dom<'_>, at: usize, steps: isize) {
+        let all = options(dom, at).len() as isize;
+        if all > 0 {
+            let now = self.choice(dom, at).unwrap_or(0) as isize;
+            self.chosen
+                .insert(at, (now + steps).rem_euclid(all) as usize);
+        }
+    }
+
+    /// Puts all in the form of `at` back to what the page says.
+    pub fn reset(&mut self, dom: &Dom<'_>, at: usize) {
+        let Some(form) = form_of(dom, at) else {
+            return;
+        };
+        for at in 0..dom.nodes.len() {
+            if form_of(dom, at) == Some(form) {
+                self.written.remove(&at);
+                self.ticked.remove(&at);
+                self.chosen.remove(&at);
+            }
+        }
+    }
+
+    /// What goes off when the control at `by` submits its form; nothing when it is in
+    /// none, or the form closes a dialog only.
+    pub fn send(&self, dom: &Dom<'_>, by: usize) -> Option<Sending> {
+        let form = form_of(dom, by)?;
+        let presser = dom.nodes[by].el;
+        let pressed = control(presser) == Some(Control::Submit);
+        // One button that submits is what Enter in a line presses.
+        let button = match pressed {
+            true => Some(by),
+            false => (0..dom.nodes.len()).find(|&at| {
+                control(dom.nodes[at].el) == Some(Control::Submit) && form_of(dom, at) == Some(form)
+            }),
+        };
+        let of_form = dom.nodes[form].el;
+        let said = |name: &str, own: &str| {
+            let button = button.and_then(|at| dom.nodes[at].el.attr(own));
+            button.or_else(|| of_form.attr(name)).unwrap_or("")
+        };
+        let method = said("method", "formmethod").to_ascii_lowercase();
+        if method == "dialog" {
+            return None;
+        }
+        let mut body = String::new();
+        for at in 0..dom.nodes.len() {
+            let el = dom.nodes[at].el;
+            let (Some(kind), Some(name)) = (control(el), el.attr("name")) else {
+                continue;
+            };
+            if name.is_empty() || disabled(dom, at) || form_of(dom, at) != Some(form) {
+                continue;
+            }
+            let value = match kind {
+                Control::Line(_) | Control::Area => self.text(dom, at),
+                Control::Hidden => el.attr("value").unwrap_or("").to_string(),
+                Control::Tick | Control::Radio if self.is_ticked(dom, at) => {
+                    el.attr("value").unwrap_or("on").to_string()
+                }
+                Control::Choice => match self.choice(dom, at) {
+                    Some(n) => value_of(dom, options(dom, at)[n]),
+                    None => continue,
+                },
+                Control::Submit if button == Some(at) => el.attr("value").unwrap_or("").to_string(),
+                _ => continue,
+            };
+            if body.len() + 3 * (name.len() + value.len()) > MOST_SENT {
+                return None;
+            }
+            if !body.is_empty() {
+                body.push('&');
+            }
+            encode(name, &mut body);
+            body.push('=');
+            encode(&value, &mut body);
+        }
+        Some(Sending {
+            action: said("action", "formaction").trim().to_string(),
+            post: method == "post",
+            body,
+        })
+    }
+}
+
+/// The form the element at `at` belongs to.
+pub fn form_of(dom: &Dom<'_>, at: usize) -> Option<usize> {
+    if let Some(named) = dom.nodes[at].el.attr("form") {
+        return dom
+            .nodes
+            .iter()
+            .position(|n| n.el.tag == "form" && n.el.attr("id") == Some(named));
+    }
+    let mut up = dom.nodes[at].parent;
+    while let Some(p) = up {
+        if dom.nodes[p].el.tag == "form" {
+            return Some(p);
+        }
+        up = dom.nodes[p].parent;
+    }
+    None
+}
+
+/// Whether it may not be used, by itself or by the set of fields it is in.
+pub fn disabled(dom: &Dom<'_>, at: usize) -> bool {
+    if dom.nodes[at].el.attr("disabled").is_some() {
+        return true;
+    }
+    let mut up = dom.nodes[at].parent;
+    while let Some(p) = up {
+        let el = dom.nodes[p].el;
+        if el.tag == "fieldset" && el.attr("disabled").is_some() {
+            return true;
+        }
+        up = dom.nodes[p].parent;
+    }
+    false
+}
+
+/// The `<option>`s of the `<select>` at `at`.
+pub fn options(dom: &Dom<'_>, at: usize) -> Vec<usize> {
+    let all = dom.within(at);
+    all.filter(|&o| dom.nodes[o].el.tag == "option").collect()
+}
+
+/// What an `<option>` is called.
+pub fn label_of(dom: &Dom<'_>, at: usize) -> String {
+    let el = dom.nodes[at].el;
+    let text = el
+        .attr("label")
+        .map_or_else(|| el.text(), ToString::to_string);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn value_of(dom: &Dom<'_>, option: usize) -> String {
+    let said = dom.nodes[option].el.attr("value");
+    said.map_or_else(|| label_of(dom, option), ToString::to_string)
+}
+
+fn encode(text: &str, out: &mut String) {
+    let mut before = 0;
+    for b in text.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                out.push(char::from(b));
+            }
+            b' ' => out.push('+'),
+            // Lines end the same way whatever they were written with.
+            b'\n' if before != b'\r' => out.push_str("%0D%0A"),
+            _ => {
+                let hex = |n: u8| char::from(b"0123456789ABCDEF"[usize::from(n)]);
+                out.push('%');
+                out.push(hex(b >> 4));
+                out.push(hex(b & 15));
+            }
+        }
+        before = b;
+    }
+}

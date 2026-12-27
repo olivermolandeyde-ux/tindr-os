@@ -8,6 +8,7 @@ use crate::layout::{Arrange, Layout, inside, style_of};
 use crate::package;
 use crate::paint::{self, CHOICE_H, FIELD_PAD, Scene, bar_of, list_of, range};
 use crate::tree::{Kind, Look, event, prop};
+use crate::web::{Did, Stop};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -347,6 +348,16 @@ impl App {
 
     /// Takes in a new picture from the app, if one has come.
     fn settle(&mut self) {
+        // A field on a page loses the keyboard when something else gets it.
+        for n in &self.host.tree.nodes {
+            if let Some(page) = &n.page
+                && self.focus != Some(n.id)
+                && page.writing().is_some()
+            {
+                page.blur();
+                self.stale = true;
+            }
+        }
         // A page that has got its style has another shape.
         if core::mem::take(&mut self.host.restyled) && !self.host.changed {
             self.arrange();
@@ -797,6 +808,10 @@ impl App {
             if let Some(on) = self.link_at(i, x, y) {
                 self.link = Some((id, on));
                 self.grab = Some(Grab::Link(id, on));
+            } else if let Some((page, _)) = self.page_at(i) {
+                page.blur();
+                self.link = None;
+                self.stale = true;
             }
             return;
         }
@@ -1521,8 +1536,8 @@ impl App {
         let (r, k, id) = (self.layout.rects[i], self.size.2, self.id(i));
         let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
         let (x, y) = ((x - r.x).div_euclid(k), (y - r.y + gone).div_euclid(k));
-        let links = page.links(width);
-        links.iter().position(|l| l.0.contains(x, y))
+        let stops = page.stops(width);
+        stops.iter().position(|l| l.0.contains(x, y))
     }
 
     /// Tells the app that link `on` of the page in node `id` was followed.
@@ -1530,9 +1545,14 @@ impl App {
         let Some((page, width)) = self.host.tree.find(id).and_then(|i| self.page_at(i)) else {
             return;
         };
-        let links = page.links(width);
-        let Some((_, href)) = links.get(on) else {
-            return;
+        let stops = page.stops(width);
+        let href = match stops.get(on) {
+            Some((_, Stop::Link(href))) => href,
+            Some(&(_, Stop::Field(at))) => {
+                let did = page.press(at);
+                return self.did(id, did);
+            }
+            None => return,
         };
         if let Some(y) = page.place(href, width) {
             self.scroll_to(id, y * self.size.2);
@@ -1540,6 +1560,19 @@ impl App {
         } else if let Some(url) = page.lead(href) {
             self.returning = false;
             self.tell_text(id, event::LINK, &url);
+        }
+    }
+
+    /// Takes on what came of something done to a field of the page in node `id`.
+    fn did(&mut self, id: i32, did: Did) {
+        match did {
+            Did::Nothing => {}
+            Did::Changed => self.stale = true,
+            Did::Sent { url, body } => {
+                self.returning = false;
+                self.host.sending = body.map(|body| (url.clone(), body));
+                self.tell_text(id, event::LINK, &url);
+            }
         }
     }
 
@@ -1551,6 +1584,26 @@ impl App {
         let (id, r, k) = (self.id(i), self.layout.rects[i], self.size.2);
         let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
         let on = self.link.filter(|l| l.0 == id).map(|l| l.1);
+        if let Some(did) = page.key(key) {
+            self.did(id, did);
+            self.show_field(&page, width, id, r);
+            return true;
+        }
+        let at_field = || {
+            let stops = page.stops(width);
+            match on.and_then(|on| stops.get(on)) {
+                Some(&(_, Stop::Field(at))) => Some(at),
+                _ => None,
+            }
+        };
+        if key == Key::Char(' ')
+            && self.by_keys
+            && let Some(at) = at_field()
+        {
+            let did = page.press(at);
+            self.did(id, did);
+            return true;
+        }
         let to = match key {
             Key::Up => gone - 40 * k,
             Key::Down => gone + 40 * k,
@@ -1567,7 +1620,7 @@ impl App {
             }
             Key::Tab => {
                 // Through the links, and past the last one on to what comes after.
-                let links = page.links(width);
+                let links = page.stops(width);
                 let next = match (on, mods.shift) {
                     (None, false) => Some(0),
                     (None, true) => links.len().checked_sub(1),
@@ -1575,12 +1628,19 @@ impl App {
                     (Some(on), true) => on.checked_sub(1),
                 };
                 let Some((next, link)) = next.and_then(|n| Some((n, links.get(n)?))) else {
+                    page.blur();
                     self.link = None;
                     return false;
                 };
                 self.link = Some((id, next));
                 self.by_keys = true;
                 self.stale = true;
+                match link.1 {
+                    Stop::Field(at) => {
+                        page.enter(at);
+                    }
+                    Stop::Link(_) => page.blur(),
+                }
                 let (top, foot) = (link.0.y * k, (link.0.y + link.0.h) * k);
                 if top < gone {
                     self.scroll_to(id, top - 8 * k);
@@ -1594,6 +1654,25 @@ impl App {
         self.scroll_to(id, to);
         self.stale = true;
         true
+    }
+
+    /// Scrolls so that the field that is written in is seen.
+    fn show_field(&mut self, page: &crate::web::Page, width: i32, id: i32, r: Rect) {
+        let Some(at) = page.writing() else {
+            return;
+        };
+        let stops = page.stops(width);
+        let Some((rect, _)) = stops.iter().find(|s| s.1 == Stop::Field(at)) else {
+            return;
+        };
+        let k = self.size.2;
+        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+        let (top, foot) = (rect.y * k, (rect.y + rect.h) * k);
+        if top < gone {
+            self.scroll_to(id, top - 8 * k);
+        } else if foot > gone + r.h {
+            self.scroll_to(id, foot - r.h + 8 * k);
+        }
     }
 
     fn next_focus(&mut self, back: bool) {

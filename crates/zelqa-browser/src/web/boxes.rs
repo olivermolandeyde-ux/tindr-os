@@ -12,11 +12,15 @@ use zelqa_gfx::{FP, TextFace, Typeface};
 
 use super::dom::{Child, Dom};
 use super::drawing;
+use super::fields::{self, Control, Fields};
 use super::letters::{Fonts, Lettering};
-use super::look::{Counts, Display, Letters, Look, Piece, Sign, Spaces, Window, family, looked};
+use super::look::{
+    Counts, Display, Letters, LineHeight, Look, Piece, Sign, Spaces, Window, family, looked,
+};
 use super::pictures::{Pictures, source};
 use super::sheet::{Beside, Holding, Sheets, declarations};
-use super::value::Len;
+use super::value::{Ink, Len};
+use crate::html::Element;
 use crate::layout::{Fine, font_style};
 use zelqa_draw::Outline;
 
@@ -171,13 +175,23 @@ center { text-align: center } center table, div[align=center] table, td[align=ce
 center > table, center > div, div[align=center] > table, div[align=center] > div,
 td[align=center] > table { margin-left: auto; margin-right: auto } mark { background: #ffef7a; color: #000 }
 fieldset { border: 1px solid #bbb; padding: 8px 12px; margin: 0 }
-button { display: inline-block; box-sizing: border-box; padding: 4px 12px; border: 1px solid #aaa; border-radius: 6px;
-  background: #efefef; color: #000; text-align: center; font-size: 14px }
+button { display: inline-block; box-sizing: border-box; padding: 1px 6px; border: 1px solid #767676; border-radius: 3px;
+  background: #efefef; color: #000; text-align: center; font-size: 13.333px; line-height: normal }
 summary::before { content: ''; display: inline-block; margin-right: 7px;
   border: 4px solid transparent; border-left: 7px solid; border-right-width: 0 }
 details[open] > summary::before { margin-right: 6px; border: 4px solid transparent; border-top: 7px solid;
   border-bottom-width: 0 }
 [hidden] { display: none }
+input, textarea, select { display: inline-block; border: 1px solid #767676; border-radius: 3px;
+  background: #fff; color: #000; font-size: 13.333px; font-weight: normal; text-align: start; text-indent: 0;
+  line-height: normal; padding: 1px 2px; overflow: hidden; white-space: nowrap }
+textarea { padding: 2px; white-space: pre-wrap; font-family: monospace }
+select { box-sizing: border-box; padding: 1px 18px 1px 4px }
+input[type=submit], input[type=button], input[type=reset], input[type=file], input[type=image] { padding: 1px 6px;
+  box-sizing: border-box; background: #efefef; text-align: center }
+input[type=checkbox], input[type=radio] { box-sizing: border-box; padding: 0; margin: 3px 3px 3px 4px }
+input[type=radio] { border-radius: 50% }
+input[type=hidden] { display: none }
 ";
 
 #[derive(Debug)]
@@ -188,6 +202,8 @@ pub struct Maker<'a> {
     pub holding: &'a Holding,
     pub fonts: &'a Rc<Fonts>,
     pub pictures: &'a Pictures,
+    /// What has been written and chosen in its fields.
+    pub fields: &'a Fields,
     /// The drawings of the page, by the place of their `<svg>`.
     pub drawings: &'a RefCell<BTreeMap<usize, Rc<Look>>>,
     /// The elements by their `id`, found out when a drawing first asks.
@@ -300,6 +316,10 @@ impl Maker<'_> {
         }
         if el.tag == "svg" {
             self.drawn_picture(at, look, link, out);
+            return;
+        }
+        if let Some(kind) = fields::control(el).filter(|_| el.tag != "button") {
+            self.control(at, kind, look, link, out);
             return;
         }
         if el.tag == "br" {
@@ -519,6 +539,187 @@ impl Maker<'_> {
         out.push(made);
     }
 
+    /// A field of a form: a box like any other, which the page may style, holding what
+    /// is written or chosen in it.
+    #[inline(never)]
+    fn control(
+        &self,
+        at: usize,
+        kind: Control,
+        mut look: Rc<Look>,
+        link: Option<usize>,
+        out: &mut Vec<Bx>,
+    ) {
+        if kind == Control::Hidden {
+            return;
+        }
+        let el = self.dom.nodes[at].el;
+        let own = Rc::make_mut(&mut look);
+        if own.display == Display::Inline {
+            own.display = Display::InlineBlock;
+        }
+        let edge = |own: &Look, n: usize| own.padding[n].size(None).unwrap_or(0) + own.border[n];
+        let down = if own.border_box {
+            edge(own, 0) + edge(own, 2)
+        } else {
+            0
+        };
+        let across = if own.border_box {
+            edge(own, 1) + edge(own, 3)
+        } else {
+            0
+        };
+        let said = |name: &str, or: f32| {
+            let v = el.attr(name).and_then(|v| v.trim().parse::<f32>().ok());
+            v.filter(|v| *v >= 1.0).unwrap_or(or).min(200.0)
+        };
+        let mut line = own.line_height().max(1);
+        let px = own.px;
+        let mut kids = Vec::new();
+        match kind {
+            Control::Tick | Control::Radio => {
+                if own.width.is_auto() {
+                    own.width = Len::px(13.0);
+                }
+                if own.height.is_auto() {
+                    own.height = Len::px(13.0);
+                }
+            }
+            _ => {
+                let rows = if kind == Control::Area {
+                    said("rows", 2.0)
+                } else {
+                    1.0
+                };
+                if own.width.is_auto() {
+                    let letters = match kind {
+                        Control::Line(_) => Some(said("size", 20.0) * 0.675),
+                        // With the room a bar to scroll it by takes.
+                        Control::Area => Some(said("cols", 20.0) * 0.6 + 15.0 / px.max(1.0)),
+                        _ => None,
+                    };
+                    if let Some(ems) = letters {
+                        own.width = Len::px(ems * px + across as f32);
+                    }
+                }
+                // What is written in one line stands in the middle of a high field.
+                if let Some(high) = own.height.size(None)
+                    && kind != Control::Area
+                {
+                    line = (high - down).max(1);
+                }
+                let least = (line * rows as i32 + down) as f32;
+                if own.height.is_auto() && own.least[1].size(None).unwrap_or(0) < least as i32 {
+                    own.least[1] = Len::px(least);
+                }
+            }
+        }
+        let mut text = own.child();
+        text.line = LineHeight::Px(line as f32);
+        match kind {
+            Control::Line(hidden) => self.one_line(at, hidden, own, text, across, &mut kids),
+            Control::Area => {
+                text.spaces = Spaces::Kept;
+                let value = self.fields.text(self.dom, at);
+                match self.caret(at, &value) {
+                    Some(caret) => {
+                        let text = Rc::new(text);
+                        kids.push(words(&value[..caret], &text, None));
+                        kids.push(caret_box(&text));
+                        kids.push(words(&value[caret..], &text, None));
+                    }
+                    None if value.is_empty() => {
+                        hint(el, text, &mut kids);
+                    }
+                    None => kids.push(words(&value, &Rc::new(text), None)),
+                }
+            }
+            Control::Choice => {
+                let all = fields::options(self.dom, at);
+                let chosen = self.fields.choice(self.dom, at);
+                let label = chosen.map_or_else(String::new, |n| fields::label_of(self.dom, all[n]));
+                kids.push(words(&unbroken(&label), &Rc::new(text), None));
+            }
+            Control::Submit | Control::Reset | Control::Plain => {
+                let otherwise = match (kind, el.attr("type")) {
+                    (Control::Reset, _) => "Nullstill",
+                    (_, Some("file")) => "Velg fil",
+                    (Control::Plain, _) => "",
+                    _ => "Send inn",
+                };
+                let label = el.attr("value").or(el.attr("alt")).unwrap_or(otherwise);
+                kids.push(words(&unbroken(label), &Rc::new(text), None));
+            }
+            Control::Tick | Control::Radio | Control::Hidden => {}
+        }
+        let mut made = finished(look, kids, link);
+        made.at = Some(at);
+        out.push(made);
+    }
+
+    /// The byte of `value` the caret is before, when the field at `at` has the keyboard.
+    fn caret(&self, at: usize, value: &str) -> Option<usize> {
+        let (_, mut caret) = self.fields.focus.filter(|f| f.0 == at)?;
+        caret = caret.min(value.len());
+        while !value.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        Some(caret)
+    }
+
+    /// What is in a line: only as much of it as there is room for, so that it never
+    /// goes over into another, and so that the caret is seen.
+    fn one_line(
+        &self,
+        at: usize,
+        hidden: bool,
+        own: &Look,
+        mut text: Look,
+        across: i32,
+        kids: &mut Vec<Bx>,
+    ) {
+        text.spaces = Spaces::NoWrap;
+        let value = self.fields.text(self.dom, at);
+        let caret = self.caret(at, &value);
+        if value.is_empty() && caret.is_none() {
+            hint(self.dom.nodes[at].el, text, kids);
+            return;
+        }
+        let dots = |part: &str| match hidden {
+            true => part.chars().map(|_| '•').collect(),
+            false => unbroken(part),
+        };
+        // Where its width is not known before the page is laid out, about a line.
+        let room = own.width.size(None).map_or(300, |w| (w - across).max(8)) * FP;
+        let split = caret.unwrap_or(0);
+        let (mut before, mut after) = (dots(&value[..split]), dots(&value[split..]));
+        let mut used = wide(&before, &text);
+        while used > room - FP && !before.is_empty() {
+            let first = before.chars().next().map_or(0, char::len_utf8);
+            let gone: String = before.drain(..first).collect();
+            used -= wide(&gone, &text);
+        }
+        let mut kept = 0;
+        for c in after.chars() {
+            used += wide(c.encode_utf8(&mut [0; 4]), &text);
+            if used > room {
+                break;
+            }
+            kept += c.len_utf8();
+        }
+        after.truncate(kept);
+        let text = Rc::new(text);
+        if !before.is_empty() {
+            kids.push(words(&before, &text, None));
+        }
+        if caret.is_some() {
+            kids.push(caret_box(&text));
+        }
+        if !after.is_empty() {
+            kids.push(words(&after, &text, None));
+        }
+    }
+
     fn followed_by_noscript(&self, at: usize) -> bool {
         let Some(parent) = self.dom.nodes[at].parent else {
             return false;
@@ -730,6 +931,37 @@ impl Maker<'_> {
 }
 
 #[inline(never)]
+/// The words a field shows while nothing is written in it.
+fn hint(el: &Element, mut look: Look, kids: &mut Vec<Bx>) {
+    let said = el.attr("placeholder").unwrap_or("");
+    if !said.trim().is_empty() {
+        look.ink = Ink::rgba(117, 117, 117, 255);
+        let said = match look.spaces {
+            Spaces::NoWrap => unbroken(said),
+            _ => said.to_string(),
+        };
+        kids.push(words(&said, &Rc::new(look), None));
+    }
+}
+
+/// `text` as one piece, with every space kept.
+fn unbroken(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_whitespace() { '\u{a0}' } else { c })
+        .collect()
+}
+
+/// The stroke that shows where the next letter goes.
+fn caret_box(text: &Look) -> Bx {
+    let mut look = text.child();
+    look.display = Display::InlineBlock;
+    look.width = Len::px(1.0);
+    look.height = Len::px(text.px);
+    look.margin[1] = Len::px(-1.0);
+    look.paper = text.ink;
+    Bx::new(Rc::new(look), Kind::Box, Vec::new(), None)
+}
+
 fn child_of(look: &Look) -> Rc<Look> {
     Rc::new(look.child())
 }

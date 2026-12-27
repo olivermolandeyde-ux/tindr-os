@@ -26,7 +26,9 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
 10. [ ] Bilder og skjemaer. PNG, JPEG og SVG-tegninger i siden vises (inntil 64 bilder og 24 MiB per side);
     progressiv JPEG, bilder over 3,7 megapiksler, `object-position`, i SVG: tekst, klipp, masker, mønstre, filtre, pilhoder (`marker`), `fx`/`fy`, ikonsett i egne filer (`use` mot en annen fil), `overflow: visible` på `<svg>`, `rx` sagt i CSS, bakgrunnsbilder og
     `spreadMethod` (gjennomsiktighet på en gruppe legges på hver form for seg); EXIF-rotasjon (mobilbilder kan stå på siden), nedskalering av store bilder
-    (gallerier kan nå grensen) og skjemaer gjenstår.
+    (gallerier kan nå grensen) Skjemaer virker: tekstfelt, passord, tekstområde,
+    avkryssing, radioknapper, valg, send og nullstill, med GET og POST. Mangler: nedtrekksliste
+    (klikk går til neste valg), klikk på etiketten, lim inn, markering i felt, infokapsler.
 11. [ ] Surfy på Olivers server.
 12. [ ] Skript (JavaScript).
 13. [ ] Én samlet prøve på HP-en, med Wi-Fi-passordet husket over omstart.

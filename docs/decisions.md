@@ -2755,3 +2755,16 @@ assertions in `xtask` (`image`, `ab-image-boot`, the host test) and in `zelqa-up
 removed; sizes are still printed and everything else those tests check stays. What still
 bounds the system is the A/B layout: each slot is 32 MiB, to be enlarged when it no longer
 fits. A model for an assistant belongs in a file of its own, read when it is wanted.
+
+## 2026-12-27: skjemaer i Nettside
+
+Nettside kan nå skrive i og sende skjemaer. Testen som krevde beskjeden «Skjemaene på
+siden kan ikke brukes ennå» er byttet til å kreve at feltene vises: oppførselen den
+beskrev er borte.
+
+POST uten å endre Varde-kontrakten: verten husker hva som skal sendes, og neste henting
+appen gjør til samme adresse, sendes som POST. Appen får bare adressen, som for en lenke.
+Alternativene var en ny hendelse i kontrakten (mer å avtale med Varde) eller å la verten
+hente siden selv (da mister appen historikken). En henting av en annen adresse kaster
+dataene.
+

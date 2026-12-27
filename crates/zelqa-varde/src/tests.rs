@@ -45,6 +45,8 @@ struct Disk {
     pages: BTreeMap<String, (u16, String)>,
     /// Every address asked for, in order.
     fetches: Vec<String>,
+    /// What was sent along with a request: its method, address, headers and body.
+    sent: Vec<WebRequest>,
     /// What the servers say the kind of their answers is; nothing when empty.
     kind: String,
     /// The one address that never answers.
@@ -65,6 +67,9 @@ const SKRIFT: &[u8] = include_bytes!("../../zelqa-woff/testdata/glider.woff2");
 impl System for Machine {
     fn fetch(&mut self, request: WebRequest) -> Option<u32> {
         let mut disk = self.0.borrow_mut();
+        if request.method != "GET" || !request.body.is_empty() {
+            disk.sent.push(request.clone());
+        }
         disk.fetches.push(request.url);
         u32::try_from(disk.fetches.len() - 1).ok()
     }
@@ -5070,17 +5075,14 @@ fn a_page_goes_to_the_edge_unless_there_is_a_scroll_bar_beside_it() {
 }
 
 #[test]
-fn fields_that_cannot_be_used_are_not_drawn_and_that_is_said() {
+fn fields_are_drawn_and_hidden_ones_are_not() {
     let b = shown(
         "<input type=hidden name=a value=b><input type=password><select><option>Valg</select>\
          <button>Trykk</button><p>5 &hearts; &szlig;</p>",
     );
     let all = page_text(&b);
-    assert!(
-        all.contains("Skjemaene på siden kan ikke brukes ennå."),
-        "{all}"
-    );
-    assert!(all.contains("Trykk") && all.contains("5 ♥ ß") && !all.contains("Valg"));
+    assert!(!all.contains("ikke brukes"), "{all}");
+    assert!(all.contains("Trykk") && all.contains("5 ♥ ß") && all.contains("Valg"));
     let only_hidden = shown("<input type=hidden><p>tekst</p>");
     assert_eq!(page_text(&only_hidden), "tekst");
 }
@@ -6612,4 +6614,177 @@ fn pictures_there_is_no_room_for_are_not_unpacked_and_those_in_the_page_come_a_f
         .filter(|p| matches!(p, Paint::Picture { .. }));
     assert_eq!(places.count(), 10);
     assert!(halfway, "all unpacked in one go");
+}
+
+const SKJEMA: &str = "http://fjell.no/skjema";
+
+const FELTER: &str = "<title>Skjema</title><form action='/sok'>\
+    <input name=q placeholder='Hva leter du etter'><input type=hidden name=h value=1>\
+    <p><input type=checkbox name=c> <input type=radio name=r value=a checked> \
+    <input type=radio name=r value=b></p>\
+    <p><select name=s><option value=x>Ekte</option><option>Annet valg</option></select></p>\
+    <textarea name=t></textarea><p><input type=password name=p></p>\
+    <input type=submit value='Finn det'> <input type=reset></form>\
+    <form action='inn#topp' method=post><input name=bruker><button>Logg inn</button></form>";
+
+fn skjema() -> Bench {
+    let mut b = nett();
+    {
+        let mut disk = b.machine.0.borrow_mut();
+        disk.pages.insert(SKJEMA.into(), (200, FELTER.into()));
+        disk.pages
+            .insert("http://fjell.no/inn".into(), (200, "<p>Inne</p>".into()));
+    }
+    visit(&mut b, SKJEMA);
+    b
+}
+
+/// Presses the `n`th thing that can be pressed on the page.
+fn tap(b: &mut Bench, n: usize) {
+    let i = b.first(Kind::Web);
+    let r = b.app.layout.rects[i];
+    let page = b.nodes()[i].page.as_ref().expect("a page");
+    let at = page.stops(page_wide(b, i))[n].0;
+    let gone = b.app.scrolled.iter().find(|s| s.0 == b.nodes()[i].id);
+    let gone = gone.map_or(0, |s| s.1);
+    b.click_at((r.x + at.x + at.w / 2, r.y + at.y + at.h / 2 - gone));
+    settle(b);
+    assert_eq!(b.app.stopped(), None);
+}
+
+fn last_fetch(b: &Bench) -> String {
+    let disk = b.machine.0.borrow();
+    disk.fetches.last().cloned().unwrap_or_default()
+}
+
+#[test]
+fn a_search_form_is_written_in_and_sent_by_enter() {
+    let mut b = skjema();
+    let all = page_text(&b);
+    for seen in [
+        "Hva leter du etter",
+        "Ekte",
+        "Finn det",
+        "Nullstill",
+        "Logg inn",
+    ] {
+        assert!(all.contains(seen), "{seen}: {all}");
+    }
+    assert!(!all.contains("ikke brukes"), "{all}");
+    tap(&mut b, 0);
+    assert!(!page_text(&b).contains("Hva leter du etter"));
+    b.write("blå bær & co");
+    b.key(Key::Left);
+    b.key(Key::Left);
+    b.key(Key::Backspace);
+    b.write("+");
+    b.key(Key::End);
+    b.write("!x");
+    b.key(Key::Backspace);
+    settle(&mut b);
+    let all = page_text(&b).replace('\u{a0}', " ");
+    assert!(all.contains("blå bær &+co!"), "{all}");
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(
+        last_fetch(&b),
+        "http://fjell.no/sok?q=bl%C3%A5+b%C3%A6r+%26%2Bco%21&h=1&r=a&s=x&t=&p="
+    );
+    assert!(b.machine.0.borrow().sent.is_empty());
+}
+
+#[test]
+fn ticks_choices_areas_and_hidden_letters_go_along_and_reset_takes_them_back() {
+    let mut b = skjema();
+    // The box, the second radio button, the choice.
+    tap(&mut b, 1);
+    tap(&mut b, 3);
+    tap(&mut b, 4);
+    assert!(page_text(&b).replace('\u{a0}', " ").contains("Annet valg"));
+    tap(&mut b, 5);
+    b.write("en");
+    b.key(Key::Enter);
+    b.write("to");
+    tap(&mut b, 6);
+    b.write("hemmelig");
+    let all = page_text(&b);
+    assert!(
+        !all.contains("hemmelig") && all.contains("••••••••"),
+        "{all}"
+    );
+    tap(&mut b, 7);
+    assert_eq!(
+        last_fetch(&b),
+        "http://fjell.no/sok?q=&h=1&c=on&r=b&s=Annet+valg&t=en%0D%0Ato&p=hemmelig"
+    );
+    let mut b = skjema();
+    tap(&mut b, 0);
+    b.write("borte");
+    tap(&mut b, 1);
+    tap(&mut b, 3);
+    tap(&mut b, 4);
+    tap(&mut b, 8);
+    tap(&mut b, 7);
+    assert_eq!(last_fetch(&b), "http://fjell.no/sok?q=&h=1&r=a&s=x&t=&p=");
+}
+
+#[test]
+fn a_form_that_posts_sends_its_fields_apart_from_the_address_and_only_once() {
+    let mut b = skjema();
+    tap(&mut b, 9);
+    b.write("kari nordmann");
+    tap(&mut b, 10);
+    assert!(page_text(&b).contains("Inne"), "{}", page_text(&b));
+    {
+        let disk = b.machine.0.borrow();
+        let [sent] = disk.sent.as_slice() else {
+            panic!("{:?}", disk.sent);
+        };
+        assert_eq!(
+            (sent.method.as_str(), sent.url.as_str()),
+            ("POST", "http://fjell.no/inn")
+        );
+        assert_eq!(sent.body, b"bruker=kari+nordmann");
+        let form = "application/x-www-form-urlencoded".to_string();
+        assert!(sent.headers.contains(&("Content-Type".to_string(), form)));
+    }
+    // Fetched again it is only asked for.
+    press(&mut b, "tegn:oppdater");
+    assert_eq!(b.machine.0.borrow().sent.len(), 1);
+}
+
+#[test]
+fn the_keyboard_alone_reaches_the_fields_and_leaves_them() {
+    let mut b = skjema();
+    b.key(Key::Tab);
+    b.write("vei");
+    b.key(Key::Tab);
+    // On the box now: a space ticks it, and writes in no field.
+    b.write(" ");
+    b.key(Key::Tab);
+    b.key(Key::Tab);
+    b.key(Key::Tab);
+    // The choice.
+    b.write(" ");
+    b.key(Key::Tab);
+    b.write("x");
+    b.key(Key::Tab);
+    b.key(Key::Tab);
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(
+        last_fetch(&b),
+        "http://fjell.no/sok?q=vei&h=1&c=on&r=a&s=Annet+valg&t=x&p="
+    );
+    // A press beside the fields lets go of them.
+    let mut b = skjema();
+    tap(&mut b, 0);
+    b.write("a");
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.ctrl('a');
+    b.write("fjell.no/annen");
+    assert_eq!(b.field_text(), "fjell.no/annen");
+    let i = b.first(Kind::Web);
+    assert_eq!(b.nodes()[i].page.as_ref().unwrap().writing(), None);
 }

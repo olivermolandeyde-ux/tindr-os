@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `Nettside` (node kind 18): a page drawn by ZELQA's own engine. It runs no script and
-//! sends no form. The style sheets it names are fetched by the host and given to it; a
-//! link that is followed is only told to the app.
+//! `Nettside` (node kind 18): a page drawn by ZELQA's own engine. It runs no script.
+//! The style sheets it names are fetched by the host and given to it; a link that is
+//! followed, and a form that is sent, is only told to the app.
 
 use alloc::format;
 use alloc::rc::Rc;
@@ -12,12 +12,16 @@ use zelqa_browser::html::{Document, Element, MAX_PAGE_NODES, Node, parse_page};
 use zelqa_browser::layout::{
     Action, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, text_width,
 };
+use zelqa_browser::web::dom::Dom;
+use zelqa_browser::web::fields::{self, Control, Fields, Sending};
 use zelqa_browser::web::letters::{Fonts, Name};
-use zelqa_browser::web::out::{Shown, show_with};
+use zelqa_browser::web::out::{Shown, show_filled};
 use zelqa_browser::web::pictures::{Pictures, Pix};
 use zelqa_browser::web::sheet::Sheets;
 use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
 use zelqa_gfx::TextFace;
+
+use crate::app::Key;
 
 /// The most style text of a page that is read, and the most sheets it may name.
 const MAX_STYLE: usize = 4 * 1024 * 1024;
@@ -38,6 +42,27 @@ struct Said {
 /// A page laid out: the width and height it was for, its parts, and its paper.
 type Laid = ((i32, i32), Rc<Layout>, Option<Color>);
 
+/// What can be pressed on a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Stop {
+    Link(String),
+    /// A field, by its place in the page.
+    Field(usize),
+}
+
+/// What came of something done to a field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Did {
+    Nothing,
+    /// The page looks otherwise.
+    Changed,
+    /// A form was sent: where to, and what goes along when it is not in the address.
+    Sent {
+        url: String,
+        body: Option<String>,
+    },
+}
+
 /// One page, as long as the app shows the same content from the same address.
 #[derive(Debug)]
 pub struct Page {
@@ -55,6 +80,8 @@ pub struct Page {
     fonts: Rc<Fonts>,
     /// Its pictures, likewise.
     pictures: Pictures,
+    /// What has been written and chosen in its fields.
+    fields: RefCell<Fields>,
     /// The page waits for its style before it is shown, so that it does not jump.
     waits: Cell<bool>,
     /// How high the part of it that is seen is, in CSS pixels.
@@ -87,17 +114,13 @@ impl Page {
         });
         let mut said = Vec::new();
         take_styles(&doc.root, &base, &mut said);
-        let mut forms = false;
-        arrange(&mut doc.root, false, &mut forms);
+        arrange(&mut doc.root);
         let count = nodes_of(&doc.root);
         let onward = sent_on(&doc.root);
         give_a_body(&mut doc.root);
         if let Some(body) = doc.root.find_tag_mut("body") {
             if count >= MAX_PAGE_NODES - 1 {
                 body.children.push(paragraph(CUT));
-            } else if forms {
-                body.children
-                    .push(paragraph("Skjemaene på siden kan ikke brukes ennå."));
             } else if let Some(to) = onward.filter(|_| words(&body.text_shown()).is_empty()) {
                 body.children.push(Node::Element(Element {
                     tag: "a".to_string(),
@@ -122,6 +145,7 @@ impl Page {
             sheets: RefCell::new(None),
             fonts: Rc::default(),
             pictures: Pictures::default(),
+            fields: RefCell::default(),
             waits: Cell::new(waits),
             view: Cell::new(700),
             laid: RefCell::new(None),
@@ -313,10 +337,10 @@ impl Page {
         if self.waits.get() {
             return (Rc::new(Layout::default()), None);
         }
-        let shown = show_with(
+        let shown = show_filled(
             &self.doc.root,
             &self.sheets(),
-            (&self.fonts, &self.pictures),
+            (&self.fonts, &self.pictures, &self.fields.borrow()),
             width,
             size.1,
         );
@@ -354,6 +378,7 @@ impl Page {
     }
 
     /// The links of the page laid out `width` wide, in the order they are read.
+    #[cfg(test)]
     pub(crate) fn links(&self, width: i32) -> Vec<(PxRect, String)> {
         let laid = self.laid(width);
         let links = laid.interactive.iter().filter_map(|i| match &i.action {
@@ -361,6 +386,157 @@ impl Page {
             _ => None,
         });
         links.collect()
+    }
+
+    /// All that can be pressed, in the order it is read: links and fields.
+    pub(crate) fn stops(&self, width: i32) -> Vec<(PxRect, Stop)> {
+        let laid = self.laid(width);
+        let mut all: Vec<(PxRect, Stop)> = Vec::new();
+        for i in &laid.interactive {
+            let stop = match &i.action {
+                Action::Link { href } => Stop::Link(href.clone()),
+                Action::TextInput { id } | Action::Checkbox { id } | Action::Button { id } => {
+                    let Ok(at) = id.parse() else {
+                        continue;
+                    };
+                    Stop::Field(at)
+                }
+            };
+            all.push((i.rect, stop));
+        }
+        all
+    }
+
+    fn changed(&self) -> Did {
+        *self.laid.borrow_mut() = None;
+        Did::Changed
+    }
+
+    /// The field that is written in, if any.
+    pub(crate) fn writing(&self) -> Option<usize> {
+        self.fields.borrow().focus.map(|f| f.0)
+    }
+
+    /// No field has the keyboard any more.
+    pub(crate) fn blur(&self) {
+        let had = self.fields.borrow_mut().focus.take();
+        if had.is_some() {
+            self.changed();
+        }
+    }
+
+    /// Gives the field at `at` the keyboard, when it is one to write in.
+    pub(crate) fn enter(&self, at: usize) -> Did {
+        let dom = Dom::new(&self.doc.root);
+        let kind = dom.nodes.get(at).and_then(|n| fields::control(n.el));
+        if !matches!(kind, Some(Control::Line(_) | Control::Area)) {
+            self.blur();
+            return Did::Changed;
+        }
+        let mut held = self.fields.borrow_mut();
+        let end = held.text(&dom, at).len();
+        held.focus = Some((at, end));
+        drop(held);
+        self.changed()
+    }
+
+    /// A press on the field at `at`.
+    pub(crate) fn press(&self, at: usize) -> Did {
+        let dom = Dom::new(&self.doc.root);
+        if at >= dom.nodes.len() || fields::disabled(&dom, at) {
+            return Did::Nothing;
+        }
+        let kind = fields::control(dom.nodes[at].el);
+        if matches!(kind, Some(Control::Line(_) | Control::Area)) {
+            return self.enter(at);
+        }
+        self.blur();
+        let mut held = self.fields.borrow_mut();
+        match kind {
+            Some(Control::Tick | Control::Radio) => held.press(&dom, at),
+            Some(Control::Choice) => held.step(&dom, at, 1),
+            Some(Control::Reset) => held.reset(&dom, at),
+            Some(Control::Submit) => {
+                let sending = held.send(&dom, at);
+                return sending.map_or(Did::Nothing, |s| self.sent(s));
+            }
+            _ => return Did::Nothing,
+        }
+        drop(held);
+        self.changed()
+    }
+
+    /// A key for the field that is written in; `None` when it is not for the field.
+    pub(crate) fn key(&self, key: Key) -> Option<Did> {
+        let at = self.writing()?;
+        let dom = Dom::new(&self.doc.root);
+        let area = dom.nodes[at].el.tag == "textarea";
+        let mut held = self.fields.borrow_mut();
+        let mut text = held.text(&dom, at);
+        let mut caret = held.focus.map_or(0, |f| f.1).min(text.len());
+        while !text.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        let before = text[..caret].chars().next_back().map_or(0, char::len_utf8);
+        let after = text[caret..].chars().next().map_or(0, char::len_utf8);
+        let mut put = None;
+        match key {
+            Key::Char(c) if !c.is_control() => put = Some(c),
+            Key::Enter if area => put = Some('\n'),
+            Key::Enter => {
+                let sending = held.send(&dom, at);
+                drop(held);
+                return Some(sending.map_or(Did::Nothing, |s| self.sent(s)));
+            }
+            Key::Backspace => {
+                text.drain(caret - before..caret);
+                caret -= before;
+            }
+            Key::Delete => {
+                text.drain(caret..caret + after);
+            }
+            Key::Left => caret -= before,
+            Key::Right => caret += after,
+            Key::Home => caret = 0,
+            Key::End => caret = text.len(),
+            _ => return None,
+        }
+        if let Some(c) = put {
+            text.insert(caret, c);
+            caret += c.len_utf8();
+        }
+        if held.write(at, text) {
+            held.focus = Some((at, caret));
+        }
+        drop(held);
+        Some(self.changed())
+    }
+
+    /// Where what a form sends goes. Only to the web.
+    fn sent(&self, sending: Sending) -> Did {
+        let Sending { action, post, body } = sending;
+        let to = match action.is_empty() {
+            true => Some(self.address.clone()),
+            false => {
+                let base = zelqa_fetch::Url::parse(&self.base);
+                base.and_then(|base| base.join(&action)).map(|u| u.text())
+            }
+        };
+        let Some(mut url) = to.filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        else {
+            return Did::Nothing;
+        };
+        url.truncate(url.find('#').unwrap_or(url.len()));
+        if post {
+            return Did::Sent {
+                url,
+                body: Some(body),
+            };
+        }
+        url.truncate(url.find('?').unwrap_or(url.len()));
+        url.push('?');
+        url.push_str(&body);
+        Did::Sent { url, body: None }
     }
 
     /// The full address a link of this page leads to. A link of another kind, as
@@ -504,34 +680,19 @@ fn paragraph(text: &str) -> Node {
     element("p", alloc::vec![Node::Text(text.to_string())])
 }
 
-/// Makes the page readable without forms and pictures from the net: a picture stands as
-/// what its page calls it, and fields that could not be used are left out. `linked` is
-/// whether this is inside a link.
-fn arrange(el: &mut Element, linked: bool, forms: &mut bool) {
-    // The line break right after `<pre>` is not part of the text.
-    if el.tag == "pre"
+/// The line break right after `<pre>` or `<textarea>` is not part of the text.
+fn arrange(el: &mut Element) {
+    if matches!(el.tag.as_str(), "pre" | "textarea")
         && let Some(Node::Text(first)) = el.children.first_mut()
         && let Some(rest) = first.strip_prefix('\n').map(str::to_string)
     {
         *first = rest;
     }
-    let linked = linked || el.tag == "a";
-    let mut children = Vec::with_capacity(el.children.len());
-    for mut child in core::mem::take(&mut el.children) {
-        if let Node::Element(inner) = &mut child {
-            match inner.tag.as_str() {
-                "input" | "select" | "textarea" => {
-                    let kind = inner.attr("type").unwrap_or("");
-                    *forms |= !kind.eq_ignore_ascii_case("hidden");
-                    continue;
-                }
-                _ => {}
-            }
-            arrange(inner, linked, forms);
+    for child in &mut el.children {
+        if let Node::Element(inner) = child {
+            arrange(inner);
         }
-        children.push(child);
     }
-    el.children = children;
 }
 
 fn nodes_of(el: &Element) -> usize {

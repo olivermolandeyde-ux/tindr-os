@@ -12,6 +12,7 @@ use zelqa_design::Color;
 use super::boxes::{Bx, Maker, PLAIN, face_of};
 use super::dom::Dom;
 use super::drawing::{self, MOST_PAGE_STEPS};
+use super::fields::{self, Control, Fields};
 use super::flow::{Flow, Frag, Mark};
 use super::letters::Fonts;
 use super::look::{Fit, Look, Position, Window};
@@ -451,6 +452,87 @@ impl<'a> Painter<'a> {
         );
     }
 
+    /// A field that can be used, at `rect`.
+    fn pressable(&mut self, at: usize, rect: PxRect, cut: PxRect) {
+        let Some(kind) = fields::control(self.dom.nodes[at].el) else {
+            return;
+        };
+        let rect = cross(rect, cut);
+        let full = self.layout.interactive.len() >= MAX_INTERACTIVE;
+        if rect.w <= 0 || rect.h <= 0 || full || fields::disabled(self.dom, at) {
+            return;
+        }
+        let id = at.to_string();
+        let action = match kind {
+            Control::Line(_) | Control::Area => Action::TextInput { id },
+            Control::Tick | Control::Radio => Action::Checkbox { id },
+            Control::Hidden => return,
+            _ => Action::Button { id },
+        };
+        self.layout.interactive.push(Interactive { rect, action });
+    }
+
+    /// The tick in a box, the dot of a radio button, the wedge of a choice.
+    fn chosen(&mut self, at: Option<usize>, rect: PxRect, inside: &Inside) {
+        let Some(at) = at else {
+            return;
+        };
+        let fill = |painter: &mut Self, r: PxRect, round: i32, ink: Color| {
+            painter.push(
+                Paint::Box {
+                    rect: r,
+                    round: Round::of([round; 4]),
+                    fill: (ink, 255),
+                    border: [0; 4],
+                    lines: [(ink, 0); 4],
+                    strokes: [Stroke::Solid; 4],
+                },
+                inside,
+            );
+        };
+        let fields = self.maker.fields;
+        let side = rect.w.min(rect.h);
+        let blue = Color::rgb(11, 87, 208);
+        match fields::control(self.dom.nodes[at].el) {
+            Some(Control::Tick) if side >= 8 && fields.is_ticked(self.dom, at) => {
+                fill(self, rect, 2, blue);
+                // Two strokes, of small squares.
+                let dot = (side / 7).max(1);
+                let step = |n: i32| n * side / 12;
+                let along = [
+                    (2, 6),
+                    (3, 7),
+                    (4, 8),
+                    (5, 7),
+                    (6, 6),
+                    (7, 5),
+                    (8, 4),
+                    (9, 3),
+                ];
+                for (x, y) in along {
+                    let r = PxRect::new(rect.x + step(x), rect.y + step(y), dot + 1, dot + 1);
+                    fill(self, r, 0, Color::rgb(255, 255, 255));
+                }
+            }
+            Some(Control::Radio) if side >= 8 && fields.is_ticked(self.dom, at) => {
+                let part = |by: i32| {
+                    PxRect::new(rect.x + by, rect.y + by, rect.w - 2 * by, rect.h - 2 * by)
+                };
+                fill(self, rect, side / 2, blue);
+                fill(self, part(2), side / 2, Color::rgb(255, 255, 255));
+                fill(self, part(4), side / 2, blue);
+            }
+            Some(Control::Choice) if rect.w >= 16 => {
+                let (x, y) = (rect.x + rect.w - 13, rect.y + rect.h / 2 - 2);
+                for row in 0..4 {
+                    let r = PxRect::new(x + row, y + row, 8 - 2 * row, 1);
+                    fill(self, r, 0, Color::rgb(60, 60, 60));
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn link(&mut self, at: usize, rect: PxRect, cut: PxRect) {
         let Some(href) = self.dom.nodes[at].el.attr("href") else {
             return;
@@ -593,6 +675,7 @@ impl<'a> Painter<'a> {
                 self.hollow(look, ground, &inside);
                 self.outline(look, ground, &inside);
                 self.picture(frag, rect, &inside);
+                self.chosen(frag.at, rect, &inside);
             }
             if self.ground.is_none() {
                 self.ground = Some((self.layout.paints.len(), self.cut));
@@ -637,6 +720,9 @@ impl<'a> Painter<'a> {
         if let Some(link) = frag.link.filter(|_| clicked) {
             self.link(link, rect, around.cut);
             linked = true;
+        }
+        if let Some(at) = frag.at.filter(|_| !hidden && part != Part::Grounds) {
+            self.pressable(at, rect, around.cut);
         }
         if part != Part::Grounds {
             for mark in &frag.marks {
@@ -835,6 +921,18 @@ pub fn show_with(
     wide: i32,
     high: i32,
 ) -> Shown {
+    let fields = Fields::default();
+    show_filled(root, sheets, (fonts, pictures, &fields), wide, high)
+}
+
+/// As [`show_with`], with what has been written and chosen in the page's fields.
+pub fn show_filled(
+    root: &Element,
+    sheets: &Sheets,
+    (fonts, pictures, fields): (&Rc<Fonts>, &Pictures, &Fields),
+    wide: i32,
+    high: i32,
+) -> Shown {
     let dom = Dom::new(root);
     let wide = wide.clamp(120, 4000);
     let mut holding = sheets.holding(wide as f32, high.max(200) as f32);
@@ -846,7 +944,7 @@ pub fn show_with(
             pass(
                 &dom,
                 sheets,
-                (fonts, pictures),
+                (fonts, pictures, fields),
                 (wide, high),
                 &holding,
                 Some(&mut boxes),
@@ -859,7 +957,7 @@ pub fn show_with(
     pass(
         &dom,
         sheets,
-        (fonts, pictures),
+        (fonts, pictures, fields),
         (wide, high),
         &holding,
         None,
@@ -884,7 +982,7 @@ fn measured(frag: &Frag<'_>, boxes: &mut Boxes) {
 fn pass(
     dom: &Dom<'_>,
     sheets: &Sheets,
-    (fonts, pictures): (&Rc<Fonts>, &Pictures),
+    (fonts, pictures, fields): (&Rc<Fonts>, &Pictures, &Fields),
     (wide, high): (i32, i32),
     holding: &Holding,
     boxes: Option<&mut Boxes>,
@@ -913,6 +1011,7 @@ fn pass(
         sheets,
         fonts,
         pictures,
+        fields,
         holding,
         window,
         counted: RefCell::default(),

@@ -266,6 +266,8 @@ pub(crate) struct HostState {
     styling: Vec<(Rc<crate::web::Page>, i64)>,
     /// The sheets under way: whose, which of them, and the number of the fetch.
     sheets: Vec<(Rc<crate::web::Page>, Brought, u32)>,
+    /// The form that was just sent: its address and what goes along.
+    pub(crate) sending: Option<(String, String)>,
     /// Pages that have got letters and are put on again when no more are under way.
     lettered: Vec<(Rc<crate::web::Page>, i64)>,
     /// A page has got its style and is to be laid out again.
@@ -364,6 +366,7 @@ impl HostState {
             new_pages: Vec::new(),
             styling: Vec::new(),
             sheets: Vec::new(),
+            sending: None,
             lettered: Vec::new(),
             restyled: false,
         };
@@ -693,7 +696,21 @@ impl HostState {
     }
 
     /// `net_get` and `net_send`: the operation is answered when the web has answered.
-    fn net(&mut self, request: Option<WebRequest>) -> Answer {
+    fn net(&mut self, mut request: Option<WebRequest>) -> Answer {
+        // A form that was sent goes with the app's next request, when that is for its
+        // address: the app only knows where to, as for a link.
+        if let Some((url, body)) = self.sending.take()
+            && let Some(request) = request.as_mut()
+            && request.method == "GET"
+            && request.url == url
+        {
+            request.method = "POST".into();
+            request.headers.push((
+                "Content-Type".into(),
+                "application/x-www-form-urlencoded".into(),
+            ));
+            request.body = body.into_bytes();
+        }
         let Some(request) = request else {
             return self.answer(Err(Status::BadArgument));
         };
