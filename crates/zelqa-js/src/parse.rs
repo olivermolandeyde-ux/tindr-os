@@ -695,6 +695,15 @@ impl Parser<'_, '_> {
                 Ok(Stmt::If(test, Box::new(then), other))
             }
             n::kw_for => self.for_loop(),
+            n::kw_with => {
+                if self.here.strict {
+                    return self.wrong("Strict mode code may not include a with statement");
+                }
+                let name = self.names.of(&alloc::format!("%with{}", self.from));
+                self.go()?;
+                let of = self.in_brackets()?;
+                Ok(Stmt::With(of, self.looped()?, name))
+            }
             n::kw_while => {
                 self.go()?;
                 let test = self.in_brackets()?;

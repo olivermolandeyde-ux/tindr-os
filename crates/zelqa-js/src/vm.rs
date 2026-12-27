@@ -135,6 +135,9 @@ pub enum Job {
 }
 
 /// What the machine asks of the one that runs it.
+/// A list is not made longer than this by what is put far out in it, or by its length.
+const MOST_GAPS: usize = 1 << 22;
+
 pub trait Host {
     /// Milliseconds since 1970.
     fn now(&mut self) -> f64;
@@ -176,7 +179,9 @@ pub struct Vm {
     /// Lists that are being made text of, so that one inside itself ends.
     pub joining: Vec<Id>,
     /// Text put together since the memory was last looked over.
-    pub text_made: usize,
+    pub bytes_made: usize,
+    /// The most bytes that may be held at once.
+    pub room: usize,
 }
 
 impl core::fmt::Debug for Vm {
@@ -224,7 +229,8 @@ impl Vm {
             host,
             unheard: Vec::new(),
             joining: Vec::new(),
-            text_made: 0,
+            bytes_made: 0,
+            room: 256 << 20,
         };
         for name in sym::NAMES {
             vm.syms.push(Symbol {
@@ -339,7 +345,8 @@ impl Vm {
             let at = at as usize;
             if at < all.len() {
                 all[at] = Value::Hole;
-            } else if at < 1 << 26 {
+            } else if at < MOST_GAPS {
+                self.bytes_made += (at - all.len()) * 16;
                 all.resize(at + 1, Value::Hole);
             }
         }
@@ -789,7 +796,9 @@ impl Vm {
     /// Longer lists than fit are not made: what is beyond is not there anyway.
     pub fn set_length(&mut self, id: Id, len: usize) {
         if let Kind::List(all) = &mut self.heap.obj_mut(id).kind {
-            all.resize(len.min(1 << 26), Value::Hole);
+            let len = len.min(MOST_GAPS.max(all.len()));
+            self.bytes_made += len.saturating_sub(all.len()) * 16;
+            all.resize(len, Value::Hole);
         }
     }
 
@@ -1115,7 +1124,7 @@ impl Vm {
         }
         let all = a.join(b);
         // What lies in halves is counted when it is made one, near enough.
-        self.text_made += 48 + a.len().min(b.len());
+        self.bytes_made += 48 + a.len().min(b.len());
         Ok(Value::Str(all))
     }
 
@@ -1390,9 +1399,27 @@ impl Vm {
         self.held_free.push(at);
     }
 
+    /// One step of something long that is not of the script's own steps.
+    pub fn spend(&mut self) -> Res<()> {
+        if self.fuel == 0 {
+            return Err(Fault::Stop("script took too long"));
+        }
+        self.fuel -= 1;
+        self.need(16)
+    }
+
+    /// Whether there is room for so many bytes more; asked before they are taken.
+    pub fn need(&mut self, bytes: usize) -> Res<()> {
+        self.bytes_made = self.bytes_made.saturating_add(bytes);
+        if self.bytes_made.saturating_add(self.heap.bytes) > self.room {
+            return Err(Fault::Stop("script used too much memory"));
+        }
+        Ok(())
+    }
+
     #[inline]
     pub fn is_full(&self) -> bool {
-        self.heap.made >= self.heap.patience || self.text_made > 48 << 20
+        self.heap.made >= self.heap.patience || self.bytes_made > self.room / 4
     }
 
     /// Lets go of what nobody speaks of. Only to be done between steps.
@@ -1440,7 +1467,7 @@ impl Vm {
         p.errors.iter().chain(&p.iters).chain(&p.typed).for_each(|&id| m.id(id));
         self.heap.sweep(m);
         super::lib_more::close_gaps(&mut self.heap);
-        self.text_made = 0;
+        self.bytes_made = 0;
     }
 
     pub fn is_settled(&self, id: Id) -> Option<(State, Value)> {

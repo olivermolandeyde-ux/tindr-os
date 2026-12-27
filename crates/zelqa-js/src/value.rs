@@ -405,6 +405,8 @@ pub struct Heap {
     /// Made since things were last let go, and how many before it is done again.
     pub made: usize,
     pub patience: usize,
+    /// What was held when things were last let go.
+    pub bytes: usize,
 }
 
 /// What is found to be spoken of, whose own words are yet to be heard.
@@ -412,6 +414,8 @@ pub struct Heap {
 pub struct Marker {
     objs: Vec<Id>,
     cells: Vec<u32>,
+    /// What texts and lists take, about.
+    bytes: usize,
 }
 
 impl Marker {
@@ -419,6 +423,7 @@ impl Marker {
         match v {
             Value::Obj(id) => self.objs.push(*id),
             Value::Cell(c) => self.cells.push(*c),
+            Value::Str(text) => self.bytes += text.weight(),
             Value::Pair(p) => {
                 self.see(&p.0);
                 self.see(&p.1);
@@ -546,6 +551,7 @@ impl Heap {
                 self.cell_free.push(at as u32);
             }
         }
+        self.bytes = m.bytes;
         self.made = 0;
         self.patience = (self.live() / 2).max(60_000);
     }
@@ -562,7 +568,11 @@ impl Heap {
                     m.see(&slot.value);
                 }
                 match &obj.kind {
-                    Kind::List(all) | Kind::Arguments(all) => m.all(all),
+                    Kind::List(all) | Kind::Arguments(all) => {
+                        m.bytes += all.capacity() * 16;
+                        m.all(all);
+                    }
+                    Kind::Buffer(b) => m.bytes += b.len(),
                     Kind::Closure(c) => {
                         c.ups.iter().for_each(|&u| m.cell(u));
                         m.id(c.home);
@@ -578,6 +588,7 @@ impl Heap {
                         m.all(&b.2);
                     }
                     Kind::Map(e) | Kind::Set(e) => {
+                        m.bytes += e.all.capacity() * 48;
                         for (k, v) in e.all.iter().flatten() {
                             m.see(k);
                             m.see(v);

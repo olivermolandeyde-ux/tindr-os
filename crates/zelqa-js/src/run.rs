@@ -361,7 +361,14 @@ impl Vm {
         let Aside { mut frame, stack } = *aside;
         frame.base = self.stack.len();
         self.stack.extend(stack);
+        let pc = frame.pc as usize;
+        let passes = matches!(frame.code.ops.get(pc), Some(Op::YieldAll(_)))
+            || (pc > 0 && matches!(frame.code.ops[pc - 1], Op::YieldPass));
         self.frames.push(frame);
+        if started && passes {
+            self.pass_on(wake);
+            return self.go(stop, None);
+        }
         let fault = match wake {
             Wake::Next(v) => {
                 if started {
@@ -376,7 +383,8 @@ impl Vm {
     }
 
     /// Sets the call on top aside, in its generator.
-    fn set_aside(&mut self) {
+    /// `waits`: for something of its own, and not to be asked for more.
+    fn set_aside(&mut self, waits: bool) {
         let Some(mut frame) = self.frames.pop() else {
             return;
         };
@@ -385,7 +393,7 @@ impl Vm {
         let id = frame.gen_id;
         frame.base = 0;
         if let Kind::Generator(g) = &mut self.heap.obj_mut(id).kind {
-            g.running = false;
+            g.running = waits;
             g.aside = Some(Box::new(Aside { frame, stack }));
         }
     }
@@ -556,7 +564,7 @@ impl Vm {
                     if self.is_full() {
                         save!();
                         self.collect();
-                        if self.heap.live() > super::MOST_OBJECTS {
+                        if self.heap.live() > super::MOST_OBJECTS || self.heap.bytes > self.room {
                             return Err(Fault::Stop("script used too much memory"));
                         }
                     }
@@ -744,6 +752,29 @@ impl Vm {
                             },
                         };
                         self.stack.push(v);
+                    }
+                    Op::ToObject => {
+                        let v = self.top(0).clone();
+                        let id = tri!(self.to_obj(&v));
+                        self.give(1, Value::Obj(id));
+                    }
+                    Op::WithGet(name) | Op::WithCall(name) | Op::WithSet(name) => {
+                        let of = self.top(0).clone();
+                        if !tri!(self.with_has(&of, name)) {
+                            self.stack.pop();
+                            pc += 1;
+                        } else if matches!(op, Op::WithSet(_)) {
+                            let v = self.top(1).clone();
+                            tri!(self.set(&of, Key::Name(name), &v, false));
+                            self.stack.pop();
+                            self.stack.pop();
+                        } else {
+                            let v = tri!(self.get_name(&of, name));
+                            self.give(1, v);
+                            if matches!(op, Op::WithCall(_)) {
+                                self.stack.push(of);
+                            }
+                        }
                     }
                     Op::TypeofGlobal(name) => {
                         let v = tri!(self.global_get(name, &code.hints[pc - 1]));
@@ -1496,7 +1527,7 @@ impl Vm {
                         let made = Kind::Generator(Box::new(generator(&code, NONE)));
                         let id = self.heap.make(proto, made);
                         self.frames[here].gen_id = id;
-                        self.set_aside();
+                        self.set_aside(false);
                         if self.frames.len() <= stop {
                             return Ok(Value::Obj(id));
                         }
@@ -1518,14 +1549,14 @@ impl Vm {
                                 Some(Wake::Return(v)) => return Err(Fault::Return(v)),
                                 None => {}
                             }
-                            self.set_aside();
+                            self.set_aside(false);
                             if self.frames.len() <= stop {
                                 return Ok(Value::Undef);
                             }
                             self.stack.push(Value::Undef);
                             continue 'frame;
                         }
-                        self.set_aside();
+                        self.set_aside(false);
                         let v = self.step(v, false);
                         if self.frames.len() <= stop {
                             return Ok(v);
@@ -1533,21 +1564,70 @@ impl Vm {
                         self.stack.push(v);
                         continue 'frame;
                     }
+                    Op::WalkPass(at) => {
+                        let walk = self.stack[base + at as usize].clone();
+                        let got = tri!(self.walk_pass(&walk));
+                        let how = self.pop();
+                        self.stack.pop();
+                        self.stack.push(how);
+                        self.stack.push(got);
+                    }
+                    Op::WalkPassed(at) => {
+                        let got = self.top(0).clone();
+                        if !matches!(got, Value::Obj(_)) {
+                            return tri!(self.type_error("Iterator result is not an object"));
+                        }
+                        let done = tri!(self.is_done(&got));
+                        let v = tri!(self.get_name(&got, n::value));
+                        let returns = matches!(self.top(1), Value::Num(2.0));
+                        self.give(2, v);
+                        if done {
+                            let walk = self.stack[base + at as usize].clone();
+                            self.walk_over(&walk);
+                            if returns {
+                                save!();
+                                let v = self.pop();
+                                return Err(Fault::Return(v));
+                            }
+                        } else {
+                            pc += 1;
+                        }
+                    }
+                    Op::YieldPass => {
+                        save!();
+                        let v = self.pop();
+                        let id = self.frames[here].gen_id;
+                        if let Some(wake) = super::promise::yielded(self, id, v)? {
+                            self.pass_on(wake);
+                            continue;
+                        }
+                        self.set_aside(false);
+                        if self.frames.len() <= stop {
+                            return Ok(Value::Undef);
+                        }
+                        self.stack.push(Value::Undef);
+                        continue 'frame;
+                    }
                     Op::YieldAll(at) => {
                         let walk = self.stack[base + at as usize].clone();
-                        let v = self.top(0).clone();
-                        let got = tri!(self.walk_with(&walk, v));
+                        let got = tri!(self.walk_pass(&walk));
+                        let returns = matches!(self.top(0), Value::Num(2.0));
                         if tri!(self.is_done(&got)) {
                             self.walk_over(&walk);
                             let v = tri!(self.get_name(&got, n::value));
-                            self.give(1, v);
+                            if returns {
+                                save!();
+                                return Err(Fault::Return(v));
+                            }
+                            self.give(2, v);
                             continue;
                         }
+                        self.stack.pop();
                         self.stack.pop();
                         // Told more, it comes to this step again.
                         pc -= 1;
                         save!();
-                        self.set_aside();
+                        self.set_aside(false);
                         if self.frames.len() <= stop {
                             return Ok(got);
                         }
@@ -1561,7 +1641,7 @@ impl Vm {
                         super::promise::wait(self, id, &v)?;
                         self.stack.pop();
                         let first = self.first_answer(id);
-                        self.set_aside();
+                        self.set_aside(true);
                         if self.frames.len() <= stop {
                             return Ok(first);
                         }
@@ -1678,6 +1758,9 @@ impl Vm {
                                 return Ok(());
                             }
                         } else if place == all.len() && obj.props.slots.is_empty() {
+                            if all.len() == all.capacity() {
+                                self.bytes_made += 16 * all.len();
+                            }
                             all.push(v);
                             return Ok(());
                         }
@@ -1949,6 +2032,21 @@ impl Vm {
             _ => return self.type_error("BigInts have no unsigned right shift, use >> instead"),
         };
         self.big(v)
+    }
+
+    fn with_has(&mut self, of: &Value, name: u32) -> Res<bool> {
+        let Value::Obj(id) = *of else {
+            return Ok(false);
+        };
+        if !self.has(id, Key::Name(name))? {
+            return Ok(false);
+        }
+        let not = self.get(of, Key::Sym(super::vm::sym::UNSCOPABLES))?;
+        if let Value::Obj(_) = not {
+            let hidden = self.get_name(&not, name)?;
+            return Ok(!self.truthy(&hidden));
+        }
+        Ok(true)
     }
 
     fn slow_compare(&mut self, op: Op) -> Res<bool> {
@@ -2330,6 +2428,53 @@ impl Vm {
     }
 
     /// A step of `yield*`, with what the generator was told.
+    /// What is asked of one that asks another: that, and how.
+    fn pass_on(&mut self, wake: Wake) {
+        let (v, how) = match wake {
+            Wake::Next(v) => (v, 0),
+            Wake::Throw(v) => (v, 1),
+            Wake::Return(v) => (v, 2),
+        };
+        self.stack.push(v);
+        self.stack.push(Value::Num(f64::from(how)));
+    }
+
+    /// Asks the one asked, as `[value how]` on the stack says, which stay there.
+    fn walk_pass(&mut self, walk: &Value) -> Res {
+        let (v, how) = (self.top(1).clone(), self.top(0).clone());
+        let Value::Num(how) = how else {
+            return Ok(Value::Undef);
+        };
+        if how == 0.0 {
+            return self.walk_with(walk, v);
+        }
+        let name = if how == 1.0 { n::kw_throw } else { n::kw_return };
+        let of = match self.walk_parts(walk) {
+            Some((of, _)) => of,
+            None => Value::Undef,
+        };
+        let f = match of {
+            Value::Obj(_) => self.get_method(&of, Key::Name(name))?,
+            _ => None,
+        };
+        match f {
+            Some(f) => {
+                let got = self.call(&f, &of, &[v])?;
+                match got {
+                    Value::Obj(_) => Ok(got),
+                    _ => self.type_error("Iterator result is not an object"),
+                }
+            }
+            None if how == 2.0 => Err(Fault::Return(v)),
+            // A plain list has no `throw`, but is not one that says so.
+            None if matches!(of, Value::Undef) => Err(Fault::Throw(v)),
+            None => {
+                self.walk_end(walk)?;
+                self.type_error("The iterator does not provide a 'throw' method")
+            }
+        }
+    }
+
     fn walk_with(&mut self, walk: &Value, v: Value) -> Res {
         let Value::Obj(id) = *walk else {
             return Ok(Value::Undef);

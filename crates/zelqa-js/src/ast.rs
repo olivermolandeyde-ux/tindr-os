@@ -181,6 +181,8 @@ pub enum Stmt {
     /// The last: whether it is `for await`.
     ForOf(ForHead, Expr, Box<Stmt>, bool),
     While(Expr, Box<Stmt>),
+    /// `with`, and the name of what is spoken of inside, which no script can say.
+    With(Expr, Box<Stmt>, Name),
     DoWhile(Box<Stmt>, Expr),
     Break(Option<Name>, u32),
     Continue(Option<Name>, u32),

@@ -288,7 +288,7 @@ fn replace(vm: &mut Vm, a: Args) -> Res {
         }
     }
     out.extend(text.part(from, text.len()).units());
-    vm.text_made += out.len();
+    vm.bytes_made += out.len();
     Ok(Value::Str(Text::from_units(out)))
 }
 

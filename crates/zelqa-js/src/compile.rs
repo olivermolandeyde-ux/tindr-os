@@ -81,6 +81,8 @@ pub struct Compiler<'n> {
     /// Whether variables of the outermost function are those of the page.
     whole: bool,
     links: Option<Links>,
+    /// The `with` around what is being made: its name, and the function and scope it is in.
+    withs: Vec<(Name, usize, usize)>,
 }
 
 type Done = Read<()>;
@@ -98,6 +100,7 @@ pub fn compile(
         templates,
         whole: true,
         links: None,
+        withs: Vec::new(),
     };
     let code = c.function(func, func.name)?;
     Ok(Rc::new(code))
@@ -128,6 +131,7 @@ pub fn compile_module(
         templates,
         whole: false,
         links: Some(links),
+        withs: Vec::new(),
     };
     let code = c.function(func, func.name)?;
     let links = c.links.take().unwrap_or_default();
@@ -239,7 +243,10 @@ fn vars_of(one: &Stmt, out: &mut Vec<Name>) {
             }
             vars_of(body, out);
         }
-        Stmt::While(_, body) | Stmt::DoWhile(body, _) | Stmt::Label(_, body) => vars_of(body, out),
+        Stmt::While(_, body)
+        | Stmt::DoWhile(body, _)
+        | Stmt::Label(_, body)
+        | Stmt::With(_, body, _) => vars_of(body, out),
         Stmt::Try(body, catch, last) => {
             vars_in(body, out);
             if let Some((_, body)) = catch {
@@ -276,6 +283,7 @@ fn functions_in_blocks(body: &[Stmt], inside: bool, out: &mut Vec<Name>) {
             | Stmt::ForOf(_, _, body, _)
             | Stmt::While(_, body)
             | Stmt::DoWhile(body, _)
+            | Stmt::With(_, body, _)
             | Stmt::Label(_, body) => one(body, out),
             Stmt::Try(body, catch, last) => {
                 functions_in_blocks(body, true, out);
@@ -527,7 +535,46 @@ impl Compiler<'_> {
         }
     }
 
+    /// Asks each `with` that comes before the variable itself, soonest the innermost. What
+    /// is there does what `op` says and goes to where these lead.
+    fn ask_withs(&mut self, name: Name, op: Op) -> Vec<usize> {
+        if self.withs.is_empty() || self.names.text(name).get(0) == Some(37) {
+            return Vec::new();
+        }
+        let mut place = None;
+        for (at, state) in self.states.iter().enumerate().rev() {
+            let in_scope = |s: &Scope| s.vars.iter().any(|v| v.name == name);
+            if let Some(scope) = state.scopes.iter().rposition(in_scope) {
+                place = Some((at, scope + 1));
+                break;
+            }
+        }
+        let before = |w: &(Name, usize, usize)| place.is_none_or(|p| p <= (w.1, w.2));
+        let all: Vec<Name> = self.withs.iter().rev().filter(|w| before(w)).map(|w| w.0).collect();
+        let mut jumps = Vec::new();
+        for with in all {
+            self.load(with);
+            self.emit(op);
+            jumps.push(self.emit(Op::Jump(0)));
+            self.here();
+        }
+        jumps
+    }
+
+    fn past(&mut self, jumps: Vec<usize>) {
+        if !jumps.is_empty() {
+            let here = self.here();
+            self.lead_all(jumps, here);
+        }
+    }
+
     fn load(&mut self, name: Name) {
+        let found = self.ask_withs(name, Op::WithGet(name));
+        self.load_own(name);
+        self.past(found);
+    }
+
+    fn load_own(&mut self, name: Name) {
         let op = match self.find(name) {
             Found::Local(v) if v.boxed => Op::LdBox(v.slot),
             Found::Local(v) if !v.ready => Op::ThrowEarly(name),
@@ -543,6 +590,12 @@ impl Compiler<'_> {
 
     /// Gives a variable that is there the value on top, which is dropped.
     fn store(&mut self, name: Name) {
+        let found = self.ask_withs(name, Op::WithSet(name));
+        self.store_own(name);
+        self.past(found);
+    }
+
+    fn store_own(&mut self, name: Name) {
         let strict = self.s().code.strict;
         let op = match self.find(name) {
             Found::Local(v) if v.deaf => Op::Pop,
@@ -1116,6 +1169,23 @@ impl Compiler<'_> {
             Stmt::For(first, test, step, body) => self.for_loop(first.as_deref(), test.as_ref(), step.as_ref(), body)?,
             Stmt::ForIn(head, of, body) => self.for_in(head, of, body)?,
             Stmt::ForOf(head, of, body, waits) => self.for_of(head, of, body, *waits)?,
+            Stmt::With(of, body, name) => {
+                self.expr(of)?;
+                self.emit(Op::ToObject);
+                self.open();
+                let slot = self.slot();
+                self.emit(Op::NewBox(slot));
+                self.emit(Op::InitBox(slot));
+                self.add_var(*name, slot, true, true);
+                if let Some(var) = self.s().scopes.last_mut().and_then(|s| s.vars.last_mut()) {
+                    var.boxed = true;
+                }
+                let place = (*name, self.states.len() - 1, self.s().scopes.len());
+                self.withs.push(place);
+                self.lone(body)?;
+                self.withs.pop();
+                self.shut();
+            }
             Stmt::While(test, body) => {
                 self.enter_loop();
                 let top = self.here();
@@ -1634,6 +1704,7 @@ impl Compiler<'_> {
         match e {
             Expr::Func(f) if f.name == n::empty => self.closure(f, name),
             Expr::Class(c) if c.name == n::empty => self.class(c, name),
+            Expr::Paren(inner) => self.named(inner, name),
             e => self.expr(e),
         }
     }
@@ -1952,22 +2023,23 @@ impl Compiler<'_> {
                 let walk = self.slot();
                 self.expr(e)?;
                 self.emit(Op::WalkAsync(walk));
+                self.emit(Op::Undef);
+                self.emit(Op::Int(0));
                 let top = self.here();
-                self.emit(Op::WalkCall(walk));
+                self.emit(Op::WalkPass(walk));
                 self.emit(Op::Await);
-                self.emit(Op::WalkTake(walk));
+                self.emit(Op::WalkPassed(walk));
                 let end = self.emit(Op::Jump(0));
-                self.emit(Op::Yield);
-                self.emit(Op::Pop);
+                self.emit(Op::YieldPass);
                 self.emit(Op::Jump(top));
                 self.lead_here(end);
-                self.emit(Op::Undef);
             }
             Expr::YieldAll(e) => {
                 let walk = self.slot();
                 self.expr(e)?;
                 self.emit(Op::Walk(walk));
                 self.emit(Op::Undef);
+                self.emit(Op::Int(0));
                 self.emit(Op::YieldAll(walk));
             }
             Expr::Await(e) => {
@@ -2037,6 +2109,13 @@ impl Compiler<'_> {
             }
             Expr::Paren(inner) if matches!(**inner, Expr::Dot(..) | Expr::At(..)) => {
                 return self.callee(inner);
+            }
+            Expr::Name(name, at) if !self.withs.is_empty() => {
+                let found = self.ask_withs(*name, Op::WithCall(*name));
+                self.place(*at);
+                self.load_own(*name);
+                self.emit(Op::Undef);
+                self.past(found);
             }
             f => {
                 self.expr(f)?;

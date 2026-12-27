@@ -119,7 +119,7 @@ fn repeat(vm: &mut Vm, a: Args) -> Res {
     if count * text.len() as f64 > super::text::LONGEST as f64 {
         return vm.fail(Err::Range, "Invalid string length");
     }
-    vm.text_made += text.len() * count as usize;
+    vm.need(text.len() * count as usize)?;
     Ok(Value::Str(match text.flat() {
         super::text::Flat::Bytes(b) => Text::from_bytes(b.repeat(count as usize)),
         super::text::Flat::Units(u) => Text::from_units(u.repeat(count as usize)),

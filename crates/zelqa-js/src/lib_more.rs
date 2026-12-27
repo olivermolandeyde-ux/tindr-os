@@ -67,7 +67,7 @@ fn put(vm: &mut Vm, id: Id, key: Value, v: Value) {
     };
     let at = e.all.len() as u32;
     // So that one that is filled and emptied again and again is looked after.
-    vm.text_made += if e.live * 2 < e.all.len() { 64 } else { 0 };
+    vm.bytes_made += if e.live * 2 < e.all.len() { 64 } else { 0 };
     let (Kind::Map(e) | Kind::Set(e)) = &mut vm.heap.obj_mut(id).kind else {
         return;
     };
@@ -560,7 +560,6 @@ const NUMS: [(Num, &str); 11] = [
 const MOST_BYTES: f64 = 64.0 * 1024.0 * 1024.0;
 
 pub fn buffer(vm: &mut Vm, bytes: Vec<u8>) -> Id {
-    vm.text_made += bytes.len();
     vm.make(vm.p.buffer, Kind::Buffer(bytes))
 }
 
@@ -568,6 +567,7 @@ fn new_typed(vm: &mut Vm, num: Num, len: usize) -> Res<(Id, Typed)> {
     if (len * num.size()) as f64 > MOST_BYTES {
         return vm.fail(Err::Range, &format!("Invalid typed array length: {len}"));
     }
+    vm.need(len * num.size())?;
     let buffer = buffer(vm, alloc::vec![0; len * num.size()]);
     let t = Typed {
         buffer,
@@ -760,6 +760,7 @@ fn set_up_rows(vm: &mut Vm) {
             if !(0.0..=MOST_BYTES).contains(&len) {
                 return vm.fail(Err::Range, "Array buffer allocation failed");
             }
+            vm.need(len as usize)?;
             Ok(Value::Obj(buffer(vm, alloc::vec![0; len as usize])))
         },
         proto,

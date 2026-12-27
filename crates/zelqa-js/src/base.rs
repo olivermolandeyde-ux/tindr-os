@@ -2044,6 +2044,7 @@ impl Vm {
             Err(wrong) => return self.syntax(&script, &wrong),
         };
         let f = self.whole(code, Rc::from([]));
-        self.call(&f, &Value::Undef, &[])
+        let global = Value::Obj(self.global);
+        self.call(&f, &global, &[])
     }
 }

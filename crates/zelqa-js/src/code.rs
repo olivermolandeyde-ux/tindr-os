@@ -125,6 +125,12 @@ pub enum Op {
     ToNumeric,
     ToText,
     Jump(u32),
+    /// The first makes one of what is on top. The others: `[object]`, and past the next step when it has nothing of that name: what it has,
+    /// what it has with the object as `this`, and `[value object]` to give it one.
+    ToObject,
+    WithGet(u32),
+    WithCall(u32),
+    WithSet(u32),
     /// Off if the one is less than the other, or if it is not.
     JumpLess(u32),
     JumpNotLess(u32),
@@ -213,6 +219,11 @@ pub enum Op {
     Start,
     Yield,
     YieldAll(u32),
+    /// The same in steps, for one that waits: `[value how]` becomes `[how answer]`; that
+    /// becomes the value, past the next step unless it was the last; and that is given.
+    WalkPass(u32),
+    WalkPassed(u32),
+    YieldPass,
     Await,
     Import,
     Nothing,

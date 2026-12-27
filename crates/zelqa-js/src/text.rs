@@ -33,6 +33,14 @@ struct Inner {
 #[derive(Clone, Debug)]
 pub struct Text(Rc<Inner>);
 
+impl Text {
+    /// Its part of the bytes that it and its copies share.
+    pub fn weight(&self) -> usize {
+        let wide = matches!(self.0.flat.get(), Some(Flat::Units(_)));
+        (48 + (self.0.len << u32::from(wide))) / Rc::strong_count(&self.0)
+    }
+}
+
 impl Drop for Inner {
     // Halves of halves are let go one by one: there may be very many inside each other.
     fn drop(&mut self) {

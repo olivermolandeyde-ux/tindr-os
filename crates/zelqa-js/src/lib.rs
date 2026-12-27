@@ -37,7 +37,9 @@ pub use base::{gather, inspect, items, maker, tag};
 pub use module::Wanted;
 pub use names::{Name, n};
 pub use text::Text;
-pub use value::{ALL, Args, CHANGE, Fault, HIDDEN, Id, Key, Kind, LIST, NONE, Native, Res, Value};
+pub use value::{
+    ALL, Args, CHANGE, Fault, HIDDEN, Id, Key, Kind, LIST, NONE, Native, Res, State, Value,
+};
 pub use vm::{Err, Host, Job, Vm, sym};
 
 /// The most objects at once.

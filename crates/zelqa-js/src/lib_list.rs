@@ -32,6 +32,7 @@ fn at_if(vm: &mut Vm, of: &Value, at: usize) -> Res<Option<Value>> {
     {
         return Ok(Some(v.clone()));
     }
+    vm.spend()?;
     let key = vm.to_key(&Value::Num(at as f64))?;
     match vm.has(id, key)? {
         true => vm.get_on(id, key, of).map(Some),
@@ -70,6 +71,7 @@ fn whole_items(vm: &mut Vm, of: &Value) -> Option<Vec<Value>> {
 }
 
 fn set_at(vm: &mut Vm, of: &Value, at: usize, v: &Value) -> Res<()> {
+    vm.spend()?;
     let key = vm.to_key(&Value::Num(at as f64))?;
     vm.set(of, key, v, true)
 }
@@ -115,7 +117,8 @@ fn array(vm: &mut Vm, a: Args) -> Res {
             if len < 0.0 || len > 4_294_967_295.0 || super::math::trunc(len) != len {
                 return vm.fail(Err::Range, "Invalid array length");
             }
-            alloc::vec![Value::Hole; (len as usize).min(1 << 26)]
+            vm.need((len as usize).saturating_mul(16))?;
+            alloc::vec![Value::Hole; len as usize]
         }
         _ => vm.args(a, 0),
     };
@@ -174,8 +177,11 @@ fn push(vm: &mut Vm, a: Args) -> Res {
     let this = vm.this(a);
     let args = vm.args(a, 0);
     if let Some(all) = own_items(vm, &this) {
+        let had = all.capacity();
         all.extend(args);
-        return Ok(Value::Num(all.len() as f64));
+        let (len, more) = (all.len(), all.capacity() - had);
+        vm.need(more * 16)?;
+        return Ok(Value::Num(len as f64));
     }
     let (this, len) = this_len(vm, a)?;
     for (at, v) in args.iter().enumerate() {
@@ -366,7 +372,7 @@ fn join_items(vm: &mut Vm, this: &Value, len: usize, by: &Text) -> Res {
         wide |= !matches!(text.flat(), super::text::Flat::Bytes(_));
         parts.push(text);
     }
-    vm.text_made += size;
+    vm.need(size * if wide { 2 } else { 1 })?;
     if !wide {
         let mut out: Vec<u8> = Vec::with_capacity(size);
         for (at, part) in parts.iter().enumerate() {

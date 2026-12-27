@@ -318,7 +318,7 @@ impl Vm {
     }
 
     /// What was asked for with `import()` is here, or cannot be had.
-    pub fn import_done(&mut self, promise: u32, got: Result<usize, &str>) -> Res<()> {
+    pub fn import_done(&mut self, promise: u32, got: Result<usize, Value>) -> Res<()> {
         let Value::Obj(id) = self.held[promise as usize].clone() else {
             return Ok(());
         };
@@ -336,10 +336,7 @@ impl Vm {
                 };
                 super::promise::hear(self, ran, reaction);
             }
-            Err(why) => {
-                let why = self.error(Err::Type, why);
-                super::promise::reject(self, id, Value::Obj(why));
-            }
+            Err(why) => super::promise::reject(self, id, why),
         }
         self.let_go(promise);
         Ok(())
