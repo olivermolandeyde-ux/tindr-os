@@ -137,16 +137,94 @@ impl TextFace {
                 crate::FontStack::new(FIRST, REST)
             }};
         }
+        // Behind the fixed-width letters everything is held to their width, or the
+        // columns of a table would shift at every sign they do not have.
+        macro_rules! celled {
+            ($italic:literal) => {{
+                const FIRST: &TextFace = &TextFace::new(Family::Mono, $italic);
+                const REST: &[&dyn Typeface] = &[&Cell(&[
+                    &TextFace::new(Family::Sans, $italic),
+                    &crate::symbols::SYMBOLS,
+                    &crate::ZELQA_SANS,
+                ])];
+                crate::FontStack::new(FIRST, REST)
+            }};
+        }
         match (self.family, self.italic) {
             (Family::Sans, false) => crate::system_fonts(),
             (Family::Sans, true) => behind!(Sans, true, Serif),
             (Family::Serif, false) => behind!(Serif, false, Sans),
             (Family::Serif, true) => behind!(Serif, true, Sans),
-            (Family::Mono, false) => behind!(Mono, false, Sans),
-            (Family::Mono, true) => behind!(Mono, true, Sans),
+            (Family::Mono, false) => celled!(false),
+            (Family::Mono, true) => celled!(true),
             (Family::Ui, false) => behind!(Ui, false, Sans),
             (Family::Ui, true) => behind!(Ui, true, Sans),
         }
+    }
+}
+
+/// The width of every fixed-width letter, in font units.
+const CELL: i32 = 600;
+
+/// The height a sign that is shrunk to fit a cell is shrunk about.
+const MIDDLE: i32 = 330;
+
+/// Faces whose signs are each given one cell: centred in it, and made smaller where
+/// they are wider.
+struct Cell(&'static [&'static dyn Typeface]);
+
+impl Cell {
+    fn face(&self, c: char) -> Option<&'static dyn Typeface> {
+        let has = self.0.iter().find(|f| f.has_glyph(c));
+        has.or_else(|| self.0.last()).copied()
+    }
+}
+
+impl Typeface for Cell {
+    fn has_glyph(&self, c: char) -> bool {
+        self.0.iter().any(|f| f.has_glyph(c))
+    }
+
+    fn advance(&self, _c: char, style: &Style) -> i32 {
+        to_fp(CELL, style.size)
+            + (i64::from(style.tracking) * i64::from(style.size) * i64::from(FP) / 1000) as i32
+    }
+
+    fn draw_glyph(
+        &self,
+        c: char,
+        x: i32,
+        baseline: i32,
+        style: &Style,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) {
+        let Some(face) = self.face(c) else {
+            return;
+        };
+        let cell = to_fp(CELL, style.size);
+        let own = face.advance(
+            c,
+            &Style {
+                tracking: 0,
+                ..*style
+            },
+        );
+        if own <= cell {
+            face.draw_glyph(c, x + (cell - own) / 2, baseline, style, plot);
+            return;
+        }
+        let size = (i64::from(style.size) * i64::from(cell) / i64::from(own)) as u32;
+        let smaller = Style { size, ..*style };
+        let lift = to_fp(MIDDLE, style.size) - to_fp(MIDDLE, size);
+        let spare = cell
+            - face.advance(
+                c,
+                &Style {
+                    tracking: 0,
+                    ..smaller
+                },
+            );
+        face.draw_glyph(c, x + spare / 2, baseline - lift, &smaller, plot);
     }
 }
 

@@ -735,7 +735,7 @@ fn ticks_and_crosses_are_in_their_boxes() {
     }
 }
 
-const SIGNS: &str = "✓✔✗✕✖✘★☆⭐♥♡❤◆◇▲△▼▽▶▷◀◁►◄➤▴▾▸◂‣●○◦■□▪▫☐☑✅☒❌↗↘↙↖→←↑↓↔⇐⇒⇔➜➔➡❯❮↩↵☰⋮⋯⚠ℹ✉─│┌┐└┘╭╮╰╯├┤┬┴┼═║╔╗╚╝█▀▄";
+const SIGNS: &str = "✓✔✗✕✖✘★☆⭐♥♡❤◆◇▲△▼▽▶▷◀◁►◄➤▴▾▸◂‣●○◦■□▪▫☐☑✅☒❌↗↘↙↖→←↑↓↔⇐⇒⇔↕➜➔➡❯❮↩↵☰⋮⋯⚠ℹ✉─│┌┐└┘╭╮╰╯├┤┬┴┼═║╔╗╚╝█▀▄━┃┄╌▌▐░▒▓⠋⠙⠹⣿";
 
 #[test]
 fn signs_look_alike_in_every_family_of_letters() {
@@ -757,7 +757,9 @@ fn signs_look_alike_in_every_family_of_letters() {
     };
     // Also where the face has letters of its own for them: they are not the ones used,
     // or a filled circle would not match the empty one, nor one arrow the next.
-    for c in SIGNS.chars().filter(|&c| crate::drawn_alike(c)) {
+    // Named here, not asked of the code under test.
+    for c in "✓✔✗✕✖✘★☆♥♡◆◇▲△▼▽▶▷◀◁●○◦■□▪▫☐☑☒←↑→↓↔↕↖↗↘↙⇐⇒⇔⚠ℹ✉".chars()
+    {
         let sans = drawn(Family::Sans, c);
         assert!(!sans.1.is_empty(), "{c}");
         for family in [Family::Ui, Family::Serif] {
@@ -766,8 +768,13 @@ fn signs_look_alike_in_every_family_of_letters() {
     }
     // A terminal keeps its own, which are a cell wide.
     let cell = drawn(Family::Mono, 'a').0;
-    for c in "←→─│┌┼╝█".chars() {
-        assert_eq!(drawn(Family::Mono, c).0, cell, "{c}");
+    // Every other sign is held to one cell too, inside it.
+    for c in SIGNS.chars().chain("━┃┄╌▌▐░▒▓⠋⣿↕".chars()) {
+        let (width, ink) = drawn(Family::Mono, c);
+        assert_eq!(width, cell, "{c}");
+        assert!(!ink.is_empty(), "{c}");
+        let right = cell / FP;
+        assert!(ink.iter().all(|p| p.0 >= -1 && p.0 <= right + 1), "{c}");
     }
 }
 
@@ -775,29 +782,38 @@ fn signs_look_alike_in_every_family_of_letters() {
 fn lines_of_a_table_meet_from_cell_to_cell_and_row_to_row() {
     use crate::fjord::{Family, TextFace};
     let stack = TextFace::new(Family::Mono, false).stack();
-    let style = Style {
-        size: 20,
-        tracking: 0,
-        weight: WEIGHT_REGULAR,
-    };
-    let mut inked = std::collections::BTreeSet::new();
-    let mut put = |x, y, a: u8| {
-        if a > 100 {
-            inked.insert((x, y));
+    // The terminal's and editor's letters on their lines, and a page's code.
+    for (size, line) in [(14, 21), (28, 42), (14, 18)] {
+        let style = Style {
+            size,
+            tracking: 0,
+            weight: WEIGHT_REGULAR,
+        };
+        let mut inked = std::collections::BTreeSet::new();
+        let mut put = |x, y, a: u8| {
+            if a > 60 {
+                inked.insert((x, y));
+            }
+        };
+        let base = 2 * line;
+        Typeface::draw_text(&stack, "──", 0, base * FP, &style, &mut put);
+        for row in 0..3 {
+            Typeface::draw_text(&stack, "│", 0, (base + row * line) * FP, &style, &mut put);
         }
-    };
-    // Two cells in a row, and a bar under the second, a line and a quarter down.
-    Typeface::draw_text(&stack, "──", 0, 40 * FP, &style, &mut put);
-    Typeface::draw_text(&stack, "│", 0, 40 * FP, &style, &mut put);
-    Typeface::draw_text(&stack, "│", 0, 65 * FP, &style, &mut put);
-    assert!(
-        (0..23).all(|x| inked.iter().any(|p| p.0 == x)),
-        "a gap along"
-    );
-    assert!(
-        (34..58).all(|y| inked.contains(&(6, y)) || inked.contains(&(5, y))),
-        "a gap down"
-    );
+        let wide = Typeface::measure(&stack, "──", &style) / FP;
+        let along = (0..wide).all(|x| inked.iter().any(|p| p.0 == x));
+        assert!(along, "a gap along at {size}");
+        let middle = 3 * size as i32 / 10;
+        let bar = (middle - 2..=middle + 2)
+            .find(|&x| inked.contains(&(x, base + line)))
+            .expect("a bar");
+        for y in base..base + 2 * line {
+            assert!(
+                inked.contains(&(bar, y)),
+                "a gap down at {size}/{line}: {y}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -820,7 +836,15 @@ fn each_sign_is_drawn_as_it_was_passed() {
                     .iter()
                     .fold(h, |h, &n| (h ^ n as u32).wrapping_mul(0x0100_0193))
             });
-            (c, hash)
+            let style = Style {
+                size: 100,
+                tracking: 0,
+                weight: WEIGHT_REGULAR,
+            };
+            let mut s = std::string::String::new();
+            s.push(c);
+            let wide = Typeface::measure(&system_fonts(), &s, &style);
+            (c, (hash ^ wide as u32).wrapping_mul(0x0100_0193))
         })
         .collect();
     let changed: std::vec::Vec<_> = found.iter().filter(|f| !PASSED.contains(f)).collect();
@@ -829,95 +853,109 @@ fn each_sign_is_drawn_as_it_was_passed() {
 }
 
 const PASSED: &[(char, u32)] = &[
-    ('✓', 0x624671f7),
-    ('✔', 0xf3704ca7),
-    ('✗', 0x756960a5),
-    ('✕', 0x756960a5),
-    ('✖', 0xe35e9e9b),
-    ('✘', 0x9eda3a85),
-    ('★', 0x10824426),
-    ('☆', 0xf99d6c8d),
-    ('⭐', 0x10824426),
-    ('♥', 0xf4c402a5),
-    ('♡', 0x1b067bf2),
-    ('❤', 0xf4c402a5),
-    ('◆', 0x452c39b3),
-    ('◇', 0x3e07364d),
-    ('▲', 0x546a38bb),
-    ('△', 0x6244caf6),
-    ('▼', 0xa1ccb6b7),
-    ('▽', 0x54fd49bf),
-    ('▶', 0x6a0462a6),
-    ('▷', 0x1ccd862d),
-    ('◀', 0x99cdf042),
-    ('◁', 0xd6760f0d),
-    ('►', 0x6a0462a6),
-    ('◄', 0x99cdf042),
-    ('➤', 0x6a0462a6),
-    ('▴', 0xb4841299),
-    ('▾', 0x2860b731),
-    ('▸', 0xad63f9bb),
-    ('◂', 0x6c270ee0),
-    ('‣', 0x6c818ba),
-    ('●', 0x44508ab),
-    ('○', 0x2df1b90b),
-    ('◦', 0x4c2bd004),
-    ('■', 0x3b780d37),
-    ('□', 0xa988ac71),
-    ('▪', 0x4cec5aff),
-    ('▫', 0x80ecd5f5),
-    ('☐', 0x602d17d7),
-    ('☑', 0xe7b0ea62),
-    ('✅', 0xe7b0ea62),
-    ('☒', 0x92fe9e5b),
-    ('❌', 0xe35e9e9b),
-    ('↗', 0x734f9c50),
-    ('↘', 0xbb20ccb5),
-    ('↙', 0xc7f3f51e),
-    ('↖', 0x5b09f4dd),
-    ('→', 0x77f828e9),
-    ('←', 0xf804a2fc),
-    ('↑', 0xe77df27d),
-    ('↓', 0x467c7c74),
-    ('↔', 0xa367f7fb),
-    ('⇐', 0x61b29946),
-    ('⇒', 0xafcd7a9a),
-    ('⇔', 0x3f049e41),
-    ('➜', 0x816f81d7),
-    ('➔', 0x816f81d7),
-    ('➡', 0x816f81d7),
-    ('❯', 0x50be1319),
-    ('❮', 0xcfccb3d1),
-    ('↩', 0xb2e01ca8),
-    ('↵', 0x254dd045),
-    ('☰', 0x4331f5b5),
-    ('⋮', 0xb00a80a5),
-    ('⋯', 0xb7900169),
-    ('⚠', 0x42af30fe),
-    ('ℹ', 0xe04a420d),
-    ('✉', 0x7496be31),
-    ('─', 0x1c714a3d),
-    ('│', 0x9b29ebdd),
-    ('┌', 0x35abf964),
-    ('┐', 0x5e2bb806),
-    ('└', 0xc61ddbac),
-    ('┘', 0x14f2a24a),
-    ('╭', 0x35abf964),
-    ('╮', 0x5e2bb806),
-    ('╰', 0xc61ddbac),
-    ('╯', 0x14f2a24a),
-    ('├', 0x407ecf91),
-    ('┤', 0xcb73dd41),
-    ('┬', 0x7637421f),
-    ('┴', 0xf1f8a077),
-    ('┼', 0x74ec1ed5),
-    ('═', 0x2d4a6285),
-    ('║', 0x3f4c4445),
-    ('╔', 0xae2281dd),
-    ('╗', 0x9f8d5901),
-    ('╚', 0x60837f61),
-    ('╝', 0x82431045),
-    ('█', 0xbdb18d21),
-    ('▀', 0x84ba1855),
-    ('▄', 0x93bb92ed),
+    ('✓', 0x6f869561),
+    ('✔', 0xa45bad71),
+    ('✗', 0x10ddc574),
+    ('✕', 0x10ddc574),
+    ('✖', 0x9656ef78),
+    ('✘', 0x5af013eb),
+    ('★', 0x66c948de),
+    ('☆', 0xb389c9d3),
+    ('⭐', 0x66c948de),
+    ('♥', 0x94027a79),
+    ('♡', 0x9ec0d57c),
+    ('❤', 0x94027a79),
+    ('◆', 0x9806bac9),
+    ('◇', 0xf2bc1537),
+    ('▲', 0x9e9f3461),
+    ('△', 0xa7e39b42),
+    ('▼', 0x6ca53c15),
+    ('▽', 0x89597dad),
+    ('▶', 0x8ad92052),
+    ('▷', 0x84e0cdd7),
+    ('◀', 0x60f6f8e6),
+    ('◁', 0xa913f077),
+    ('►', 0x8ad92052),
+    ('◄', 0x60f6f8e6),
+    ('➤', 0x8ad92052),
+    ('▴', 0xd600fe9e),
+    ('▾', 0x91efcf26),
+    ('▸', 0xeb2cf9d5),
+    ('◂', 0x1498ac29),
+    ('‣', 0x673abece),
+    ('●', 0x6417b131),
+    ('○', 0x5ef15851),
+    ('◦', 0xed39014c),
+    ('■', 0xd5618d95),
+    ('□', 0x538c35e3),
+    ('▪', 0x1739076d),
+    ('▫', 0xea13c8af),
+    ('☐', 0x3e6ddf75),
+    ('☑', 0x1d0fa046),
+    ('✅', 0x1d0fa046),
+    ('☒', 0xc22b7141),
+    ('❌', 0x9656ef78),
+    ('↗', 0x695a4559),
+    ('↘', 0x9ad9d972),
+    ('↙', 0x71c67b57),
+    ('↖', 0xbe66852a),
+    ('→', 0xeb025d9d),
+    ('←', 0x89b960ee),
+    ('↑', 0xcefa966c),
+    ('↓', 0x62ade297),
+    ('↔', 0x73245c95),
+    ('⇐', 0x6c79b2e0),
+    ('⇒', 0x928a3ea9),
+    ('⇔', 0xc182fcf7),
+    ('↕', 0x6468fc9),
+    ('➜', 0x99fde375),
+    ('➔', 0x99fde375),
+    ('➡', 0x99fde375),
+    ('❯', 0x9a51e0ed),
+    ('❮', 0xd5f35915),
+    ('↩', 0xb22f6b81),
+    ('↵', 0xaf263842),
+    ('☰', 0x7c3abfef),
+    ('⋮', 0x89b5cc4b),
+    ('⋯', 0x9d28a7bf),
+    ('⚠', 0xb049c655),
+    ('ℹ', 0x2224f277),
+    ('✉', 0x868f3347),
+    ('─', 0x39d2207),
+    ('│', 0x4facb233),
+    ('┌', 0x695f77d6),
+    ('┐', 0x1aa84ffa),
+    ('└', 0xff4b864),
+    ('┘', 0x534caf74),
+    ('╭', 0x695f77d6),
+    ('╮', 0x1aa84ffa),
+    ('╰', 0xff4b864),
+    ('╯', 0x534caf74),
+    ('├', 0xd5356d5f),
+    ('┤', 0x33ca5087),
+    ('┬', 0xe67aee5f),
+    ('┴', 0x1be7ef5f),
+    ('┼', 0x2a019c13),
+    ('═', 0xd112cb5f),
+    ('║', 0x3a2f7077),
+    ('╔', 0x57424123),
+    ('╗', 0x86253ebf),
+    ('╚', 0x92aca97f),
+    ('╝', 0x4ec98753),
+    ('█', 0x8f62dcd3),
+    ('▀', 0x67f0423f),
+    ('▄', 0x74e073ab),
+    ('━', 0x7dfe2b3b),
+    ('┃', 0xbe68be9),
+    ('┄', 0x62029cf7),
+    ('╌', 0x8463b3bf),
+    ('▌', 0x6c019eb1),
+    ('▐', 0xfc8d20e9),
+    ('░', 0x9a17b627),
+    ('▒', 0x3e3e1f),
+    ('▓', 0xb1b4af23),
+    ('⠋', 0x1fb2ca21),
+    ('⠙', 0x260e7949),
+    ('⠹', 0x740c82e7),
+    ('⣿', 0x87f96c0f),
 ];
