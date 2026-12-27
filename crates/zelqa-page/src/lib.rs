@@ -27,7 +27,7 @@ use zelqa_js::{Fault, Id, NONE, Res, Text, Vm};
 pub use load::Answer;
 use load::Loader;
 use nodes::Node;
-pub use state::{Ask, Place, Wish};
+pub use state::{Ask, Measure, Place, Wish};
 use state::{Page, page, page_of};
 
 const WEB: &str = concat!(
@@ -210,8 +210,17 @@ impl Scripts {
         page.places = places;
         page.height = height;
         page.laid = true;
+        page.laid_at = self.told;
         page.look = true;
         page.wake = 0.0;
+    }
+
+    /// How a part of the page is laid out when a script asks how large something is that
+    /// it has just put there.
+    pub fn set_measure(&mut self, measure: Measure) {
+        let page = page(&mut self.vm);
+        page.measure = Some(measure);
+        page.measured.clear();
     }
 
     /// How large pictures are that have come, by the element they are of.

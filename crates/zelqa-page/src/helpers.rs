@@ -115,7 +115,7 @@ const ALL: &[(&str, u32, Native)] = &[
     }),
     ("place", 1, |vm, a| {
         let id = node_of(vm, a, 0);
-        let place = page(vm).places.get(&id).copied();
+        let place = nodes::place_of(vm, id);
         Ok(match place {
             Some(place) => list_of(vm, &place),
             None => Value::Null,

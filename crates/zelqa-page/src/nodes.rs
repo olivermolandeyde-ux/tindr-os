@@ -47,6 +47,8 @@ pub struct Node {
     pub on: Option<bool>,
     /// A script that has been run, or is to be.
     pub begun: bool,
+    /// What the page was like when it, or something in it, was changed last.
+    pub touched: u64,
 }
 
 impl Node {
@@ -67,6 +69,7 @@ impl Node {
             value: None,
             on: None,
             begun: false,
+            touched: 0,
         }
     }
 
@@ -268,6 +271,17 @@ fn root(vm: &Vm, id: Id) -> Id {
     }
 }
 
+/// The page is changed at `id`, and so is all that holds it.
+fn touch(vm: &mut Vm, id: Id) {
+    page(vm).changed();
+    let version = page(vm).version;
+    let mut at = id;
+    while let Some(n) = node_mut(vm, at) {
+        n.touched = version;
+        at = if n.parent == NONE && n.kind == FRAGMENT { n.inner } else { n.parent };
+    }
+}
+
 /// What casts the shadow `id`, if it is one.
 fn host_of(vm: &Vm, id: Id) -> Id {
     node(vm, id).filter(|n| n.kind == FRAGMENT).map_or(NONE, |n| n.inner)
@@ -392,7 +406,7 @@ fn put_in(vm: &mut Vm, to: Id, id: Id, before: Id) -> Res<()> {
         take_out(vm, one)?;
         add(vm, to, one, before);
     }
-    page(vm).changed();
+    touch(vm, to);
     let connected = is_connected(vm, to);
     if page(vm).observed {
         let next = some(before);
@@ -422,7 +436,7 @@ fn take_out(vm: &mut Vm, id: Id) -> Res<()> {
     }
     let left = page(vm).customs && is_connected(vm, id) && acts(vm, id);
     unlink(vm, id);
-    page(vm).changed();
+    touch(vm, parent);
     if page(vm).observed {
         let args = [Value::Obj(parent), Value::Obj(id), some(before), some(next)];
         told(vm, "removed", &args)?;
@@ -510,7 +524,7 @@ fn refill(vm: &mut Vm, to: Id, new: Vec<Id>) -> Res<()> {
     for id in new {
         put_in(vm, to, id, NONE)?;
     }
-    page(vm).changed();
+    touch(vm, to);
     Ok(())
 }
 
@@ -518,7 +532,7 @@ fn set_text(vm: &mut Vm, id: Id, text: Text) -> Res<()> {
     let kind = node(vm, id).map_or(0, |n| n.kind);
     if matches!(kind, TEXT | NOTE) {
         let old = node_mut(vm, id).map(|n| core::mem::replace(&mut n.text, text));
-        page(vm).changed();
+        touch(vm, id);
         if page(vm).observed {
             let old = old.map_or(Value::Null, Value::Str);
             told(vm, "said", &[Value::Obj(id), old])?;
@@ -716,7 +730,7 @@ pub fn put_attr(vm: &mut Vm, id: Id, name: &str, value: Option<&str>) -> Res<()>
         (None, None) => return Ok(()),
     };
     let custom = n.tag.contains('-');
-    page(vm).changed();
+    touch(vm, id);
     if page(vm).observed || (custom && page(vm).customs) {
         let say = |v: Option<&str>| v.map_or(Value::Null, |v| Value::Str(Text::from(v)));
         let name = Value::Str(Text::from(&*name));
@@ -1278,4 +1292,78 @@ fn fill_places(vm: &Vm, host: Id, made: &mut html::Node, depth: u32) {
     for child in &mut el.children {
         fill_places(vm, host, child, depth);
     }
+}
+
+/// Where the element stands, as far as can be told: where it did when the page was laid
+/// out, unless it has been changed. Then it is laid out by itself, inside all that holds
+/// it but without the rest of the page, which is quick.
+pub fn place_of(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
+    let touched = node(vm, id)?.touched;
+    let p = page(vm);
+    let known = p.places.get(&id).copied();
+    if p.laid && touched <= p.laid_at && known.is_some() {
+        return known;
+    }
+    let Some(measure) = p.measure.clone() else {
+        return known;
+    };
+    if p.measured_at != p.version {
+        p.measured_at = p.version;
+        p.measured.clear();
+    }
+    if let Some(place) = p.measured.get(&id) {
+        return *place;
+    }
+    if !is_connected(vm, id) {
+        return None;
+    }
+    let mut part = picture_of(vm, id, 0)?;
+    let mut at = link(vm, id, |n| n.parent);
+    let mut around = NONE;
+    while let Some(n) = node(vm, at) {
+        if n.kind == FRAGMENT {
+            at = n.inner;
+            continue;
+        }
+        if around == NONE {
+            around = at;
+        }
+        let attrs = n.attrs.iter().map(|x| (x.0.to_string(), x.1.to_string()));
+        let mut children = Vec::from([part]);
+        if &*n.tag == "html" {
+            // What the page says of its own style counts.
+            let head = self::children(vm, at).into_iter();
+            let mut head = head.filter(|&c| node(vm, c).is_some_and(|n| &*n.tag == "head"));
+            if let Some(head) = head.next().and_then(|h| picture_of(vm, h, 0)) {
+                children.insert(0, head);
+            }
+        }
+        part = html::Node::Element(html::Element {
+            key: at,
+            tag: n.tag.to_string(),
+            attrs: attrs.collect(),
+            children,
+        });
+        at = n.parent;
+    }
+    let html::Node::Element(root) = part else {
+        return None;
+    };
+    let all = measure(&root);
+    let mut found: Option<crate::state::Place> = None;
+    let p = page(vm);
+    for (key, place) in all {
+        if key == id && found.is_none_or(|f| f[2] * f[3] < place[2] * place[3]) {
+            found = Some(place);
+        }
+    }
+    // Its size is right; where it is, is told by where it was, or by what is around it.
+    if let Some(place) = &mut found {
+        let from = known.or_else(|| p.places.get(&around).copied());
+        if let Some(from) = from {
+            (place[0], place[1]) = (from[0], from[1]);
+        }
+    }
+    p.measured.insert(id, found);
+    found
 }

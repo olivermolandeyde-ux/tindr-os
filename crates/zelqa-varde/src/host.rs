@@ -773,6 +773,9 @@ impl HostState {
             while busy && self.system.monotonic_ns() - begun < SCRIPT_NS {
                 busy = page.work(self.now_ms());
             }
+            for line in page.said() {
+                self.system.log(&line);
+            }
             for wish in page.wishes() {
                 self.wished.push((id, wish));
             }

@@ -7,6 +7,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use zelqa_browser::html::Element;
 use zelqa_browser::web::sheet::Selector;
 use zelqa_js::{Host, Id, NONE, Vm};
 
@@ -24,6 +25,9 @@ pub struct Ask {
 
 /// Where a box stands on the page, in CSS pixels.
 pub type Place = [f32; 4];
+
+/// Lays out the elements it is given for the window as it is.
+pub type Measure = Rc<dyn Fn(&Element) -> Vec<(u32, Place)>>;
 
 /// What scripts have asked the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +73,12 @@ pub struct Page {
     pub wake: f64,
     pub wishes: Vec<Wish>,
     pub said: VecDeque<(String, String)>,
+    /// Lays out a page, or a part of one, at once: where all in it stands.
+    pub measure: Option<Measure>,
+    /// The page as it was when it was laid out last, and what has been measured since.
+    pub laid_at: u64,
+    pub measured: BTreeMap<Id, Option<Place>>,
+    pub measured_at: u64,
     /// The page has been laid out, so that what has no place is not seen.
     pub laid: bool,
     /// Those who watch are to be told of what is seen.
@@ -130,6 +140,10 @@ impl Page {
             wake: f64::INFINITY,
             wishes: Vec::new(),
             said: VecDeque::new(),
+            measure: None,
+            laid_at: 0,
+            measured: BTreeMap::new(),
+            measured_at: 0,
             laid: false,
             look: false,
             variables: BTreeMap::new(),

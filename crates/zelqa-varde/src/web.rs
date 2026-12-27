@@ -34,6 +34,9 @@ const MAX_TITLE: usize = 70;
 const BARE: &str = "Siden er tom: skriptene på den viste ingenting.";
 const CUT: &str = "Siden er lengre enn det ZELQA viser.";
 
+/// How much of what goes wrong in the scripts of one page is put in the log.
+const MOST_WRONG: u32 = 30;
+
 /// The most choices a list shows.
 const MOST_CHOICES: usize = 10_000;
 
@@ -105,6 +108,9 @@ pub struct Page {
     /// Where it would send its reader, and whether there is nothing to see on it yet.
     onward: Option<String>,
     bare: Cell<bool>,
+    /// Its scripts have been told how to have a part of it laid out.
+    measures: Cell<bool>,
+    told_wrong: Cell<u32>,
     said: RefCell<Vec<Said>>,
     /// How many of those the page itself named.
     named: Cell<usize>,
@@ -180,6 +186,8 @@ impl Page {
             wrote: Cell::new(false),
             onward: None,
             bare: Cell::new(false),
+            measures: Cell::new(false),
+            told_wrong: Cell::new(0),
             named: Cell::new(said.len()),
             last_id: Cell::new(said.len()),
             said: RefCell::new(said),
@@ -348,22 +356,63 @@ impl Page {
         }
     }
 
+    /// How its scripts have a part of it laid out, with the style there is now.
+    fn measure(&self) -> zelqa_page::Measure {
+        let (sheets, fonts) = (self.sheets(), self.fonts.clone());
+        let (wide, high) = (self.wide.get(), self.view.get());
+        Rc::new(move |root| {
+            let pictures = Pictures::default();
+            let fields = Fields::default();
+            let with = (&fonts, &pictures, &fields);
+            let shown = show_filled(root, &sheets, with, wide, high);
+            let all = shown.layout.places.into_iter();
+            let place = |r: PxRect| [r.x as f32, r.y as f32, r.w as f32, r.h as f32];
+            all.map(|(key, r)| (key, place(r))).collect()
+        })
+    }
+
     /// Does one piece of the work of its scripts; whether there was any.
     pub(crate) fn work(&self, now: f64) -> bool {
+        // What they ask of the page they ask of it as it is with its style.
+        if self.waits.get() {
+            return false;
+        }
+        let begins = !self.measures.replace(true);
+        let measure = (begins && self.is_live()).then(|| self.measure());
         let mut held = self.scripts.borrow_mut();
         let Some(scripts) = &mut *held else {
             return false;
         };
+        if let Some(measure) = measure {
+            scripts.set_measure(measure);
+        }
         let high = self.view.get().max(1) as f32;
         scripts.set_window((self.wide.get() as f32, high), now);
         scripts.set_scrolled(self.down.get() as f32, now);
         scripts.due() <= now && scripts.step(now)
     }
 
+    /// What has gone wrong in its scripts, for the log: the first of it.
+    pub(crate) fn said(&self) -> Vec<String> {
+        let Some(scripts) = &mut *self.scripts.borrow_mut() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (level, text) in scripts.said() {
+            if level == "error" && self.told_wrong.get() < MOST_WRONG {
+                self.told_wrong.set(self.told_wrong.get() + 1);
+                let text: String = text.chars().take(300).collect();
+                out.push(format!("skript: {}", text.replace('\n', " ")));
+            }
+        }
+        out
+    }
+
     /// When its scripts have something to do next, in milliseconds since 1970.
     pub(crate) fn work_due(&self) -> f64 {
         let held = self.scripts.borrow();
-        held.as_ref().map_or(f64::INFINITY, Scripts::due)
+        let due = held.as_ref().map(Scripts::due);
+        due.filter(|_| !self.waits.get()).unwrap_or(f64::INFINITY)
     }
 
     /// How far down in the page one is, in CSS pixels.
@@ -820,6 +869,7 @@ impl Page {
         }
         self.wide.set(width);
         if let Some(scripts) = &mut *self.scripts.borrow_mut() {
+            scripts.set_measure(self.measure());
             let mut places: BTreeMap<u32, [f32; 4]> = BTreeMap::new();
             for (key, r) in &layout.places {
                 let r = [r.x as f32, r.y as f32, r.w as f32, r.h as f32];
