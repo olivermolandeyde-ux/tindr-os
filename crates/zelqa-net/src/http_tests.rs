@@ -641,3 +641,27 @@ fn http_fuzz_parser_never_panics() {
         let _ = p.finish();
     }
 }
+
+#[test]
+fn a_large_body_is_taken_and_says_how_far_it_has_come() {
+    // Larger than the limit used to be.
+    let size = 6 * 1024 * 1024;
+    let mut p = ResponseParser::new();
+    assert_eq!(p.progress(), (0, None));
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n");
+    assert_eq!(p.feed(head.as_bytes()), Ok(None));
+    assert_eq!(p.feed(&vec![b'a'; 1000]), Ok(None));
+    assert_eq!(p.progress(), (1000, Some(size)));
+    let done = p
+        .feed(&vec![b'a'; size - 1000])
+        .unwrap()
+        .expect("all of it");
+    assert_eq!(done.body.len(), size);
+    // Without a length it says how much has come, and no more.
+    let mut p = ResponseParser::new();
+    assert_eq!(
+        p.feed(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabc"),
+        Ok(None)
+    );
+    assert_eq!(p.progress(), (3, None));
+}

@@ -759,9 +759,23 @@ fn unpacked(file: &[u8]) -> Option<Pix> {
 /// The address a page sends its reader on to, when that is all it does: it says where
 /// with `refresh` and shows nothing of its own. Never from a sealed page to an open one.
 pub(crate) fn sends_on(content: &str, address: &str) -> Option<String> {
+    // Most pages say nothing of the kind, and need not be read twice.
+    let said = |w: &[u8]| w.eq_ignore_ascii_case(b"refresh");
+    if !content.as_bytes().windows(7).any(said) {
+        return None;
+    }
     let mut doc = parse_page(content);
     drop_what_is_not_shown(&mut doc.root);
     let to = sent_on(&doc.root)?;
+    // One that waits long means to be read, and so does one with something to see or
+    // to press, though it has no words.
+    const SEEN: [&str; 11] = [
+        "img", "form", "input", "button", "select", "textarea", "iframe", "video", "svg", "canvas",
+        "object",
+    ];
+    if waits_long(&doc.root) || SEEN.iter().any(|tag| doc.root.find_tag(tag).is_some()) {
+        return None;
+    }
     arrange(&mut doc.root);
     give_a_body(&mut doc.root);
     let body = doc.root.find_tag("body");
@@ -773,6 +787,20 @@ pub(crate) fn sends_on(content: &str, address: &str) -> Option<String> {
     (to.secure || !from.secure)
         .then(|| to.text())
         .filter(|t| *t != from.text())
+}
+
+/// Whether the page asks to be left up for more than a few seconds first.
+fn waits_long(root: &Element) -> bool {
+    let mut all = Vec::new();
+    root.walk(&mut all);
+    all.iter().any(|e| {
+        let kind = e.attr("http-equiv").unwrap_or("");
+        let said = e.attr("content").unwrap_or("");
+        let seconds = said.split([';', ',']).next().unwrap_or("").trim();
+        e.tag == "meta"
+            && kind.eq_ignore_ascii_case("refresh")
+            && seconds.parse::<f32>().is_ok_and(|s| s > 5.0)
+    })
 }
 
 /// Where a page that only sends its reader on wants them.

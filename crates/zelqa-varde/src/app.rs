@@ -288,9 +288,9 @@ impl App {
             };
             self.call("resume", &answer);
         }
+        self.settle();
         // The line that shows how far a page has come is drawn anew as it grows.
         self.stale |= self.host.measure_loading();
-        self.settle();
     }
 
     fn call(&mut self, name: &str, args: &[Value]) -> Option<Value> {

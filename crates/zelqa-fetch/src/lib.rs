@@ -40,6 +40,8 @@ const MOST_HOPS: u32 = 8;
 const MOST_READS: usize = 32;
 /// How long one answer may take, redirects each having their own time.
 const PATIENCE_MS: u64 = 30_000;
+/// A fetch from which something still comes is waited for longer, but not for ever.
+const LONGEST_MS: u64 = 180_000;
 /// How often an unanswered question for a name is asked again.
 const ASK_AGAIN_MS: u64 = 2_000;
 
@@ -157,6 +159,8 @@ pub struct Fetch {
     stage: Stage,
     hops: u32,
     deadline: u64,
+    /// Past this it is given up, whatever still comes.
+    last: u64,
 }
 
 fn address_of(host: &str) -> Option<[u8; 4]> {
@@ -186,6 +190,7 @@ impl Fetch {
             stage: Stage::Start,
             hops: 0,
             deadline: 0,
+            last: 0,
         })
     }
 
@@ -258,6 +263,7 @@ impl Fetch {
             Stage::Over => Ok(None),
             Stage::Start => {
                 self.deadline = machine.ticks() + PATIENCE_MS;
+                self.last = machine.ticks() + LONGEST_MS;
                 if let Some(ip) = address_of(&self.url.host) {
                     let fd = machine.open(false).ok_or(Error::NoNetwork)?;
                     self.stage = Stage::Connecting { fd, ip };
@@ -319,7 +325,12 @@ impl Fetch {
                 Ok(Some(Progress::Moved))
             }
             Stage::Talking(talk) => {
+                let before = talk.parser.progress().0;
                 let Some(response) = pump(talk, machine)? else {
+                    // A large page on a slow line is not given up while it comes.
+                    if talk.parser.progress().0 > before {
+                        self.deadline = self.last.min(machine.ticks() + PATIENCE_MS);
+                    }
                     return Ok(None);
                 };
                 self.answered(machine, response).map(Some)

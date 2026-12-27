@@ -394,6 +394,9 @@ impl StillMachine {
 }
 
 impl zelqa_varde::System for StillMachine {
+    fn progress(&mut self, _number: u32) -> u8 {
+        0
+    }
     // The one page there is on this web and its style, as the test server gives them.
     fn fetch(&mut self, request: zelqa_varde::WebRequest) -> Option<u32> {
         let at = NETT_FILES.iter().position(|f| f.0 == request.url)?;

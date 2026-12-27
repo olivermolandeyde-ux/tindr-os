@@ -7863,3 +7863,62 @@ fn why_a_page_did_not_come_is_said() {
     b.shows("Fikk ikke hentet https://lukket.no: tjeneren avslo den sikre forbindelsen (TLS).");
     assert!(page_text(&b).is_empty(), "the reason is no page");
 }
+
+#[test]
+fn a_page_with_something_to_see_or_that_waits_is_not_jumped_past() {
+    let mut b = nett();
+    let on = "<meta http-equiv=refresh content='0;url=/mal'>";
+    let pages = [
+        ("bilde", format!("{on}<img src=/a.png alt=''>")),
+        (
+            "skjema",
+            format!("{on}<form action=/x><input type=submit></form>"),
+        ),
+        (
+            "lenge",
+            "<meta http-equiv=refresh content='600;url=/mal'>".to_string(),
+        ),
+    ];
+    for (name, body) in &pages {
+        let page = (200, body.clone());
+        b.machine
+            .0
+            .borrow_mut()
+            .pages
+            .insert(format!("https://s.no/{name}"), page);
+    }
+    b.machine.0.borrow_mut().kind = "text/html".into();
+    for (name, _) in &pages {
+        visit(&mut b, &format!("s.no/{name}"));
+        assert_eq!(b.field_text(), format!("https://s.no/{name}"), "{name}");
+    }
+    assert!(
+        !b.machine
+            .0
+            .borrow()
+            .fetches
+            .iter()
+            .any(|f| f == "https://s.no/mal")
+    );
+}
+
+#[test]
+fn the_line_stays_until_the_page_has_its_style() {
+    let mut b = shown("<p>x</p>");
+    b.machine.0.borrow_mut().slow = "https://fjell.no/treg.css".into();
+    let page = (
+        200,
+        "<link rel=stylesheet href=/treg.css><p>Fremme</p>".to_string(),
+    );
+    b.machine
+        .0
+        .borrow_mut()
+        .pages
+        .insert("https://fjell.no/s".into(), page);
+    visit(&mut b, "fjell.no/s");
+    b.app.tick();
+    assert!(b.app.loading() >= 90, "{}", b.app.loading());
+    b.machine.0.borrow_mut().slow.clear();
+    settle(&mut b);
+    assert_eq!(b.app.loading(), 0);
+}

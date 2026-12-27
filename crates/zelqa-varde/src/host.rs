@@ -105,6 +105,9 @@ const STYLE_NS: i64 = 4_000_000_000;
 /// How long what has come waits for the rest, so that a page does not jump too often.
 const PUT_ON_NS: i64 = 700_000_000;
 const INLINE_AT_ONCE: usize = 4;
+/// An address of the machine's own: it answers with why the last fetch brought nothing.
+/// The fetch itself fails as before, so no app takes the reason for a page.
+const WHY: &str = "zelqa:feil";
 /// The most pages in a row that may only send on to another.
 const MOST_SENT_ON: u8 = 5;
 /// The most answers from the web an app can be waiting for.
@@ -126,10 +129,9 @@ pub trait System {
     fn fetch(&mut self, _request: WebRequest) -> Option<u32> {
         None
     }
-    /// How far a fetch under way has come, in hundredths.
-    fn progress(&mut self, _number: u32) -> u8 {
-        0
-    }
+    /// How far a fetch under way has come, in hundredths. Every machine says, so that
+    /// none leaves the line that shows it standing by oversight.
+    fn progress(&mut self, number: u32) -> u8;
     /// The answer to a fetch, once it has come; `Err` when there will be none.
     #[allow(clippy::result_unit_err)]
     fn fetched(&mut self, _number: u32) -> Option<Result<WebAnswer, ()>> {
@@ -241,6 +243,10 @@ pub(crate) struct HostState {
     fetching: Vec<(i32, u32, u8)>,
     /// How far what is waited for has come, in hundredths; 0 when nothing is.
     loading: u8,
+    /// Something was asked of the web and is not yet all taken in.
+    arriving: bool,
+    /// Why the last fetch brought nothing, for one who asks at [`WHY`].
+    last_failure: String,
     /// How far each answer has been read: its handle and the byte.
     read_to: Vec<(i32, usize)>,
     pending: Vec<Pending>,
@@ -360,6 +366,8 @@ impl HostState {
             pending: Vec::new(),
             fetching: Vec::new(),
             loading: 0,
+            arriving: false,
+            last_failure: String::new(),
             read_to: Vec::new(),
             shell: None,
             reading: None,
@@ -687,6 +695,11 @@ impl HostState {
             };
             self.fetching.remove(at);
             let (status, value) = match came {
+                // No status a server can give: nothing came, and the body says why.
+                Ok(answer) if answer.status == 0 => {
+                    self.last_failure = answer.text();
+                    (Status::Io as i32, 0)
+                }
                 Ok(answer) => {
                     let text = answer.text();
                     // A page that is nothing but the way to another is followed, as
@@ -729,18 +742,24 @@ impl HostState {
         self.loading
     }
 
-    /// Looks how far the fetches have come. It never goes back while something is
-    /// waited for. `true` when the line to show has changed.
+    /// Looks how far what was asked of the web has come: fetched, then read by the
+    /// app, then its styles. It never goes back while something is waited for. `true`
+    /// when the line to show has changed.
     pub(crate) fn measure_loading(&mut self) -> bool {
         let before = self.loading;
         let mut most = None;
         for &(_, number, _) in &self.fetching {
             most = most.max(Some(self.system.progress(number)));
         }
+        let reading = self.pending.iter().any(|p| p.due == 0);
+        let dressing = self.styling.iter().any(|(page, _)| page.is_waiting());
         self.loading = match most {
-            None => 0,
+            _ if !self.arriving => 0,
             Some(said) => said.max(before).clamp(1, 99),
+            None if reading || dressing => before.max(90),
+            None => 0,
         };
+        self.arriving &= self.loading > 0;
         self.loading != before
     }
 
@@ -760,6 +779,17 @@ impl HostState {
             ));
             request.body = body.into_bytes();
         }
+        if request.as_ref().is_some_and(|r| r.url == WHY) {
+            let why = WebAnswer {
+                status: 200,
+                url: WHY.into(),
+                headers: Vec::new(),
+                body: self.last_failure.clone().into_bytes(),
+            };
+            let text = self.last_failure.clone();
+            let handle = self.give(Handle::Response(Rc::new((why, text))));
+            return self.answer(Ok(i64::from(handle)));
+        }
         let Some(request) = request else {
             return self.answer(Err(Status::BadArgument));
         };
@@ -772,6 +802,7 @@ impl HostState {
         };
         self.next_op += 1;
         self.fetching.push((self.next_op, number, 0));
+        self.arriving = true;
         Ok(vec![Value::i32(self.next_op)])
     }
 
@@ -1364,6 +1395,9 @@ mod tests {
     struct Watched(Rc<RefCell<Vec<String>>>);
 
     impl System for Watched {
+        fn progress(&mut self, _number: u32) -> u8 {
+            0
+        }
         fn wall_ms(&self) -> i64 {
             0
         }
@@ -1552,6 +1586,9 @@ mod tests {
     }
 
     impl System for Mem {
+        fn progress(&mut self, _number: u32) -> u8 {
+            0
+        }
         fn wall_ms(&self) -> i64 {
             0
         }

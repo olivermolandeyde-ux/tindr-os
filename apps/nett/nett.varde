@@ -221,6 +221,16 @@ app Nettleser {
         await start()
     }
 
+    /// Why the last fetch brought nothing, as the machine saw it.
+    async fn hvorfor() -> String {
+        do {
+            let svar = try await nett.hent("zelqa:feil")
+            return try await svar.tekst()
+        } catch {
+            return ""
+        }
+    }
+
     /// True when a page came, whatever the server said about it.
     async fn hent(hvor: String) -> Bool {
         if henter { return false }
@@ -236,12 +246,6 @@ app Nettleser {
         do {
             let svar = try await nett.hent(hvor)
             var tekst = try await svar.tekst()
-            // No answer at all: the text says why.
-            if svar.status == 0 {
-                melding = "Fikk ikke hentet \(hvor): \(tekst)."
-                henter = false
-                return false
-            }
             var fra = svar.adresse()
             let slag = svar.hode("content-type").små()
             var skrift = slag.erTom || slag.starterMed("text/")
@@ -274,7 +278,12 @@ app Nettleser {
             kom = true
             await besøkt()
         } catch {
-            melding = "Fikk ikke hentet \(hvor). Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 8 MB."
+            let grunn = await hvorfor()
+            if grunn.erTom {
+                melding = "Fikk ikke hentet \(hvor). Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 8 MB."
+            } else {
+                melding = "Fikk ikke hentet \(hvor): \(grunn)."
+            }
         }
         henter = false
         return kom

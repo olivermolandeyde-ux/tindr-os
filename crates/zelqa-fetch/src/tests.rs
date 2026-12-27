@@ -408,3 +408,36 @@ fn a_server_that_never_stops_talking_does_not_keep_the_caller() {
         .recv_timeout(Duration::from_secs(60))
         .expect("step returns");
 }
+
+#[test]
+fn a_fetch_says_how_far_it_has_come_and_every_failure_has_its_words() {
+    let (plain, secure) = servers();
+    let mut host = Host::new(&[(80, plain), (443, secure)]);
+    let address = "https://kjede.test/";
+    let mut fetch = Fetch::new(address, "GET", Vec::new(), Vec::new(), anchors(ROOT)).unwrap();
+    let mut seen = vec![fetch.progress()];
+    let begun = Instant::now();
+    while fetch.step(&mut host).is_none() {
+        seen.push(fetch.progress());
+        assert!(begun.elapsed() < Duration::from_secs(10), "no end");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(seen[0], 5);
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
+    assert!(seen.iter().any(|&p| p >= 20), "{seen:?}");
+    assert_eq!(fetch.progress(), 100);
+    let all = [
+        Error::BadAddress,
+        Error::NoNetwork,
+        Error::UnknownName,
+        Error::Unreachable,
+        Error::BadAnswer,
+        Error::TooManyRedirects,
+        Error::TimedOut,
+        Error::Tls(TlsError::Unsupported),
+        Error::Tls(TlsError::UnknownIssuer),
+        Error::Tls(TlsError::Expired),
+    ];
+    let said: std::collections::BTreeSet<_> = all.iter().map(Error::said).collect();
+    assert_eq!(said.len(), all.len());
+}
