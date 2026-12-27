@@ -5343,3 +5343,27 @@ fn the_wifi_sign_shows_how_it_stands_and_opens_its_page() {
     assert_eq!(d.app_settings()[usize::from(setting::PAGE)], 0);
     assert!(d.workspace().active.is_some());
 }
+
+/// What the top bar shows is drawn again when it changes, though nothing else does.
+#[test]
+fn the_sign_for_the_wifi_is_drawn_again_from_what_is_kept() {
+    use crate::control::WifiSign;
+    let mut d = typing_desktop(AppId::Editor);
+    let wall = look::wallpaper_pixels(d.wallpaper(), 1280, 800);
+    let mut layers = layers::Layers::default();
+    let mut px = wall.clone();
+    for sign in [
+        WifiSign::Alone,
+        WifiSign::Joining,
+        WifiSign::Joined,
+        WifiSign::Alone,
+    ] {
+        assert!(d.set_wifi_sign(Some(sign)));
+        let mut c = Canvas::new(&mut px, 1280, 800).unwrap();
+        d.render_layers(&mut c, &wall, &mut layers, true);
+        let mut full = wall.clone();
+        let mut c = Canvas::new(&mut full, 1280, 800).unwrap();
+        d.render_without_caret(&mut c);
+        assert!(px == full, "{sign:?}");
+    }
+}

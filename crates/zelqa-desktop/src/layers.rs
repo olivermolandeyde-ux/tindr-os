@@ -150,7 +150,7 @@ impl Desktop {
             ),
             (self.workspaces.len(), self.current, ws.active, behind),
             (front.map(|(w, _)| (w.id, w.app)), self.search_open),
-            self.control_open,
+            (self.control_open, self.wifi_sign.map(|s| s as u8)),
         ));
         if stage == Stage::Under {
             return under;
