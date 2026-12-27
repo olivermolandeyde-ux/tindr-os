@@ -9,13 +9,9 @@ struct Merke {
     var navn: String
 }
 
-/// The search engine ZELQA comes with.
-fn surfy() -> String { return "https://surfy.konfidensiell.no/" }
-
 /// The shortcuts of a browser that has not been told any.
 fn faste() -> [Merke] {
     return [
-        Merke(adresse: surfy(), navn: "Surfy"),
         Merke(adresse: "https://konfidensiell.no", navn: "Konfidensiell"),
         Merke(adresse: "https://www.nrk.no", navn: "NRK"),
         Merke(adresse: "https://www.vg.no", navn: "VG"),
@@ -38,19 +34,16 @@ fn skrevet(merker: [Merke]) -> String {
     return ut
 }
 
-/// Your own search engine: the address of the shortcut called «Surfy», if there is one
-/// and it is not the one ZELQA comes with.
+/// Your own search engine: the address of the shortcut called «Surfy», if there is one.
 fn egenSøk(merker: [Merke]) -> String {
     for m in merker {
-        if m.navn == "Surfy" && m.adresse != surfy() {
-            return m.adresse.splitt("?")[0].splitt("#")[0]
-        }
+        if m.navn == "Surfy" { return m.adresse.splitt("?")[0].splitt("#")[0] }
     }
     return ""
 }
 
 fn søkemerknad(merker: [Merke]) -> String {
-    if egenSøk(merker).erTom { return "Søketreffene kommer fra Surfy" }
+    if egenSøk(merker).erTom { return "Søketreffene kommer fra DuckDuckGo" }
     return "Søketreffene kommer fra din egen Surfy"
 }
 
@@ -69,7 +62,7 @@ fn tolket(tekst: String, søk: String) -> String {
     var spurt = hel.splitt("%").sammen("%25").splitt("&").sammen("%26").splitt("#").sammen("%23")
     spurt = spurt.splitt("+").sammen("%2B").splitt(" ").sammen("+")
     if !søk.erTom { return "\(søk)?q=\(spurt)" }
-    return "\(surfy())?q=\(spurt)"
+    return "https://html.duckduckgo.com/html/?q=\(spurt)"
 }
 
 /// What is not a web page is shown as it is written: all of it is text.

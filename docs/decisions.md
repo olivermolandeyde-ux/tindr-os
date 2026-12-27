@@ -2791,3 +2791,10 @@ grensen på 3,7 megapiksler.
 Oliver satte opp Surfy på `https://surfy.konfidensiell.no` og ba om at den brukes til søk og
 ligger som snarvei. Det avløser valget om DuckDuckGo til adressen var kjent. Følge: Surfy
 søker bare i utvalgte nettsteder, så mange søk gir ingen treff.
+
+## 2026-12-27: tilbake til DuckDuckGo
+
+Oliver prøvde Surfy og valgte DuckDuckGo: Surfy søker bare i noen få nettsteder. Surfy tas
+ned fra serveren. Koden i `crates/surfy` blir liggende, og en egen snarvei «Surfy» virker som før.
+Forbehold: DuckDuckGo har én gang vist ZELQA en robottest; nettleseren utgir seg ikke for å
+være en annen for å slippe forbi.
