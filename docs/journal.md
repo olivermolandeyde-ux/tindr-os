@@ -3060,3 +3060,10 @@ nå. Rettet også: et bilde som kommer sent lukker ikke listen; klikk på et dø
 kanten lar den stå åpen; Tab tar det merkede valget; plassen regnes etter at fokus har
 flyttet siden; piler på lukket felt går ikke rundt. Ny vurdering av kode og tester gjenstår.
 
+## 2026-12-27: nedtrekkslisten godkjent (fjerde vurdering)
+
+Fersk underagent (commit 58ae491): utseende og bruk 5, kode og tester 5. 21 av 24 plantede
+feil ble fanget (de tre var små). Små funn som står igjen: mellomrom åpner ikke listen
+etter et valg med musen; Tab blir stående på feltet etter valget; listen står åpen når
+pekeren går ut av appen; det oransje merket går under rullefeltet.
+
