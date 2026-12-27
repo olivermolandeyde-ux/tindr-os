@@ -83,7 +83,8 @@ if [ ! -f "$ALLOC_RLIB" ] || [ "$ROOT/crates/zelqa-alloc/src/lib.rs" -nt "$ALLOC
         -C relocation-model=pie -o "$ALLOC_RLIB" \
         "$ROOT/crates/zelqa-alloc/src/lib.rs"
 fi
-if [ ! -f "$RT_RLIB" ] || [ "$ROOT/userland/rt/src/lib.rs" -nt "$RT_RLIB" ]; then
+if [ ! -f "$RT_RLIB" ] || [ "$ROOT/userland/rt/src/lib.rs" -nt "$RT_RLIB" ] \
+    || [ "$ALLOC_RLIB" -nt "$RT_RLIB" ]; then
     "$RUSTC" --edition=2024 --target "$TARGET" -C opt-level=s -C panic=abort \
         -C debuginfo=0 --crate-name zelqa_rt --crate-type=rlib \
         -C relocation-model=pie -o "$RT_RLIB" \
