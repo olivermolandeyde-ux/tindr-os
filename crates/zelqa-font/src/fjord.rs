@@ -320,10 +320,10 @@ pub fn fill_contours(contours: &[&[(i32, i32)]], plot: &mut dyn FnMut(i32, i32, 
 impl Typeface for TextFace {
     fn has_glyph(&self, c: char) -> bool {
         // Left to the faces behind, though this one may draw them too.
-        // The fixed-width face keeps its own of everything but the arrows, and the
-        // filled circle, which would not match the empty one.
-        let arrow = matches!(c, '\u{2190}'..='\u{2199}' | '\u{25cf}');
-        if crate::drawn_alike(c) && (self.family != Family::Mono || arrow) {
+        // The fixed-width face keeps its own, the four plain arrows among them, but
+        // for the filled circle, which would not match the empty one.
+        let theirs = c != '\u{25cf}';
+        if crate::drawn_alike(c) && (self.family != Family::Mono || !theirs) {
             return false;
         }
         lookup(self.outlines(crate::WEIGHT_REGULAR).0.glyphs, c).is_some()
