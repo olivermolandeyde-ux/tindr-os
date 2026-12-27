@@ -781,6 +781,13 @@ impl App {
     fn down(&mut self, x: i32, y: i32) {
         self.by_keys = false;
         self.stale = true;
+        if let Some(menu) = &mut self.menu
+            && let Some(steps) = menu.bar_at((x, y), self.size)
+        {
+            // The bar turns the list, and takes nothing from it.
+            menu.turn(steps, self.size.1, self.size.2);
+            return;
+        }
         if let Some(menu) = self.menu.take() {
             if let Some(row) = menu.row_at((x, y), self.size) {
                 self.take_choice(&menu, row);
@@ -1204,8 +1211,12 @@ impl App {
     fn key(&mut self, key: Key, mods: Mods) {
         self.caret = true;
         if self.menu.is_some() {
-            self.key_in_menu(key);
-            return;
+            if !mods.ctrl && !mods.alt {
+                self.key_in_menu(key);
+                return;
+            }
+            // A command is for the browser, not for the list.
+            self.menu = None;
         }
         if let Some((id, on)) = self.open {
             self.key_in_picker(id, on, key);
@@ -1667,6 +1678,14 @@ impl App {
             return;
         };
         let (r, (_, h, k)) = (self.layout.rects[i], self.size);
+        // A field that has been turned away from is brought back before its list.
+        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+        let (top, foot) = (place.y * k, (place.y + place.h) * k);
+        if top < gone {
+            self.scroll_to(id, top - 8 * k);
+        } else if foot > gone + r.h {
+            self.scroll_to(id, foot - r.h + 8 * k);
+        }
         let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
         let (style, _) = style_of(Look::Normal, k);
         let widths = choices
@@ -1682,8 +1701,8 @@ impl App {
                 place.h * k,
             ),
             widest: widths.max().unwrap_or(0),
+            on: on.min(choices.len() - 1),
             choices,
-            on,
             first: 0,
         };
         menu.show_marked(h, k);
@@ -1710,7 +1729,15 @@ impl App {
             return;
         };
         self.stale = true;
+        // Turned away from, the marked one is shown before anything is done with it.
+        if matches!(key, Key::Enter | Key::Char(' ')) && !menu.is_marked_seen(h, k) {
+            menu.show_marked(h, k);
+            return;
+        }
+        let page = menu.rows(h, k).max(2) - 1;
         match key {
+            Key::PageUp => (0..page).for_each(|_| menu.step(false)),
+            Key::PageDown => (0..page).for_each(|_| menu.step(true)),
             Key::Up => menu.step(false),
             Key::Down => menu.step(true),
             Key::Home => {

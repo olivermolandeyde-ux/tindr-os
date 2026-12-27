@@ -7409,3 +7409,170 @@ fn a_long_list_is_turned_by_the_wheel_and_gone_through_by_keys() {
     b.app.input(Input::Scroll { x: 1, y: 1, dy: 40 });
     assert!(list(&b).is_none());
 }
+
+#[test]
+fn the_list_takes_what_is_seen_under_the_pointer_also_when_turned() {
+    let mut b = with_page(&land());
+    tap(&mut b, 0);
+    let (r, ..) = list(&b).expect("the list");
+    b.app.input(Input::Scroll {
+        x: r.x + 20,
+        y: r.y + 20,
+        dy: 320,
+    });
+    let third = row(&b, 2);
+    b.pointer(PointerKind::Move, third);
+    assert_eq!(list(&b).expect("open").1, 12, "marked under the pointer");
+    // A press on the bar turns the list and takes nothing.
+    b.click_at((r.x + r.w - 4, r.y + r.h - 6));
+    let (_, _, first) = list(&b).expect("still open");
+    assert!(first > 10, "{first}");
+    b.click_at((r.x + r.w - 4, r.y + 6));
+    assert_eq!(list(&b).expect("still open").2, 10);
+    let third = row(&b, 2);
+    b.click_at(third);
+    settle(&mut b);
+    tap(&mut b, 1);
+    assert_eq!(last_fetch(&b), "http://fjell.no/s?l=Land9");
+    // Opened again, it stands at what is taken.
+    let mut b = with_page(&land());
+    b.key(Key::Tab);
+    b.write(" ");
+    b.key(Key::End);
+    b.key(Key::Enter);
+    b.write(" ");
+    let (_, on, first) = list(&b).expect("open");
+    assert!(on == 62 && first > 30, "{on} {first}");
+    // Turned away from the marked one, Enter first shows it.
+    b.key(Key::PageUp);
+    assert!(list(&b).unwrap().1 < 55);
+    b.key(Key::End);
+    let (r, ..) = list(&b).unwrap();
+    b.app.input(Input::Scroll {
+        x: r.x + 20,
+        y: r.y + 20,
+        dy: -9999,
+    });
+    b.key(Key::Enter);
+    assert!(list(&b).expect("still open").2 > 30);
+    b.key(Key::Char('l'));
+    assert_eq!(
+        list(&b).unwrap().1,
+        3,
+        "on from the last, round to the first"
+    );
+    b.key(Key::Char('l'));
+    assert_eq!(list(&b).unwrap().1, 4, "and then the next");
+}
+
+#[test]
+fn the_list_stays_in_the_window_wherever_the_field_is() {
+    let filler = "<p>rad</p>".repeat(60);
+    for over in [0, 300, 480, 900] {
+        let page = format!(
+            "<div style='height:{over}px'></div><select name=s>{}</select>{filler}",
+            "<option>en</option>".repeat(40)
+        );
+        for away in [0, 2000] {
+            let mut b = with_page(&page);
+            b.key(Key::Tab);
+            let i = b.first(Kind::Web);
+            let r = b.app.layout.rects[i];
+            b.app.input(Input::Scroll {
+                x: r.x + 500,
+                y: r.y + 100,
+                dy: away,
+            });
+            settle(&mut b);
+            b.write(" ");
+            let (list, ..) = list(&b).expect("the list");
+            let (w, h, _) = b.app.size;
+            assert!(
+                list.x >= 0 && list.y >= 0 && list.x + list.w <= w && list.y + list.h <= h,
+                "{over} {away}: {list:?} in {w}x{h}"
+            );
+        }
+    }
+    // Near the foot it opens over its field.
+    let page = "<div style='height:420px'></div><select><option>a</option><option>b</option>\
+        <option>c</option><option>d</option><option>e</option></select>";
+    let mut b = with_page(page);
+    tap(&mut b, 0);
+    let menu = b.app.menu.as_ref().expect("the list").field;
+    let (list, ..) = list(&b).unwrap();
+    assert!(list.y + list.h <= menu.y, "{list:?} over {menu:?}");
+}
+
+#[test]
+fn the_list_is_closed_by_what_moves_the_page_and_not_opened_for_what_has_none() {
+    let mut b = with_page(&land());
+    tap(&mut b, 0);
+    b.app.resize(900, 500, 1);
+    assert!(list(&b).is_none(), "another size");
+    let mut b = with_page(&land());
+    tap(&mut b, 0);
+    b.ctrl('r');
+    settle(&mut b);
+    assert!(list(&b).is_none(), "a command");
+    for said in ["disabled", "multiple"] {
+        let mut b = with_page(&format!("<select {said}><option>a</option></select>"));
+        b.key(Key::Tab);
+        b.write(" ");
+        assert!(list(&b).is_none(), "{said}");
+    }
+    let mut b = with_page("<select multiple><option>a</option></select>");
+    tap(&mut b, 0);
+    assert!(list(&b).is_none());
+    // A long name is cut with dots and the list stays in the window.
+    let long = "veldig ".repeat(60);
+    let mut b = with_page(&format!(
+        "<select style='width:80px;margin-left:700px'><option>{long}</option></select>"
+    ));
+    tap(&mut b, 0);
+    let (r, ..) = list(&b).expect("the list");
+    assert!(r.x >= 0 && r.x + r.w <= b.app.size.0, "{r:?}");
+}
+
+#[test]
+fn the_list_stands_at_its_field_on_a_turned_page_and_goes_with_the_page() {
+    let filler = "<p>rad</p>".repeat(60);
+    let page = format!(
+        "<div style='height:300px'></div><select><option>a</option><option>b</option></select>\
+         <p><a href='/annen'>annen</a></p>{filler}"
+    );
+    let mut b = with_page(&page);
+    let i = b.first(Kind::Web);
+    let r = b.app.layout.rects[i];
+    b.app.input(Input::Scroll {
+        x: r.x + 500,
+        y: r.y + 100,
+        dy: 200,
+    });
+    settle(&mut b);
+    b.key(Key::Tab);
+    b.write(" ");
+    let place = {
+        let page = b.nodes()[i].page.as_ref().expect("a page");
+        page.stops(page_wide(&b, i))[0].0
+    };
+    let field = b.app.menu.as_ref().expect("the list").field;
+    assert_eq!((field.y, field.h), (r.y + place.y - 200, place.h));
+    assert_eq!(list(&b).unwrap().0.y, field.y + field.h + 4);
+    // A page on its way comes while the list is open.
+    let mut b = with_page(&page);
+    {
+        let mut disk = b.machine.0.borrow_mut();
+        disk.slow = "http://fjell.no/annen".into();
+        disk.pages
+            .insert("http://fjell.no/annen".into(), (200, "<p>Annen</p>".into()));
+    }
+    follow(&mut b, "/annen");
+    b.key(Key::Tab);
+    b.key(Key::Tab);
+    tap(&mut b, 0);
+    assert!(list(&b).is_some(), "open while the other is on its way");
+    b.machine.0.borrow_mut().slow.clear();
+    settle(&mut b);
+    assert!(page_text(&b).contains("Annen"), "{}", page_text(&b));
+    assert!(list(&b).is_none(), "the list went with its page");
+}

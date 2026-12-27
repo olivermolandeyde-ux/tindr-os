@@ -3035,3 +3035,12 @@ mus, hjul og tastatur (piler, Home, End, første bokstav, Enter, Escape), og pla
 eller over feltet. `app-nett` har fått et steg som åpner den i QEMU (`desktop-nett-list`).
 Tre tester som ventet at et klikk hoppet videre, velger nå fra listen. Vurdering gjenstår.
 
+## 2026-12-27: nedtrekkslisten, første vurdering
+
+Fersk underagent (commit 21d412c): utseende og bruk 4, kode og tester 3. 4 av 18 plantede
+feil ble fanget. Rettet: listen holder seg i vinduet (feltet rulles inn først); klikk på
+rullefeltet ruller i stedet for å velge; Ctrl-tastene går til nettleseren; PageUp og
+PageDown; lange navn kuttes med prikker; Enter viser først et merke som er rullet bort.
+Tester for det som slapp gjennom; de plantede feilene jeg prøvde igjen, fanges nå. Ny
+vurdering gjenstår.
+

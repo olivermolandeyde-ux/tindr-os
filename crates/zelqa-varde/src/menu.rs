@@ -36,17 +36,16 @@ impl Menu {
     /// window: how many are seen in a window `h` high, and where the list begins.
     fn place(&self, h: i32, k: i32) -> (usize, i32) {
         let many = self.choices.len();
-        let below = self.field.y + self.field.h + 4 * k;
-        let (under, over) = (
-            Self::fit(h - below - 4 * k, k),
-            Self::fit(self.field.y - 8 * k, k),
-        );
+        // Never outside the window, wherever the field is said to be.
+        let top = self.field.y.clamp(0, h);
+        let below = (self.field.y + self.field.h + 4 * k).clamp(0, h);
+        let (under, over) = (Self::fit(h - below - 4 * k, k), Self::fit(top - 8 * k, k));
         let high = |rows: usize| rows as i32 * CHOICE_H * k + 8 * k;
         if under >= many || under >= over.max(4) {
             (many.min(under), below)
         } else if over >= 4.min(many) {
             let rows = many.min(over);
-            (rows, self.field.y - 4 * k - high(rows))
+            (rows, top - 4 * k - high(rows))
         } else {
             (many.min(Self::fit(h - 8 * k, k).max(1)), 4 * k)
         }
@@ -63,6 +62,31 @@ impl Menu {
         let wide = self.field.w.max(self.widest + 28 * k).max(120 * k).min(w);
         let x = self.field.x.min(w - wide).max(0);
         Rect::new(x, y, wide, rows as i32 * CHOICE_H * k + 8 * k)
+    }
+
+    /// Whether a point is on the bar that shows how far a long list is turned, and
+    /// then which way a press there turns it.
+    pub fn bar_at(&self, (x, y): (i32, i32), (w, h, k): (i32, i32, i32)) -> Option<isize> {
+        let (r, rows) = (self.frame(w, h, k), self.rows(h, k));
+        let long = rows < self.choices.len();
+        if !long || x < r.x + r.w - 12 * k || x >= r.x + r.w || y < r.y || y >= r.y + r.h {
+            return None;
+        }
+        let page = rows.max(2) as isize - 1;
+        let before = (y - r.y) * (self.choices.len() as i32) < r.h * self.first as i32;
+        let after = (y - r.y) * (self.choices.len() as i32) >= r.h * (self.first + rows) as i32;
+        Some(if before {
+            -page
+        } else if after {
+            page
+        } else {
+            0
+        })
+    }
+
+    /// Whether the marked choice is among those seen.
+    pub fn is_marked_seen(&self, h: i32, k: i32) -> bool {
+        self.on >= self.first && self.on < self.first + self.rows(h, k)
     }
 
     /// The choice at a point of the window.

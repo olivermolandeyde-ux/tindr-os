@@ -1019,7 +1019,7 @@ impl Scene<'_> {
                 p.text_muted
             };
             let at = (place.x + 10 * k, baseline(place, &style));
-            write(c, name, at, &style, ink);
+            write(c, &fit(name, &style, place.w - 24 * k), at, &style, ink);
         }
         if rows < menu.choices.len() {
             let row = CHOICE_H * k;
