@@ -3958,7 +3958,14 @@ fn sys_initrd_list(world: &mut World, index: u64, ptr: u64, cap: u64) -> u64 {
 }
 
 /// Reads one initrd file by name (D82).
-fn sys_initrd_read(world: &mut World, name_ptr: u64, name_len: u64, buf: u64, cap: u64) -> u64 {
+fn sys_initrd_read(
+    world: &mut World,
+    task: u32,
+    name_ptr: u64,
+    name_len: u64,
+    buf: u64,
+    cap: u64,
+) -> u64 {
     let (raw, n) = match user_str(name_ptr, name_len) {
         Ok(v) => v,
         Err(rc) => return rc,
@@ -3966,6 +3973,11 @@ fn sys_initrd_read(world: &mut World, name_ptr: u64, name_len: u64, buf: u64, ca
     let Ok(path) = core::str::from_utf8(&raw[..n]) else {
         return ERR_FAULT;
     };
+    // An app in its sandbox may read the fonts for other languages, and nothing else.
+    if is_sandboxed(world, task) && !path.starts_with("skrifter/") {
+        note_denied(world);
+        return ERR_DENIED;
+    }
     if ensure_initrd(world).is_err() {
         return ERR_UNKNOWN;
     }
@@ -4193,7 +4205,6 @@ fn dispatch(
                 | SYS_SPAWN_CONFINED
                 | SYS_REG_REGISTER
                 | SYS_INITRD_LIST
-                | SYS_INITRD_READ
                 | SYS_NET_OPEN
                 | SYS_NET_RX
                 | SYS_NET_TX
@@ -4245,7 +4256,7 @@ fn dispatch(
         SYS_CLOSE => sys_close(world, task, a0),
         SYS_HEAP_GROW => sys_heap_grow(world, task, a0),
         SYS_INITRD_LIST => sys_initrd_list(world, a0, a1, a2),
-        SYS_INITRD_READ => sys_initrd_read(world, a0, a1, a2, a3),
+        SYS_INITRD_READ => sys_initrd_read(world, task, a0, a1, a2, a3),
         SYS_SPAWN => return sys_spawn(world, task, a0, a1, a2, a3),
         SYS_SPAWN_CONFINED => return sys_spawn_confined(world, task, a0, a1, a2, a3),
         SYS_DEV_LIST => sys_dev_list(world, a0, a1, a2),

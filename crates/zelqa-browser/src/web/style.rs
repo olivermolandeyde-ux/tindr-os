@@ -847,6 +847,7 @@ impl Styled {
                         .to_string(),
                 }
             }
+            "direction" => if l.leftward { "rtl" } else { "ltr" }.to_string(),
             "flex-direction" => match (l.down, l.backwards) {
                 (false, false) => "row",
                 (false, true) => "row-reverse",

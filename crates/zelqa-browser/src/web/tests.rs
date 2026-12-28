@@ -4828,3 +4828,77 @@ fn signs_with_colours_stand_in_the_words_as_one_each() {
     let words = super::out::words(&page("p { width: 1px }", "<p>日本。語</p>").layout);
     assert_eq!(words, "日本。語");
 }
+
+#[test]
+fn all_languages_have_letters_and_go_the_way_they_are_written() {
+    use super::letters::SYSTEM;
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/noto-world/"
+    );
+    // Laid out until all the fonts it asks for have come.
+    let show = |body: &str, wide: i32| {
+        let doc = parse_page(&format!(
+            "<html><body style='margin:0'>{body}</body></html>"
+        ));
+        let mut sheets = Sheets::default();
+        sheets.add("p { margin: 0; font-size: 20px }");
+        let fonts = Rc::new(super::letters::Fonts::default());
+        let mut asked = 0;
+        loop {
+            let shown = super::out::show_in(&doc.root, &sheets, &fonts, wide, 600);
+            let Some(name) = fonts.wants() else {
+                return (shown, asked);
+            };
+            assert_eq!(name.from, SYSTEM);
+            let file = std::fs::read(format!("{folder}{}", name.source)).expect("a font");
+            assert!(fonts.take(&name, Some(&file)));
+            asked += 1;
+        }
+    };
+    for (text, letters) in [
+        ("日本語です", 5),
+        ("你好世界", 4),
+        ("안녕하세요", 5),
+        ("Привет", 6),
+        ("Καλημέρα", 8),
+        ("สวัสดี", 6),
+        ("नमस्ते", 6),
+        ("გამარჯობა", 9),
+    ] {
+        let (shown, asked) = show(&format!("<p>{text}</p>"), 800);
+        assert!(asked > 0, "{text}");
+        assert_eq!(text.chars().count(), letters);
+        for p in &shown.layout.paints {
+            if let Paint::Text { text, own, .. } = p {
+                let own = own.as_ref().expect("letters for it");
+                let has = |c| zelqa_gfx::Typeface::has_glyph(own, c);
+                assert!(text.chars().all(has), "{text}");
+            }
+        }
+    }
+    // Nothing is asked for that is not needed.
+    assert_eq!(
+        show("<p>Blåbærsyltetøy «på» brødskiva – 10 €</p>", 800).1,
+        0
+    );
+    // From the right, also in the middle of what is not, with its brackets and numbers.
+    let said = |body: &str| {
+        let shown = show(body, 800).0;
+        let mut each: Vec<(i32, String)> = (shown.layout.paints.iter())
+            .filter_map(|p| match p {
+                Paint::Text { text, x, .. } => Some((*x, text.clone())),
+                _ => None,
+            })
+            .collect();
+        each.sort();
+        let text: String = each.iter().map(|e| e.1.as_str()).collect();
+        (text, each[0].0)
+    };
+    let (text, x) = said("<p>a אב גד, b</p>");
+    assert_eq!((text.as_str(), x), ("a דג בא, b", 0));
+    let (text, x) = said("<p dir=rtl>אב (12%) <b>גד</b></p>");
+    assert_eq!(text, "דג (%12) בא");
+    assert!(x > 600, "{x}");
+    assert_eq!(said("<p dir=rtl style='text-align: left'>אב</p>").1, 0);
+}

@@ -16,7 +16,7 @@ use zelqa_browser::layout::{
 };
 use zelqa_browser::web::dom::Dom;
 use zelqa_browser::web::fields::{self, Control, Fields, Sending};
-use zelqa_browser::web::letters::{Fonts, Name};
+use zelqa_browser::web::letters::{Fonts, Name, SYSTEM};
 use zelqa_browser::web::out::{Shown, show_filled};
 use zelqa_browser::web::pictures::{FROM, Pictures, Pix};
 use zelqa_browser::web::sheet::{Beside, Sheets};
@@ -828,6 +828,11 @@ impl Page {
     pub(crate) fn wants_font(&self) -> Option<(Name, String)> {
         loop {
             let name = self.fonts.wants()?;
+            // Those of the system are not on the web.
+            if name.from == SYSTEM {
+                let address = format!("{SYSTEM}{}", name.source);
+                return Some((name, address));
+            }
             let address = zelqa_fetch::Url::parse(&name.from).and_then(|u| u.join(&name.source));
             match address {
                 Some(address) => return Some((name, address.text())),

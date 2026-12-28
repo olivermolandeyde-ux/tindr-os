@@ -12,6 +12,7 @@ use super::boxes::{Bx, Kind, Word, whole, wide};
 use super::flow::{Flow, Frag, Mark, Shares};
 use super::look::{Across, Display, Hang, Look};
 use super::value::round;
+use super::ways::{self, Way};
 
 /// How far the letters go over and under their line, and half the room around them.
 fn letters(look: &Look) -> (i32, i32) {
@@ -59,6 +60,102 @@ impl Put<'_> {
             Put::Open(_, wide) | Put::Close(wide) => parts(*wide),
         }
     }
+}
+
+/// What is on a line, where some of it goes to the left, in the order it stands there.
+#[inline(never)]
+fn turned(row: Vec<Put<'_>>, left: bool) -> Vec<Put<'_>> {
+    let mut all: Vec<Put<'_>> = Vec::with_capacity(row.len());
+    let mut own: Vec<Option<Way>> = Vec::with_capacity(row.len());
+    for put in row {
+        let Put::Word {
+            b,
+            text,
+            wide: whole,
+            soft,
+        } = put
+        else {
+            all.push(put);
+            own.push(None);
+            continue;
+        };
+        // The room before a word, and the signs at its ends, may go another way than it.
+        let is_way = |c: char| ways::way(c).is_some();
+        let from = text.find(is_way);
+        let end = text.char_indices().rfind(|c| is_way(c.1));
+        let end = end.map_or(text.len(), |(at, c)| at + c.len_utf8());
+        let spaces = text.len() - text.trim_start_matches(' ').len();
+        let from = match from {
+            Some(from) if ways::goes_left(&text) => from,
+            _ => spaces,
+        };
+        let end = if ways::goes_left(&text) {
+            end
+        } else {
+            text.len()
+        };
+        let parts = [
+            &text[..spaces],
+            &text[spaces..from],
+            &text[from..end],
+            &text[end..],
+        ];
+        let mut room = whole;
+        let last = parts.iter().rposition(|p| !p.is_empty());
+        for (n, part) in parts.into_iter().enumerate().filter(|(_, p)| !p.is_empty()) {
+            // Together they are as wide as they were.
+            let own_room = if Some(n) == last {
+                room
+            } else {
+                wide(part, &b.look)
+            };
+            room -= own_room;
+            // A number goes with what is written before it.
+            let before = own.iter().rev().find_map(|w| *w);
+            let before = before.unwrap_or(if left { Way::Left } else { Way::Right });
+            let way = match ways::first_way(part) {
+                None if part.contains(ways::is_digit) => Some(before),
+                way => way,
+            };
+            own.push(way);
+            all.push(Put::Word {
+                b,
+                text: String::from(part),
+                wide: own_room,
+                soft,
+            });
+        }
+    }
+    let (order, own) = ways::order(&own, left);
+    for (put, way) in all.iter_mut().zip(own) {
+        if let (Put::Word { text, .. }, Way::Left) = (put, way) {
+            *text = ways::from_the_left(text);
+        }
+    }
+    // What opens still does so before what closes it.
+    let mut place: Vec<usize> = (0..all.len()).map(|_| 0).collect();
+    for (at, n) in order.iter().enumerate() {
+        place[*n] = at;
+    }
+    let mut open = Vec::new();
+    let mut pairs = Vec::new();
+    for (n, put) in all.iter().enumerate() {
+        match put {
+            Put::Open(..) => open.push(n),
+            Put::Close(_) => pairs.extend(open.pop().map(|o| (o, n))),
+            _ => {}
+        }
+    }
+    let mut out: Vec<Option<Put<'_>>> = (0..all.len()).map(|_| None).collect();
+    for (put, at) in all.into_iter().zip(&place) {
+        out[*at] = Some(put);
+    }
+    for (a, b) in pairs {
+        if place[b] < place[a] {
+            out.swap(place[a], place[b]);
+        }
+    }
+    out.into_iter().flatten().collect()
 }
 
 /// Where the next line may be, given how far down and how high it is.
@@ -406,7 +503,11 @@ impl<'b> Lines<'b> {
             }
             end -= 1;
         }
-        let row = core::mem::take(&mut self.row);
+        let mut row = core::mem::take(&mut self.row);
+        let lefts = |p: &Put<'_>| matches!(p, Put::Word { text, .. } if ways::goes_left(text));
+        if self.look.leftward || row.iter().any(lefts) {
+            row = turned(row, self.look.leftward);
+        }
         let used: i32 = row.iter().map(Put::wide).sum();
         (self.used, self.may) = (0, None);
         if self.look.clamp.is_some_and(|most| self.lines >= most) {
@@ -457,6 +558,7 @@ impl<'b> Lines<'b> {
         let left = (self.room() - used).max(0);
         let mut x = parts(self.edges.0)
             + match self.look.across {
+                Across::Start | Across::Even if self.look.leftward => left,
                 Across::Start | Across::Left | Across::Even => 0,
                 Across::Middle => left / 2,
                 Across::End => left,

@@ -2859,3 +2859,13 @@ Alternativer: (a) som de fleste nettlesere, der andre på siden også kan legge 
 nettsteder får verken sende eller lagre kapsler. En lenke fra et annet nettsted følges som
 vanlig, men et skjema derfra sendes uten innloggingen din (`SameSite`). Ulempe: noen innebygde
 innlogginger fra tredjepart virker ikke.
+
+## 2026-12-28: Skrifter for alle språk ligger i systembildet, en liten fil om gangen
+54 350 tegn trenger 19 MB skrift (Noto, åpen lisens). Alternativer: (a) legge alt i hvert
+program, (b) hente fra nettet, (c) 226 små filer i systembildet som appen leser når et tegn
+trengs. Valgt (c): (a) koster 19 MB for hver app som er åpen, og (b) røper hva du leser. En app
+i sandkassen får lese filene under `skrifter/` og ingenting annet i systembildet.
+Kinesiske tegnformer brukes også for japansk der de to er ulike.
+
+Endret test: `a_font_may_stand_in_the_sheet_and_letters_come_from_several` ventet at bare sidens
+egen skrift ble bedt om. Nå brukes systemets skrift mens sidens er på vei, og testen krever begge.

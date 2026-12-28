@@ -273,6 +273,8 @@ pub struct Look {
     /// The size of its letters was said in pixels, here or further out.
     pub sized: bool,
     pub own: Option<Lettering>,
+    /// What is written goes from the right to the left.
+    pub leftward: bool,
     pub line: LineHeight,
     pub ink: Ink,
     pub underline: bool,
@@ -434,6 +436,7 @@ impl Look {
             families: Rc::from(""),
             sized: false,
             own: None,
+            leftward: false,
             line: LineHeight::Normal,
             ink: Ink::BLACK,
             underline: false,
@@ -525,6 +528,7 @@ impl Look {
             families: self.families.clone(),
             sized: self.sized,
             own: self.own.clone(),
+            leftward: self.leftward,
             line: self.line,
             ink: self.ink,
             // Drawn under all that is inside, though strictly not handed down.
@@ -816,6 +820,14 @@ fn hints(el: &Element, look: &mut Look) {
             look.height = h;
         }
     }
+    match el.attr("dir").map(str::to_ascii_lowercase).as_deref() {
+        Some("rtl") => look.leftward = true,
+        Some("ltr") => look.leftward = false,
+        Some("auto") => {
+            look.leftward = super::ways::first_way(&el.text()) == Some(super::ways::Way::Left);
+        }
+        _ => {}
+    }
     if let Some(paper) = el.attr("bgcolor").and_then(|c| ink(c, look.ink)) {
         look.paper = paper;
     }
@@ -935,6 +947,7 @@ fn take(look: &mut Look, name: &str, from: &Look) {
             look.families = from.families.clone();
         }
         "line-height" => look.line = from.line,
+        "direction" => look.leftward = from.leftward,
         "text-align" => look.across = from.across,
         "text-decoration" | "text-decoration-line" => {
             (look.underline, look.struck) = (from.underline, from.struck);
@@ -1863,8 +1876,10 @@ fn set(
                 _ => 0.0,
             };
         }
+        "direction" => look.leftward = value == "rtl",
         "text-align" => {
             look.across = match value {
+                "end" if look.leftward => Across::Left,
                 "center" | "-webkit-center" => Across::Middle,
                 "right" | "end" => Across::End,
                 "justify" => Across::Even,

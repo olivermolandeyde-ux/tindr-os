@@ -19,6 +19,9 @@ pub mod signs;
 pub mod style;
 mod table;
 pub mod value;
+pub mod ways;
+#[rustfmt::skip]
+pub mod world;
 
 #[cfg(test)]
 mod tests;

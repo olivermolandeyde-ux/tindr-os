@@ -13,6 +13,10 @@ use zelqa_gfx::{Style, TextFace, Typeface};
 use zelqa_woff::{Face, Font};
 
 use super::sheet::{Decl, split_top};
+use super::world::{FILES, LETTERS};
+
+/// Where the fonts of the system for other languages are from; no page is from there.
+pub const SYSTEM: &str = "skrift:";
 
 /// The most fonts of a page, and the most bytes in one that stands in the sheet itself.
 const MOST: usize = 32;
@@ -142,12 +146,18 @@ enum State {
     Not,
 }
 
+/// Letters for all languages: those of the page before them, the weight, those of the system
+/// before them, and all of it together.
+type Far = (Option<Lettering>, u16, TextFace, Lettering);
+
 /// The fonts of a page, as they come.
 #[derive(Debug, Default)]
 pub struct Fonts {
     held: RefCell<BTreeMap<Name, State>>,
     wanted: RefCell<Vec<Name>>,
     made: RefCell<BTreeMap<(String, u16, bool), Option<Lettering>>>,
+    /// Letters for all languages in one weight, behind those of a page or none.
+    world: RefCell<Vec<Far>>,
     /// The signs with colours of their own, as they are drawn.
     pub signs: super::signs::Held,
 }
@@ -170,6 +180,7 @@ impl Fonts {
         let state = font.map_or(State::Not, |f| State::Here(Rc::new(f)));
         self.held.borrow_mut().insert(name.clone(), state);
         self.made.borrow_mut().clear();
+        self.world.borrow_mut().clear();
         came
     }
 
@@ -195,6 +206,42 @@ impl Fonts {
         held.insert(name.clone(), State::Asked);
         self.wanted.borrow_mut().push(name.clone());
         None
+    }
+
+    /// The letters that `text` is set in when neither `own` nor the system's usual ones have
+    /// all of it, but some font for other languages has.
+    pub fn for_all(
+        self: &Rc<Self>,
+        text: &str,
+        own: Option<&Lettering>,
+        weight: u16,
+        behind: TextFace,
+    ) -> Option<Lettering> {
+        let has = |c: char| own.is_some_and(|own| own.has_glyph(c)) || behind.stack().has_glyph(c);
+        let lacks = |c: char| c as u32 > 0xff && file_of(c).is_some() && !has(c);
+        if text.is_ascii() || !text.chars().any(lacks) {
+            return None;
+        }
+        let mut all = self.world.borrow_mut();
+        let known = all
+            .iter()
+            .find(|w| w.0.as_ref() == own && w.1 == weight && w.2 == behind);
+        if let Some(known) = known {
+            return Some(known.3.clone());
+        }
+        let made = Lettering(Rc::new(Set {
+            parts: Vec::new(),
+            weight,
+            leans: behind.italic,
+            behind,
+            fonts: self.clone(),
+            world: Some(World {
+                before: own.cloned(),
+                faces: RefCell::default(),
+            }),
+        }));
+        all.push((own.cloned(), weight, behind, made.clone()));
+        Some(made)
     }
 
     /// The lettering of `family` in this weight, if the page has rules for it.
@@ -226,6 +273,7 @@ impl Fonts {
                 leans,
                 behind,
                 fonts: self.clone(),
+                world: None,
             }))
         });
         self.made.borrow_mut().insert(key, made.clone());
@@ -329,6 +377,23 @@ struct Set {
     /// For the letters none of them has, and until they have come.
     behind: TextFace,
     fonts: Rc<Fonts>,
+    /// It is one of those for all languages.
+    world: Option<World>,
+}
+
+#[derive(Debug)]
+struct World {
+    /// The letters of the page itself, which go before.
+    before: Option<Lettering>,
+    /// Those that are here, by their numbers in [`FILES`].
+    faces: RefCell<BTreeMap<u16, Rc<Face>>>,
+}
+
+/// Which file has a letter.
+fn file_of(c: char) -> Option<u16> {
+    let c = c as u32;
+    let at = LETTERS.partition_point(|l| l.1 < c);
+    LETTERS.get(at).filter(|l| l.0 <= c).map(|l| l.2)
 }
 
 /// A page's own letters in one weight: most often of several files, each with some of them.
@@ -344,7 +409,33 @@ impl PartialEq for Lettering {
 impl Eq for Lettering {}
 
 impl Lettering {
+    /// The letter in one of the fonts for all languages.
+    fn far_face(&self, world: &World, c: char) -> Option<Rc<Face>> {
+        if let Some(face) = world.before.as_ref().and_then(|b| b.face(c)) {
+            return Some(face);
+        }
+        if self.0.behind.stack().has_glyph(c) {
+            return None;
+        }
+        let file = file_of(c)?;
+        if let Some(face) = world.faces.borrow().get(&file) {
+            return Some(face.clone());
+        }
+        let font = self.0.fonts.get(&Name {
+            from: SYSTEM.to_string(),
+            source: FILES[usize::from(file)].to_string(),
+        })?;
+        let (low, high) = font.weights().unwrap_or((400, 400));
+        let weight = self.0.weight.clamp(low, high);
+        let face = Rc::new(Face::new(font, weight, self.0.leans));
+        world.faces.borrow_mut().insert(file, face.clone());
+        Some(face)
+    }
+
     fn face(&self, c: char) -> Option<Rc<Face>> {
+        if let Some(world) = &self.0.world {
+            return self.far_face(world, c);
+        }
         let covering = self.0.parts.iter().filter(|p| p.rule.covers(c));
         covering.into_iter().find_map(|part| {
             let mut held = part.face.borrow_mut();
@@ -554,10 +645,13 @@ mod tests {
         assert_eq!(wide(&page(&css, "<p>AA</p>", &fonts)), 100);
         assert!(fonts.wants().is_none(), "no word has a letter of the other");
         page(&css, "<p>AЖ</p>", &fonts);
-        assert_eq!(
-            fonts.wants().map(|n| n.source),
-            Some("cyr.woff2".to_string())
-        );
+        // The page's own, and until that comes the system's.
+        let mut wanted: Vec<Name> = core::iter::from_fn(|| fonts.wants()).collect();
+        wanted.sort();
+        let wanted: Vec<_> = (wanted.iter())
+            .map(|n| (n.from == SYSTEM, n.source.as_str()))
+            .collect();
+        assert_eq!(wanted, [(false, "cyr.woff2"), (true, "cyrillic.woff2")]);
         // `V` is in the font, but the rule is not for it.
         let plain = wide(&page("p { font: 100px sans-serif }", "<p>V</p>", &fonts));
         assert_eq!(wide(&page(&css, "<p>V</p>", &fonts)), plain);

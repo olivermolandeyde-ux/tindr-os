@@ -34,7 +34,7 @@ pub const ENTRY_LEN: usize = 20;
 /// Longest name accepted, in bytes.
 pub const MAX_NAME: usize = 64;
 /// Most entries one archive may hold.
-pub const MAX_ENTRIES: usize = 96;
+pub const MAX_ENTRIES: usize = 512;
 /// Largest archive this format can describe (offsets are `u32`).
 pub const MAX_ARCHIVE: usize = u32::MAX as usize;
 
@@ -317,7 +317,7 @@ mod tests {
         bad[15] = 0;
         assert_eq!(Archive::parse(&bad).unwrap_err(), Error::BadCount);
         let mut bad = valid.clone();
-        bad[12] = MAX_ENTRIES as u8 + 1;
+        bad[12..16].copy_from_slice(&(MAX_ENTRIES as u32 + 1).to_le_bytes());
         assert_eq!(Archive::parse(&bad).unwrap_err(), Error::TooManyEntries);
         let mut bad = valid.clone();
         bad.truncate(valid.len() - 1);

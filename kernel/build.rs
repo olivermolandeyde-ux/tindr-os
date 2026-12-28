@@ -1371,6 +1371,32 @@ fn main() {
         .expect("nettest name");
     b.add("system/unix-script.sh", &unix_script_bytes)
         .expect("unix script name");
+    // The fonts for other languages, which apps read one at a time as they need them.
+    let fonts = manifest_dir.join("../assets/fonts/noto-world");
+    println!("cargo:rerun-if-changed={}", fonts.display());
+    let mut names: Vec<_> = std::fs::read_dir(&fonts)
+        .expect("the fonts")
+        .map(|f| {
+            f.expect("a font")
+                .file_name()
+                .into_string()
+                .expect("its name")
+        })
+        .filter(|n| n.ends_with(".woff2"))
+        .collect();
+    names.sort();
+    let font_files: Vec<(String, Vec<u8>)> = names
+        .into_iter()
+        .map(|n| {
+            (
+                format!("skrifter/{n}"),
+                std::fs::read(fonts.join(&n)).expect("a font"),
+            )
+        })
+        .collect();
+    for (name, bytes) in &font_files {
+        b.add(name, bytes).expect("font name");
+    }
     let archive = b.finish().expect("initrd archive");
     std::fs::write(out_dir.join("initrd.img"), &archive).expect("write initrd.img");
 }

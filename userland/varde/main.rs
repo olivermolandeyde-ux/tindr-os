@@ -16,6 +16,7 @@ use alloc::vec::Vec;
 use zelqa_design::Appearance;
 use zelqa_gfx::Canvas;
 use zelqa_rt::{
+    SYS_INITRD_READ, syscall,
     alarm, clock, exit_now, gate_create, host, mem_map, mem_unmap, pending, recv_handle,
     say, send, send_handle, share, uptime_ns, yield_now,
 };
@@ -68,6 +69,24 @@ struct Machine {
 }
 
 impl System for Machine {
+    fn font(&mut self, name: &str) -> Option<Vec<u8>> {
+        // The largest of them is well under this.
+        let mut data = alloc::vec![0u8; 1 << 20];
+        let path = format!("skrifter/{name}");
+        let size = syscall(
+            SYS_INITRD_READ,
+            path.as_ptr() as u64,
+            path.len() as u64,
+            data.as_mut_ptr() as u64,
+            data.len() as u64,
+        );
+        if failed(size) {
+            say(&format!("app: no font {name}\n"));
+            return None;
+        }
+        data.truncate(size as usize);
+        Some(data)
+    }
     fn setting(&mut self, name: &str) -> String {
         // What runs is asked for by name; only the system app is answered.
         match name {

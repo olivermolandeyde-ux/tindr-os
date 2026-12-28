@@ -19,8 +19,8 @@ use super::look::{
 };
 use super::pictures::{Pictures, said_wide, source};
 use super::sheet::{Beside, Holding, Sheets, declarations};
-use super::signs;
 use super::value::{Ink, Len};
+use super::{signs, ways};
 use crate::layout::{Fine, font_style};
 use zelqa_draw::Outline;
 
@@ -374,7 +374,7 @@ impl Maker<'_> {
         if look.item {
             sign = self.sign(at, &look);
             if let Some(own) = sign.take_if(|_| look.sign_inside) {
-                kids.push(words(&format!("{own} "), &child_of(&look), link));
+                kids.push(self.words(&format!("{own} "), &child_of(&look), link));
             }
         }
         self.drawn(at, &look, Beside::Before, link, &mut kids);
@@ -388,7 +388,7 @@ impl Maker<'_> {
                 Child::Text(_) if closed => {}
                 Child::Text(text) => {
                     let own = inner.get_or_insert_with(|| self.shared(look.child()));
-                    kids.push(words(text, own, link));
+                    kids.push(self.words(text, own, link));
                 }
             }
         }
@@ -520,7 +520,7 @@ impl Maker<'_> {
                 }
                 if !name.trim().is_empty() {
                     let said = format!("[{}]", name.trim());
-                    kids.push(words(&said, &child_of(own), link));
+                    kids.push(self.words(&said, &child_of(own), link));
                 }
             }
         }
@@ -688,14 +688,14 @@ impl Maker<'_> {
                 match self.caret(at, &value) {
                     Some(caret) => {
                         let text = Rc::new(text);
-                        kids.push(words(&value[..caret], &text, None));
+                        kids.push(self.words(&value[..caret], &text, None));
                         kids.push(caret_box(&text));
-                        kids.push(words(&value[caret..], &text, None));
+                        kids.push(self.words(&value[caret..], &text, None));
                     }
                     None if value.is_empty() => {
                         self.hint(at, text, &mut kids);
                     }
-                    None => kids.push(words(&value, &Rc::new(text), None)),
+                    None => kids.push(self.words(&value, &Rc::new(text), None)),
                 }
             }
             Control::Choice => {
@@ -711,7 +711,7 @@ impl Maker<'_> {
                     let widest = widest.max().unwrap_or(0).min(600 * FP);
                     own.width = Len::px((widest + FP - 1).div_euclid(FP) as f32 + across as f32);
                 }
-                kids.push(words(&unbroken(&label), &Rc::new(text), None));
+                kids.push(self.words(&unbroken(&label), &Rc::new(text), None));
             }
             Control::Submit | Control::Reset | Control::Plain => {
                 let otherwise = match (kind, el.attr("type")) {
@@ -721,7 +721,7 @@ impl Maker<'_> {
                     _ => "Send inn",
                 };
                 let label = el.attr("value").or(el.attr("alt")).unwrap_or(otherwise);
-                kids.push(words(&unbroken(label), &Rc::new(text), None));
+                kids.push(self.words(&unbroken(label), &Rc::new(text), None));
             }
             Control::Tick | Control::Radio => {
                 // What the page puts before and after one it draws by itself.
@@ -736,7 +736,7 @@ impl Maker<'_> {
         if kids.is_empty() && own.control {
             let mut text = own.child();
             text.line = LineHeight::Px(line as f32);
-            kids.push(words("\u{a0}", &Rc::new(text), None));
+            kids.push(self.words("\u{a0}", &Rc::new(text), None));
         }
         let mut made = finished(look, kids, link);
         made.at = Some(at);
@@ -753,6 +753,22 @@ impl Maker<'_> {
             caret -= 1;
         }
         Some(caret)
+    }
+
+    /// The words of `text`, in letters that have them all where there are such.
+    fn words(&self, text: &str, look: &Rc<Look>, link: Option<usize>) -> Bx {
+        let joined = ways::joined(text);
+        let text = joined.as_deref().unwrap_or(text);
+        let weight = look.weight;
+        let far = self
+            .fonts
+            .for_all(text, look.own.as_ref(), weight, face_of(look));
+        let Some(far) = far else {
+            return words(text, look, link);
+        };
+        let mut look = (**look).clone();
+        look.own = Some(far);
+        words(text, &Rc::new(look), link)
     }
 
     /// The words a field shows while nothing is written in it.
@@ -773,7 +789,7 @@ impl Maker<'_> {
             Spaces::NoWrap => unbroken(said),
             _ => said.to_string(),
         };
-        kids.push(words(&said, &Rc::new(look), None));
+        kids.push(self.words(&said, &Rc::new(look), None));
     }
 
     /// How much room the words of the field at `at` have, in CSS pixels.
@@ -840,13 +856,13 @@ impl Maker<'_> {
         }
         let text = Rc::new(text);
         if !before.is_empty() {
-            kids.push(words(&before, &text, None));
+            kids.push(self.words(&before, &text, None));
         }
         if caret.is_some() {
             kids.push(caret_box(&text));
         }
         if !after.is_empty() {
-            kids.push(words(&after, &text, None));
+            kids.push(self.words(&after, &text, None));
         }
     }
 
@@ -941,7 +957,7 @@ impl Maker<'_> {
         let content = self.written(at, content);
         let kids = match content.is_empty() {
             true => Vec::new(),
-            false => Vec::from([words(&content, &child_of(&look), link)]),
+            false => Vec::from([self.words(&content, &child_of(&look), link)]),
         };
         // An empty one that is part of a line shows nothing but takes its edges.
         out.push(finished(look, kids, link));

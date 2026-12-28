@@ -15,6 +15,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use varde_wasm::{Host, Memory, Trap, Value};
+use zelqa_browser::web::letters::SYSTEM;
 use zelqa_fetch::Url;
 use zelqa_fetch::cookies::{Asker, Cookies, With};
 use zelqa_page::Answer as WebCame;
@@ -136,6 +137,10 @@ pub trait System {
     /// One of the contract's numbers about the machine, for an app that was given them.
     fn usage(&mut self, _what: i32) -> i64 {
         0
+    }
+    /// One of the system's fonts for other languages, by the name of its file.
+    fn font(&mut self, _name: &str) -> Option<Vec<u8>> {
+        None
     }
     /// Begins to fetch from the web, for an app that may; a number to ask after it.
     fn fetch(&mut self, _request: WebRequest) -> Option<u32> {
@@ -634,6 +639,12 @@ impl HostState {
             while self.sheets.len() < MAX_SHEETS
                 && let Some((name, url)) = page.wants_font()
             {
+                if let Some(file) = url.strip_prefix(SYSTEM) {
+                    let file = self.system.font(file);
+                    let came = page.take_font(&name, file.as_deref());
+                    self.put_on(page.clone(), came, &shown);
+                    continue;
+                }
                 let cookies = self.known(page, Known::Site);
                 let request = WebRequest {
                     method: "GET".into(),

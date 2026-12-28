@@ -3272,3 +3272,10 @@ inni leses ikke. OBJ og FBX er 3D-modeller, ikke bilder, og er ikke begynt på.
 
 **Nye fasitbilder:** startsiden i Nett (ny knapp) og Filer etter sletting. I Filer lyste «Ny
 mappe» før som om pekeren sto over den, og det gjør den ikke lenger. Sett på før de ble godtatt.
+
+**Alle språk.** Før var selv russisk og gresk tomme ruter på nettsider. Nå vises 54 350 tegn:
+kinesisk, japansk, koreansk, arabisk, hebraisk, thai, hindi og mange flere. Arabiske bokstaver
+binder seg sammen, og hebraisk og arabisk går fra høyre til venstre, også midt i norsk tekst,
+med tall og parenteser riktig vei. Sammenlignet med Chromium på en side med 17 språk.
+**Kjente svakheter:** hindi, bengali og lignende mangler sammenslåtte former, og noen vokaltegn
+står på feil side av bokstaven. Skrivefelt og andre apper har ikke skriftene ennå.

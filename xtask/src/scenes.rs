@@ -397,6 +397,10 @@ impl zelqa_varde::System for StillMachine {
     fn progress(&mut self, _number: u32) -> u8 {
         0
     }
+    fn font(&mut self, name: &str) -> Option<Vec<u8>> {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/fonts/noto-world");
+        std::fs::read(std::path::Path::new(folder).join(name)).ok()
+    }
     // The one page there is on this web and its style, as the test server gives them.
     fn fetch(&mut self, request: zelqa_varde::WebRequest) -> Option<u32> {
         let at = NETT_FILES.iter().position(|f| f.0 == request.url)?;
