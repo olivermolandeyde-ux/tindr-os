@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Makes steps for the machine of the tree of a script.
 
+use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -878,14 +879,35 @@ impl Compiler<'_> {
                     }
                 }
             }
-            self.declare_all(&f.body);
+            self.declare_all(&f.body)?;
         }
         self.hoist(&f.body)?;
         self.statements(&f.body)
     }
 
-    /// `let`, `const` and `class` straight in `body`.
-    fn declare_all(&mut self, body: &[Stmt]) {
+    /// `let`, `const` and `class` straight in `body`. Each has its name to itself there.
+    fn declare_all(&mut self, body: &[Stmt]) -> Done {
+        let mut own = Vec::new();
+        declared(body, &mut own, false);
+        if own.len() > 1 || (!own.is_empty() && body.len() > 1) {
+            let mut others = Vec::new();
+            vars_in(body, &mut others);
+            others.extend(
+                body.iter()
+                    .filter_map(|one| match exported(one).unwrap_or(one) {
+                        Stmt::Func(f) => Some(f.name),
+                        _ => None,
+                    }),
+            );
+            let mut seen: BTreeSet<Name> = others.into_iter().collect();
+            if let Some(twice) = own.into_iter().find(|name| !seen.insert(*name)) {
+                let name = self.names.text(twice).read();
+                return Err(Wrong {
+                    what: alloc::format!("Identifier '{name}' has already been declared"),
+                    at: 0,
+                });
+            }
+        }
         for one in body {
             match exported(one).unwrap_or(one) {
                 Stmt::Decl(how @ (Decl::Let | Decl::Const), all) => {
@@ -899,6 +921,7 @@ impl Compiler<'_> {
                 _ => {}
             }
         }
+        Ok(())
     }
 
     /// Functions are there from the start of what they stand in.
@@ -1110,7 +1133,7 @@ impl Compiler<'_> {
             return self.statements(body);
         }
         self.open();
-        self.declare_all(body);
+        self.declare_all(body)?;
         if self.s().code.strict {
             for one in body {
                 if let Stmt::Func(f) = one {
@@ -1318,7 +1341,7 @@ impl Compiler<'_> {
         let labels = core::mem::take(&mut self.s().labels);
         let mut boxed = Vec::new();
         if let Some(first) = first {
-            self.declare_all(core::slice::from_ref(first));
+            self.declare_all(core::slice::from_ref(first))?;
             self.statement(first)?;
             if let Some(scope) = self.s().scopes.last() {
                 boxed = scope
@@ -1441,7 +1464,7 @@ impl Compiler<'_> {
         self.emit(Op::StLoc(value));
         self.open();
         for (_, body) in cases {
-            self.declare_all(body);
+            self.declare_all(body)?;
         }
         // One case may be come to without what another declares.
         if let Some(scope) = self.s().scopes.last_mut() {

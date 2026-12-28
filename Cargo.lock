@@ -1271,7 +1271,9 @@ dependencies = [
  "sha1",
  "sha2",
  "zelqa-browser",
+ "zelqa-draw",
  "zelqa-js",
+ "zelqa-png",
 ]
 
 [[package]]

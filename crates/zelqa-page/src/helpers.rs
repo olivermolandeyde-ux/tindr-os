@@ -21,7 +21,7 @@ fn num(v: f32) -> Value {
     Value::Num(f64::from(v))
 }
 
-fn node_of(vm: &Vm, a: Args, at: usize) -> Id {
+pub fn node_of(vm: &Vm, a: Args, at: usize) -> Id {
     match vm.arg(a, at) {
         Value::Obj(id) if node(vm, id).is_some() => id,
         _ => NONE,
@@ -34,7 +34,7 @@ fn wish(vm: &mut Vm, wish: Wish) -> Res {
 }
 
 /// The bytes of a `Uint8Array`.
-fn bytes_of(vm: &Vm, v: &Value) -> Vec<u8> {
+pub fn bytes_of(vm: &Vm, v: &Value) -> Vec<u8> {
     if let Value::Obj(id) = v
         && let Kind::Typed(t) = &vm.heap.obj(*id).kind
         && let Kind::Buffer(b) = &vm.heap.obj(t.buffer).kind
@@ -464,7 +464,7 @@ pub fn ask(
 }
 
 pub fn set_up(vm: &mut Vm, helper: Id) {
-    for (name, length, run) in ALL {
+    for (name, length, run) in ALL.iter().chain(crate::draw::ALL) {
         vm.method(helper, name, *length, *run);
     }
 }

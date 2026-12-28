@@ -336,18 +336,8 @@ impl Maker<'_> {
         own
     }
 
-    /// The page's own letters, when they come before any that the system has.
     fn lettering(&self, look: &Look) -> Option<Lettering> {
-        for name in look.families.split(',') {
-            let name = name.trim().trim_matches(['"', '\'']).trim();
-            let own = self
-                .fonts
-                .lettering(&self.sheets.faces, name, look.weight, face_of(look));
-            if own.is_some() || family(name).is_some() {
-                return own;
-            }
-        }
-        None
+        lettering(self.fonts, self.sheets, look)
     }
 
     /// The boxes of element `at`: most often one.
@@ -385,7 +375,7 @@ impl Maker<'_> {
             ));
             return;
         }
-        if el.tag == "img" {
+        if el.tag == "img" || el.tag == "canvas" {
             self.picture(at, look, link, out);
             return;
         }
@@ -529,6 +519,26 @@ impl Maker<'_> {
             own.display = Display::InlineBlock;
         }
         let mut kids = Vec::new();
+        if el.tag == "canvas" {
+            // As large as it says, or as they are; its shape is its own.
+            let said = |name: &str, or: f32| {
+                let v = el.attr(name).and_then(|v| v.trim().parse::<f32>().ok());
+                v.filter(|v| *v >= 0.0).unwrap_or(or)
+            };
+            let (w, h) = (said("width", 300.0), said("height", 150.0));
+            let mut own = own.clone();
+            if own.width.is_auto() && own.height.is_auto() {
+                (own.width, own.height) = (Len::px(w), Len::px(h));
+            } else if own.width.is_auto() || own.height.is_auto() || own.height.is_share() {
+                own.ratio = own.ratio.or((w > 0.0 && h > 0.0).then(|| w / h));
+            }
+            let mut made = finished(Rc::new(own), kids, link);
+            made.at = Some(at);
+            made.replaced = true;
+            made.natural_wide = w as i32;
+            out.push(made);
+            return;
+        }
         let shown = here.is_some();
         let natural = shown && own.width.is_auto() && own.height.is_auto();
         let natural_wide = here
@@ -815,15 +825,7 @@ impl Maker<'_> {
 
     /// `look` in letters that have all of `text`, where there are such.
     pub(super) fn lettered(&self, text: &str, look: &Rc<Look>) -> Rc<Look> {
-        let far = self
-            .fonts
-            .for_all(text, look.own.as_ref(), look.weight, face_of(look));
-        let Some(far) = far else {
-            return look.clone();
-        };
-        let mut look = (**look).clone();
-        look.own = Some(far);
-        Rc::new(look)
+        lettered(self.fonts, text, look)
     }
 
     /// The words of `text`, in letters that have them all where there are such.
@@ -1236,6 +1238,29 @@ fn finished(look: Rc<Look>, kids: Vec<Bx>, link: Option<usize>) -> Bx {
         out = kids;
     }
     Bx::new(look, Kind::Box, out, link)
+}
+
+/// `look` in letters that have all of `text`, where there are such.
+pub(super) fn lettered(fonts: &Rc<Fonts>, text: &str, look: &Rc<Look>) -> Rc<Look> {
+    let far = fonts.for_all(text, look.own.as_ref(), look.weight, face_of(look));
+    let Some(far) = far else {
+        return look.clone();
+    };
+    let mut look = (**look).clone();
+    look.own = Some(far);
+    Rc::new(look)
+}
+
+/// The page's own letters, when they come before any that the system has.
+pub(super) fn lettering(fonts: &Rc<Fonts>, sheets: &Sheets, look: &Look) -> Option<Lettering> {
+    for name in look.families.split(',') {
+        let name = name.trim().trim_matches(['"', '\'']).trim();
+        let own = fonts.lettering(&sheets.faces, name, look.weight, face_of(look));
+        if own.is_some() || family(name).is_some() {
+            return own;
+        }
+    }
+    None
 }
 
 pub fn face_of(look: &Look) -> TextFace {

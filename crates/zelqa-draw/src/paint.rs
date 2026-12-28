@@ -47,7 +47,8 @@ pub enum Ink {
     },
 }
 
-fn between(stops: &[Stop], at: f32) -> [u8; 4] {
+/// The colour so far along.
+pub fn between(stops: &[Stop], at: f32) -> [u8; 4] {
     let Some(next) = stops.iter().position(|s| s.at > at) else {
         return stops.last().map_or([0; 4], |s| s.ink);
     };
@@ -65,7 +66,8 @@ fn between(stops: &[Stop], at: f32) -> [u8; 4] {
 }
 
 impl Ink {
-    fn at(&self, x: f32, y: f32) -> [u8; 4] {
+    /// The colour at a place of the picture.
+    pub fn at(&self, x: f32, y: f32) -> [u8; 4] {
         match self {
             Ink::Flat(ink) => *ink,
             Ink::Along {
@@ -138,7 +140,12 @@ struct Side {
 
 /// Goes over all the pixels the outlines `all` cover in a picture of `w` by `h`: gives the
 /// place, and the cover from 0 to 1.
-fn cover(all: &[Vec<Spot>], how: Fill, (w, h): (i32, i32), plot: &mut dyn FnMut(i32, i32, f32)) {
+pub fn cover(
+    all: &[Vec<Spot>],
+    how: Fill,
+    (w, h): (i32, i32),
+    plot: &mut dyn FnMut(i32, i32, f32),
+) {
     let mut sides: Vec<Side> = Vec::new();
     for spots in all {
         let next = spots.iter().skip(1).chain(spots.first());

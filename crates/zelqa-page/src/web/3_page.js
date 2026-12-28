@@ -402,8 +402,41 @@
     toJSON() { const { x, y, width, height, left, top, right, bottom } = this; return { x, y, width, height, left, top, right, bottom }; }
     static fromRect(r) { return new DOMRect(r.x, r.y, r.width, r.height); }
   }
-  class DOMPoint { constructor(x = 0, y = 0, z = 0, w = 1) { Object.assign(this, { x, y, z, w }); } }
-  class DOMMatrix { constructor() { Object.assign(this, { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, m41: 0, m42: 0, is2D: true, isIdentity: true }); } }
+  class DOMPoint { constructor(x = 0, y = 0, z = 0, w = 1) { Object.assign(this, { x, y, z, w }); } matrixTransform(m) { return DOMMatrix.fromMatrix(m).transformPoint(this); } toJSON() { const { x, y, z, w } = this; return { x, y, z, w }; } }
+  // Only what lies flat: a place goes to ax + cy + e and bx + dy + f.
+  class DOMMatrix {
+    constructor(init) {
+      let m = [1, 0, 0, 1, 0, 0];
+      if (typeof init === 'string') { const n = init.match(/^\s*matrix(3d)?\(([^)]*)\)/); if (n) init = n[2].split(',').map(Number); }
+      if (init && typeof init === 'object') { init = Array.from(init, Number); m = init.length === 16 ? [init[0], init[1], init[4], init[5], init[12], init[13]] : init.length >= 6 ? init.slice(0, 6) : m; }
+      this.#set(m);
+    }
+    #set([a, b, c, d, e, f]) { Object.assign(this, { a, b, c, d, e, f }); return this; }
+    get #all() { return [this.a, this.b, this.c, this.d, this.e, this.f]; }
+    get m11() { return this.a; } set m11(v) { this.a = v; } get m12() { return this.b; } set m12(v) { this.b = v; } get m21() { return this.c; } set m21(v) { this.c = v; }
+    get m22() { return this.d; } set m22(v) { this.d = v; } get m41() { return this.e; } set m41(v) { this.e = v; } get m42() { return this.f; } set m42(v) { this.f = v; }
+    get m13() { return 0; } get m14() { return 0; } get m23() { return 0; } get m24() { return 0; } get m31() { return 0; } get m32() { return 0; } get m33() { return 1; } get m34() { return 0; } get m43() { return 0; } get m44() { return 1; }
+    get is2D() { return true; }
+    get isIdentity() { return this.#all.every((v, i) => v === (i === 0 || i === 3 ? 1 : 0)); }
+    multiplySelf(o = {}) { const [a, b, c, d, e, f] = this.#all, { a: g = 1, b: h = 0, c: i = 0, d: j = 1, e: k = 0, f: l = 0 } = o; return this.#set([a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f]); }
+    preMultiplySelf(o) { return this.#set(new DOMMatrix([o.a ?? 1, o.b ?? 0, o.c ?? 0, o.d ?? 1, o.e ?? 0, o.f ?? 0]).multiplySelf(this).#all); }
+    translateSelf(x = 0, y = 0) { return this.multiplySelf({ e: x, f: y }); }
+    scaleSelf(x = 1, y = x, z = 1, ox = 0, oy = 0) { return this.translateSelf(ox, oy).multiplySelf({ a: x, d: y }).translateSelf(-ox, -oy); }
+    rotateSelf(x = 0, y, z) { const t = (y === undefined && z === undefined ? x : z ?? 0) * Math.PI / 180, [c, s] = [Math.cos(t), Math.sin(t)]; return this.multiplySelf({ a: c, b: s, c: -s, d: c }); }
+    skewXSelf(x = 0) { return this.multiplySelf({ c: Math.tan(x * Math.PI / 180) }); }
+    skewYSelf(y = 0) { return this.multiplySelf({ b: Math.tan(y * Math.PI / 180) }); }
+    invertSelf() { const [a, b, c, d, e, f] = this.#all, w = a * d - b * c; return this.#set(w ? [d / w, -b / w, -c / w, a / w, (c * f - d * e) / w, (b * e - a * f) / w] : [NaN, NaN, NaN, NaN, NaN, NaN]); }
+    multiply(o) { return new DOMMatrix(this.#all).multiplySelf(o); } translate(...n) { return new DOMMatrix(this.#all).translateSelf(...n); } scale(...n) { return new DOMMatrix(this.#all).scaleSelf(...n); }
+    rotate(...n) { return new DOMMatrix(this.#all).rotateSelf(...n); } skewX(v) { return new DOMMatrix(this.#all).skewXSelf(v); } skewY(v) { return new DOMMatrix(this.#all).skewYSelf(v); }
+    inverse() { return new DOMMatrix(this.#all).invertSelf(); } flipX() { return this.multiply({ a: -1 }); } flipY() { return this.multiply({ d: -1 }); }
+    transformPoint({ x = 0, y = 0, z = 0, w = 1 } = {}) { return new DOMPoint(this.a * x + this.c * y + this.e * w, this.b * x + this.d * y + this.f * w, z, w); }
+    toFloat32Array() { return new Float32Array(this.#wide); } toFloat64Array() { return new Float64Array(this.#wide); }
+    get #wide() { const [a, b, c, d, e, f] = this.#all; return [a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, e, f, 0, 1]; }
+    toString() { return `matrix(${this.#all.join(', ')})`; }
+    toJSON() { return Object.fromEntries('a b c d e f m11 m12 m13 m14 m21 m22 m23 m24 m31 m32 m33 m34 m41 m42 m43 m44 is2D isIdentity'.split(' ').map(k => [k, this[k]])); }
+    static fromMatrix(o = {}) { return new DOMMatrix([o.a ?? o.m11 ?? 1, o.b ?? o.m12 ?? 0, o.c ?? o.m21 ?? 0, o.d ?? o.m22 ?? 1, o.e ?? o.m41 ?? 0, o.f ?? o.m42 ?? 0]); }
+    static fromFloat32Array(a) { return new DOMMatrix(a); } static fromFloat64Array(a) { return new DOMMatrix(a); }
+  }
   // Nothing moves yet: what is to move is at its end at once.
   class Animation extends EventTarget {
     constructor(el, frames, how) {

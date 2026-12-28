@@ -302,6 +302,7 @@
     }
     if (s === 'interactive') document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
     if (s !== 'complete') return;
+    H.pictures();
     G.dispatchEvent(new Event('load'));
     G.dispatchEvent(new eventKinds.PageTransitionEvent('pageshow'));
   };

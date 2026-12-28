@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 zelqa-browser = { path = "../zelqa-browser" }
+zelqa-draw = { path = "../zelqa-draw" }
+zelqa-png = { path = "../zelqa-png" }
 zelqa-js = { path = "../zelqa-js" }
 sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }

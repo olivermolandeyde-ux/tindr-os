@@ -94,6 +94,24 @@ impl Pictures {
         came
     }
 
+    /// Puts one that is made here in its place, or anew: the one that was there.
+    pub fn put(&self, source: &str, pix: Rc<Pix>) -> Option<Rc<Pix>> {
+        let state = State::Here(pix);
+        match self.held.borrow_mut().insert(source.to_string(), state) {
+            Some(State::Here(old)) => Some(old),
+            _ => None,
+        }
+    }
+
+    /// Whether the picture at `source` is still to come: `None`; or it, if it did.
+    pub fn is_here(&self, source: &str) -> Option<Option<Rc<Pix>>> {
+        match self.held.borrow().get(source)? {
+            State::Here(pix) => Some(Some(pix.clone())),
+            State::Not => Some(None),
+            State::Asked => None,
+        }
+    }
+
     /// The picture at `source`, which is asked for the first time it is wanted.
     pub fn get(&self, source: &str) -> Option<Rc<Pix>> {
         let mut held = self.held.borrow_mut();
@@ -265,9 +283,21 @@ pub fn said_wide(el: &Element, (wide, high): (f32, f32)) -> Option<f32> {
     Some(wide)
 }
 
+/// The attribute, which no page can write, of a canvas that is drawn on: what its pixels
+/// go by here.
+pub const BOARD: &str = "\u{1}board";
+
+/// What the pixels of the canvas with this number go by.
+pub fn board(key: u32) -> String {
+    alloc::format!("\u{1}canvas:{key}")
+}
+
 /// Where the picture of `<img>` is. Pages that put it in later by script keep it in
 /// `data-src`, and some name only a set to choose from.
 pub fn source(el: &Element, window: (f32, f32)) -> Option<&str> {
+    if el.tag == "canvas" {
+        return el.attr(BOARD);
+    }
     let said = |name: &str| {
         let value = el.attr(name)?.trim();
         (!value.is_empty()).then_some(value)

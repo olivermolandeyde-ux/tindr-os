@@ -222,7 +222,8 @@ impl<'a> Painter<'a> {
         };
         let el = self.dom.nodes[at].el;
         let drawing = self.drawings.get(&at).cloned();
-        if (el.tag != "img" && drawing.is_none()) || inside.fade <= 0.0 {
+        if (!matches!(el.tag.as_str(), "img" | "canvas") && drawing.is_none()) || inside.fade <= 0.0
+        {
             return;
         }
         let edge = |n: usize| look.border[n] + look.padding[n].of(rect.w).clamp(0, rect.w);

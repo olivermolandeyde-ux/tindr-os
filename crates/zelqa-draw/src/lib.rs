@@ -15,7 +15,7 @@ mod stroke;
 #[cfg(test)]
 mod tests;
 
-pub use paint::{Fill, Ink, Sheet, Stop};
+pub use paint::{Fill, Ink, Sheet, Stop, between, cover};
 pub use path::{Matrix, Outline, Step, sin_cos, sqrt};
 pub use stroke::{Cap, Join, Pen};
 

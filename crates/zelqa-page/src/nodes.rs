@@ -9,6 +9,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use zelqa_browser::html::{self, COMMENT, parse_whole};
+use zelqa_browser::web::pictures::{self, BOARD};
 use zelqa_browser::web::sheet::{Live, MODAL, POPPED, Selector, live_fits, read_selectors};
 use zelqa_js::{Args, Id, Kind, Marker, NONE, Native, Res, Text, Thing, Value, Vm};
 
@@ -1350,6 +1351,9 @@ pub fn picture_of(vm: &Vm, id: Id, depth: u32) -> Option<html::Node> {
     if n.modal > 0 {
         let name = if n.modal == 1 { MODAL } else { POPPED };
         el.attrs.push((name.to_string(), String::new()));
+    }
+    if &*n.tag == "canvas" && page_of(vm).boards.contains_key(&id) {
+        el.attrs.push((BOARD.to_string(), pictures::board(id)));
     }
     match &*n.tag {
         // Nothing of these is drawn, but that they are there may count.

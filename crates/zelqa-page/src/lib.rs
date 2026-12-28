@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+mod draw;
 mod helpers;
 mod load;
 mod nodes;
@@ -21,6 +22,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use zelqa_browser::html::{Element, Node as Read, parse_whole};
+use zelqa_browser::web::pictures::Pix;
 pub use zelqa_js::Value;
 use zelqa_js::{Fault, Id, NONE, Res, Text, Vm};
 
@@ -36,6 +38,7 @@ const WEB: &str = concat!(
     include_str!("web/3_page.js"),
     include_str!("web/4_net.js"),
     include_str!("web/5_window.js"),
+    include_str!("web/7_canvas.js"),
     include_str!("web/6_rest.js"),
 );
 
@@ -260,6 +263,66 @@ impl Scripts {
         page.measure = Some(measure);
         page.measured.clear();
         page.full_at = 0;
+    }
+
+    /// Pictures that scripts wait for: each element, without what is in it.
+    pub fn wants(&mut self) -> Vec<Element> {
+        let all = core::mem::take(&mut page(&mut self.vm).wants);
+        let each = all.into_iter().filter_map(|id| {
+            let n = nodes::node(&self.vm, id)?;
+            Some(Element {
+                key: id,
+                tag: n.tag.to_string(),
+                attrs: n
+                    .attrs
+                    .iter()
+                    .map(|a| (a.0.to_string(), a.1.to_string()))
+                    .collect(),
+                children: Vec::new(),
+            })
+        });
+        each.collect()
+    }
+
+    /// The picture of an element has come, or did not.
+    pub fn pictured(&mut self, key: u32, pix: Option<Rc<Pix>>, now: f64) {
+        if nodes::node(&self.vm, key).is_none() {
+            return;
+        }
+        let good = pix.is_some();
+        if let Some(pix) = pix {
+            let wide = pix.wide.max(1) as u32;
+            let high = (pix.h as u32 * wide).div_ceil(pix.w.max(1) as u32);
+            let p = page(&mut self.vm);
+            p.pictures.insert(key, (wide, high));
+            p.images.insert(key, pix);
+        }
+        self.begin(now);
+        let args = [Value::Obj(key), Value::Bool(good)];
+        hook(&mut self.vm, "pictured", &args).ok();
+        self.end();
+    }
+
+    /// What a `blob:` address stands for.
+    pub fn blob(&self, name: &str) -> Option<Rc<[u8]>> {
+        page_of(&self.vm).blobs.get(name).cloned()
+    }
+
+    /// Whether any canvas has been drawn on since [`boards`](Self::boards) was asked.
+    pub fn is_painted(&self) -> bool {
+        page_of(&self.vm).painted
+    }
+
+    /// The canvases that have been drawn on since last asked, as they are now.
+    pub fn boards(&mut self) -> Vec<(u32, Pix)> {
+        let page = page(&mut self.vm);
+        page.painted = false;
+        let fresh = page.boards.iter_mut().filter(|b| b.1.fresh);
+        let each = fresh.map(|(id, b)| {
+            b.fresh = false;
+            (*id, b.picture())
+        });
+        each.collect()
     }
 
     /// How large pictures are that have come, by the element they are of.

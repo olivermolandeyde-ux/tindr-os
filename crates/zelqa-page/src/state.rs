@@ -8,7 +8,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use zelqa_browser::html::Element;
-use zelqa_browser::web::sheet::Selector;
+use zelqa_browser::web::canvas::Board;
+use zelqa_browser::web::letters::Fonts;
+use zelqa_browser::web::pictures::Pix;
+use zelqa_browser::web::sheet::{Selector, Sheets};
 use zelqa_js::{Host, Id, NONE, Vm};
 
 use crate::nodes::{ELEMENT, Node, TEXT};
@@ -74,6 +77,10 @@ pub trait Measure {
         of: (u32, &str),
         name: &str,
     ) -> Option<String>;
+    /// The letters there are to write with on a canvas, and the sheets that name them.
+    fn fonts(&self) -> Option<(Rc<Fonts>, Rc<Sheets>)> {
+        None
+    }
 }
 
 /// What scripts have asked the app to do.
@@ -155,6 +162,14 @@ pub struct Page {
     pub scripts: Vec<(Id, bool)>,
     pub address: String,
     pub random: u64,
+    /// The canvases that are drawn on, and whether any has been since the app looked.
+    pub boards: BTreeMap<Id, Board>,
+    pub painted: bool,
+    /// Pictures that have come, by the element they are of; and those to be fetched.
+    pub images: BTreeMap<Id, Rc<Pix>>,
+    pub wants: Vec<Id>,
+    /// What `blob:` addresses stand for.
+    pub blobs: BTreeMap<String, Rc<[u8]>>,
 }
 
 impl core::fmt::Debug for Page {
@@ -225,6 +240,11 @@ impl Page {
             scripts: Vec::new(),
             address: String::new(),
             random: now.to_bits() ^ 0x5851_f42d_4c95_7f2d,
+            boards: BTreeMap::new(),
+            painted: false,
+            images: BTreeMap::new(),
+            wants: Vec::new(),
+            blobs: BTreeMap::new(),
         }
     }
 

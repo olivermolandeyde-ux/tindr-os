@@ -237,10 +237,6 @@
   for (const n of ReaderKinds) if (!(n in G)) known(n);
   known('CountQueuingStrategy', Object, function ({ highWaterMark }) { return Object.assign(Object.create(G.CountQueuingStrategy.prototype), { highWaterMark, size: () => 1 }); });
   known('ByteLengthQueuingStrategy', Object, function ({ highWaterMark }) { return Object.assign(Object.create(G.ByteLengthQueuingStrategy.prototype), { highWaterMark, size: v => v.byteLength }); });
-  known('ImageData', Object, function (a, b, c) {
-    const [data, width, height] = typeof a === 'number' ? [new Uint8ClampedArray(a * b * 4), a, b] : [a, b, c ?? a.length / 4 / b];
-    return Object.assign(Object.create(G.ImageData.prototype), { data, width, height, colorSpace: 'srgb' });
-  });
   // Work that is to be done some time, by how much it matters.
   const later = { 'user-blocking': 0, 'user-visible': 1, background: 5 };
   give({

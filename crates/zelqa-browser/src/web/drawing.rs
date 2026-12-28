@@ -1119,8 +1119,6 @@ impl Drawing {
 
 /// Writes some words on the sheet.
 fn written(sheet: &mut Sheet, words: &Words, shape: &Shape, by: Matrix) {
-    use crate::layout::{Fine, font_style};
-    use zelqa_gfx::{FP, Typeface};
     let ink = match (&shape.style.fill, &shape.fill) {
         (Color::None, _) => return,
         (Color::Flat(ink), _) => *ink,
@@ -1132,9 +1130,43 @@ fn written(sheet: &mut Sheet, words: &Words, shape: &Shape, by: Matrix) {
         (Color::Named(_, other), _) => *other,
     };
     let seen = shape.style.fill_part * shape.style.seen * f32::from(ink.a) / 255.0;
-    let look = &words.look;
+    if seen <= 0.0 {
+        return;
+    }
+    let (w, h) = (sheet.w, sheet.h);
+    letters_on(
+        &words.text,
+        &words.look,
+        words.at,
+        by,
+        (w, h),
+        &mut |x, y, covers| {
+            let px = &mut sheet.px[(y * w + x) as usize];
+            let part = covers * seen;
+            let mix = |n: u32, own: u8| {
+                let was = (*px >> n & 255) as f32;
+                (super::value::round(f32::from(own) * part + was * (1.0 - part)) as u32).min(255)
+                    << n
+            };
+            *px = mix(0, ink.b) | mix(8, ink.g) | mix(16, ink.r) | mix(24, 255);
+        },
+    );
+}
+
+/// Writes `text` from `place` on, `by` leading to the pixels of a picture `w` by `h`:
+/// gives each place in it, and how much of it is covered.
+pub(super) fn letters_on(
+    text: &str,
+    look: &Look,
+    place: (f32, f32),
+    by: Matrix,
+    (w, h): (i32, i32),
+    plot: &mut dyn FnMut(i32, i32, f32),
+) {
+    use crate::layout::{Fine, font_style};
+    use zelqa_gfx::{FP, Typeface};
     let size = look.px * by.size();
-    if seen <= 0.0 || !(0.5..2000.0).contains(&size) {
+    if !(0.5..2000.0).contains(&size) {
         return;
     }
     let style = font_style(
@@ -1150,30 +1182,22 @@ fn written(sheet: &mut Sheet, words: &Words, shape: &Shape, by: Matrix) {
                 face: own,
                 size: fine,
             };
-            face.draw_text(&words.text, x, y, &style, plot);
+            face.draw_text(text, x, y, &style, plot);
         }
         None => {
             let face = Fine {
                 face: &face.stack(),
                 size: fine,
             };
-            face.draw_text(&words.text, x, y, &style, plot);
+            face.draw_text(text, x, y, &style, plot);
         }
     };
-    let (w, h) = (sheet.w, sheet.h);
     let mut put = |x: i32, y: i32, covers: f32| {
-        if x < 0 || y < 0 || x >= w || y >= h {
-            return;
+        if x >= 0 && y >= 0 && x < w && y < h {
+            plot(x, y, covers);
         }
-        let px = &mut sheet.px[(y * w + x) as usize];
-        let part = covers * seen;
-        let mix = |n: u32, own: u8| {
-            let was = (*px >> n & 255) as f32;
-            (super::value::round(f32::from(own) * part + was * (1.0 - part)) as u32).min(255) << n
-        };
-        *px = mix(0, ink.b) | mix(8, ink.g) | mix(16, ink.r) | mix(24, 255);
     };
-    let from = by.at(words.at);
+    let from = by.at(place);
     let [a, b, ..] = by.0;
     if a > 0.0 && (-0.001..0.001).contains(&(b / a)) {
         let fp = |v: f32| (v * FP as f32) as i32;
@@ -1184,7 +1208,7 @@ fn written(sheet: &mut Sheet, words: &Words, shape: &Shape, by: Matrix) {
         return;
     }
     // Turned, they are written straight first, and each point is fetched from there.
-    let long = super::boxes::wide(&words.text, look) as f32 / FP as f32 * by.size();
+    let long = super::boxes::wide(text, look) as f32 / FP as f32 * by.size();
     let (wide, over, high) = (
         long as i32 + 4,
         (size * 1.1) as i32 + 1,

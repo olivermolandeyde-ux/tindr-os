@@ -285,6 +285,20 @@
     accessor(urlParts, part, function () { try { return new URL(this.href)[part]; } catch { return ''; } }, function (v) { try { const u = new URL(this.href); u[part] = v; this.href = u.href; } catch { } });
   }
   const loaded = el => { setTimeout(() => el.dispatchEvent(new Event('load'))); };
+  // A picture is fetched, and it is told when it has come or did not.
+  const wants = el => {
+    const m = mine(el);
+    m.asked = true;
+    m.busy = !!(made.getAttribute.call(el, 'src') || made.getAttribute.call(el, 'srcset'));
+    if (m.busy) N.want(el);
+  };
+  H.pictures = () => { for (const el of document.images) if (!mine(el).asked) wants(el); };
+  H.pictured = (el, good) => {
+    const m = mine(el), waits = m.waits ?? [];
+    m.busy = false; m.good = good; m.waits = [];
+    for (const [yes, no] of waits) good ? yes() : no(new DOMException('The picture could not be shown.', 'EncodingError'));
+    el.dispatchEvent(new Event(good ? 'load' : 'error'));
+  };
   const a = kind('HTMLAnchorElement', 'a', urlParts);
   links('href', a);
   text('target download rel hreflang type name', a);
@@ -295,12 +309,12 @@
     // How large it is, when the page has it; until then as the page says.
     get naturalWidth() { return N.pixels(this)?.[0] ?? (made.hasAttribute.call(this, 'src') ? parseInt(made.getAttribute.call(this, 'width')) || 1 : 0); },
     get naturalHeight() { return N.pixels(this)?.[1] ?? (made.hasAttribute.call(this, 'src') ? parseInt(made.getAttribute.call(this, 'height')) || 1 : 0); },
-    get complete() { return true; },
-    get width() { return parseInt(made.getAttribute.call(this, 'width')) || this.offsetWidth; }, set width(v) { made.setAttribute.call(this, 'width', v); },
-    get height() { return parseInt(made.getAttribute.call(this, 'height')) || this.offsetHeight; }, set height(v) { made.setAttribute.call(this, 'height', v); },
+    get complete() { return !mine(this).busy; },
+    get width() { return parseInt(made.getAttribute.call(this, 'width')) || this.offsetWidth || this.naturalWidth; }, set width(v) { made.setAttribute.call(this, 'width', v); },
+    get height() { return parseInt(made.getAttribute.call(this, 'height')) || this.offsetHeight || this.naturalHeight; }, set height(v) { made.setAttribute.call(this, 'height', v); },
     get currentSrc() { return this.src; },
-    get src() { return url(this, 'src'); }, set src(v) { made.setAttribute.call(this, 'src', v); loaded(this); },
-    decode() { return Promise.resolve(); },
+    get src() { return url(this, 'src'); }, set src(v) { made.setAttribute.call(this, 'src', v); wants(this); },
+    decode() { const m = mine(this); return m.busy ? new Promise((...both) => { (m.waits ??= []).push(both); }) : m.asked && !m.good ? Promise.reject(new DOMException('There is no picture.', 'EncodingError')) : Promise.resolve(); },
   });
   text('alt srcset sizes loading decoding crossOrigin referrerPolicy fetchPriority useMap', img);
   flag('isMap', img);
@@ -351,9 +365,10 @@
   text('name srcdoc allow width height loading referrerPolicy', frame);
   flag('allowFullscreen', frame);
   list(frame, 'sandbox', 'sandbox');
-  const canvas = kind('HTMLCanvasElement', 'canvas', { getContext() { return null; }, toDataURL() { return 'data:,'; }, toBlob(f) { setTimeout(() => f(null)); } });
-  whole('width', canvas, 300);
-  whole('height', canvas, 150);
+  const canvas = kind('HTMLCanvasElement', 'canvas', { getContext(kind) { return H.canvas(this, String(kind)); }, toDataURL() { return H.toData(this); }, toBlob(f, type) { H.toBlob(this, f, type); }, transferControlToOffscreen() { const all = new OffscreenCanvas(1, 1); all[state].canvas = this; return all; } });
+  for (const [name, or] of [['width', 300], ['height', 150]]) {
+    accessor(canvas, name, function () { const v = parseInt(made.getAttribute.call(this, name)); return v >= 0 ? v : or; }, function (v) { made.setAttribute.call(this, name, Math.max(0, Math.trunc(v) || 0)); H.resized2(this); });
+  }
   let openDialogs = [], popped = [];
   // Escape closes what was opened last.
   H.escape = () => {
@@ -690,7 +705,8 @@
         joined(el);
       } else if (tag === 'script') {
         if (!N.isQuiet()) N.script(el, !!mine(el).ordered);
-      } else if (tag === 'style' || tag === 'link' && /stylesheet|preload/.test(el.rel) || tag === 'img' && made.hasAttribute.call(el, 'src')) loaded(el);
+      } else if (tag === 'style' || tag === 'link' && /stylesheet|preload/.test(el.rel)) loaded(el);
+      else if (tag === 'img' && made.hasAttribute.call(el, 'src') && !mine(el).asked) wants(el);
       const shade = tag === 'template' ? null : N.inner(el);
       if (shade) H.entered(shade);
     }

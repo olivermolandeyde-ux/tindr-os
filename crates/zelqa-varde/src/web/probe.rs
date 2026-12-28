@@ -259,4 +259,53 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn what_scripts_draw_on_a_canvas_is_seen_and_can_be_read_back() {
+        let page = "<style>body{margin:0}canvas{display:block}</style><canvas id=c width=100 height=100></canvas>\
+            <canvas id=d width=10 height=10 style=width:50px></canvas><script>\
+            const {log}=console,x=c.getContext('2d'),at=(a,b)=>[...x.getImageData(a,b,1,1).data].join();\
+            x.fillStyle='#f00';x.fillRect(0,0,50,50);log(x.fillStyle,at(10,10),at(60,10));\
+            x.save();x.translate(50,0);x.scale(2,2);x.globalAlpha=.5;x.fillStyle='rgb(0 0 255)';x.fillRect(0,0,10,10);x.restore();\
+            log(at(60,10),x.globalAlpha,x.getTransform().a);\
+            x.beginPath();x.arc(25,75,20,0,7);x.clip();x.fillStyle='lime';x.fillRect(0,50,100,50);log(at(25,75),at(2,52));\
+            x.clearRect(20,70,10,10);log(at(25,75),at(25,60));\
+            log(x.isPointInPath(25,75),x.isPointInPath(1,51),c.toDataURL().startsWith('data:image/png;base64,iVBOR'));\
+            x.fillStyle='nonsense';log(x.fillStyle);\
+            d.getContext('2d').fillRect(0,0,10,10);\
+            const i=new Image();i.onload=()=>{log('load',i.width,i.complete);const y=d.getContext('2d');y.drawImage(i,0,0,10,10);log([...y.getImageData(1,1,1,1).data].join())};\
+            i.src=c.toDataURL();log(i.complete);\
+            const b=new Image();b.onerror=()=>log('error');b.src='data:image/png;base64,AAAA';b.decode().catch(e=>log(e.name))</script>";
+        let mut out = Vec::new();
+        let mut probe = Probe::new(page, "https://a.no/", (200, 200));
+        probe.run(1000.0, &mut |_| None, &mut |_, line| {
+            out.push(line.to_string());
+            false
+        });
+        assert_eq!(
+            out,
+            [
+                "#ff0000 255,0,0,255 0,0,0,0",
+                "0,0,255,128 1 1",
+                "0,255,0,255 0,0,0,0",
+                "0,0,0,0 0,255,0,255",
+                "true false true",
+                "#00ff00",
+                "false",
+                "load 100 true",
+                "255,0,0,255",
+                "error",
+                "EncodingError"
+            ]
+        );
+        let mut px = alloc::vec![0u32; 200 * 200];
+        let mut canvas = Canvas::new(&mut px, 200, 200).expect("a canvas");
+        probe.draw(&mut canvas);
+        let seen = |x: usize, y: usize| px[y * 200 + x] & 0xff_ffff;
+        assert_eq!(seen(10, 10), 0xff_0000);
+        // On white, half of it is seen; and the other is shown five times as large.
+        assert_eq!(seen(60, 10), 0x7f_7fff);
+        assert_eq!(seen(5, 105), 0xff_0000);
+        assert_eq!(seen(150, 10), 0xff_ffff);
+    }
 }

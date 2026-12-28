@@ -162,7 +162,7 @@
     toJSON() { return this.href; }
     static canParse(t, b) { return !!URL.parse(t, b); }
     static parse(t, b) { try { return new URL(t, b); } catch { return null; } }
-    static createObjectURL(b) { const name = 'blob:' + location.origin + '/' + crypto.randomUUID(); blobs.set(name, b); return name; }
+    static createObjectURL(b) { const name = 'blob:' + location.origin + '/' + crypto.randomUUID(); blobs.set(name, b); if (b instanceof Blob) N.blob(name, b[state]); return name; }
     static revokeObjectURL(name) { blobs.delete(name); }
   }
   const plus = s => { s = s.replaceAll('+', ' '); try { return decodeURIComponent(s); } catch { return s; } };

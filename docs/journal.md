@@ -3305,3 +3305,11 @@ strukket. `:hover` virker, så menyer åpner seg under pekeren, og skript hører
 `showModal` og `popover` virker. Offisielle testbilder: 1211 av 2410 er helt like (1204 før).
 Skyveknappen kan dras med musa og flyttes med piltastene. Fargefeltet viser fargen, men har
 ingen fargevelger ennå.
+
+**`<canvas>` virker.** Fyll, strek, stiplet, kurver, buer, fargeoverganger, mønstre, skygger,
+tekst, klipping, alle måter å legge farger sammen på, bilder, og å lese og skrive enkeltpunkter.
+En prøveside med 25 ting ser ut som i Chromium. Bilder som skript lager med `new Image()`,
+hentes nå ordentlig, og skriptet hører når de er kommet eller feilet. `blob:`-bilder,
+`createImageBitmap`, `OffscreenCanvas` og `Path2D` er med.
+**Mangler:** `filter` på tegneflaten, og 3D (WebGL). JavaScript-motoren sier ikke fra når samme navn
+er satt med `const` to ganger.

@@ -19,7 +19,7 @@ use zelqa_browser::web::fields::{self, Control, Fields, Sending};
 use zelqa_browser::web::letters::{Fonts, Name, SYSTEM};
 use zelqa_browser::web::moves::Moves;
 use zelqa_browser::web::out::{Shown, show_filled};
-use zelqa_browser::web::pictures::{FROM, Pictures, Pix};
+use zelqa_browser::web::pictures::{self, FROM, Pictures, Pix, source};
 use zelqa_browser::web::sheet::{Beside, Sheets};
 use zelqa_browser::web::style::{Styled, Which, looked_at, styled};
 use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
@@ -133,6 +133,10 @@ fn gone_in(layout: &Layout) -> Vec<(u32, (i32, i32))> {
 }
 
 impl zelqa_page::Measure for Measured {
+    fn fonts(&self) -> Option<(Rc<Fonts>, Rc<Sheets>)> {
+        Some((self.fonts.clone(), self.sheets.clone()))
+    }
+
     fn places(&self, root: &Element) -> Stands {
         let pictures = Pictures::default();
         let mut fields = Fields::default();
@@ -239,6 +243,10 @@ pub struct Page {
     laid: RefCell<Option<Laid>>,
     /// Something that moves by itself has come further than it was when it was laid out.
     moved: Cell<bool>,
+    /// Pictures that scripts wait for: the element, and what the page calls it.
+    awaited: RefCell<Vec<(u32, String)>>,
+    /// Pictures have come since they were told.
+    came: Cell<bool>,
     /// Whether it was too high for a window of this width and height.
     too_high: Cell<Option<((i32, i32), bool)>>,
 }
@@ -324,6 +332,8 @@ impl Page {
             view: Cell::new(700),
             laid: RefCell::new(None),
             moved: Cell::new(false),
+            awaited: RefCell::default(),
+            came: Cell::new(false),
             too_high: Cell::new(None),
         }
     }
@@ -517,6 +527,69 @@ impl Page {
         })
     }
 
+    /// Has the pictures fetched that scripts wait for, and tells of those that have come.
+    fn hear_pictures(&self, now: f64) -> bool {
+        let mut held = self.scripts.borrow_mut();
+        let Some(scripts) = &mut *held else {
+            return false;
+        };
+        let mut awaited = self.awaited.borrow_mut();
+        let window = (self.wide.get() as f32, self.view.get() as f32);
+        for el in scripts.wants() {
+            awaited.retain(|a| a.0 != el.key);
+            match source(&el, window) {
+                Some(source) => {
+                    // Asked for, if it is not already.
+                    self.pictures.get(source);
+                    awaited.push((el.key, source.to_string()));
+                    self.came.set(true);
+                }
+                None => scripts.pictured(el.key, None, now),
+            }
+        }
+        if !self.came.take() {
+            return false;
+        }
+        let mut told = false;
+        let mut n = 0;
+        while let Some((key, source)) = awaited.get(n) {
+            match self.pictures.is_here(source) {
+                Some(pix) => {
+                    scripts.pictured(*key, pix, now);
+                    awaited.remove(n);
+                    told = true;
+                }
+                None => n += 1,
+            }
+        }
+        told
+    }
+
+    /// Takes in what has been drawn on the canvases of the page. Whether it can be shown
+    /// without the page being laid out anew.
+    fn take_boards(&self) -> bool {
+        let all = match &mut *self.scripts.borrow_mut() {
+            Some(scripts) => scripts.boards(),
+            None => return true,
+        };
+        let mut laid = self.laid.borrow_mut();
+        let mut shown = true;
+        for (key, pix) in all {
+            let pix = Rc::new(pix);
+            let old = self.pictures.put(&pictures::board(key), pix.clone());
+            let place = laid.as_ref().zip(old).and_then(|((_, layout, _), old)| {
+                let same = |p: &Rc<Pix>| Rc::ptr_eq(p, &old);
+                let at = layout.pictures.iter().position(same)?;
+                (old.w == pix.w && old.h == pix.h).then_some(at)
+            });
+            match (place, &mut *laid) {
+                (Some(at), Some((_, layout, _))) => Rc::make_mut(layout).pictures[at] = pix,
+                _ => shown = false,
+            }
+        }
+        shown
+    }
+
     fn is_loading(&self) -> bool {
         let held = self.scripts.borrow();
         held.as_ref().is_some_and(Scripts::is_loading)
@@ -571,6 +644,7 @@ impl Page {
         if self.waits.get() {
             return false;
         }
+        let heard = self.hear_pictures(now);
         let begins = !self.measures.replace(true);
         let measure = (begins && self.is_live()).then(|| self.measure());
         let mut held = self.scripts.borrow_mut();
@@ -583,7 +657,7 @@ impl Page {
         let high = self.view.get().max(1) as f32;
         scripts.set_window((self.wide.get() as f32, high), now);
         scripts.set_scrolled(self.down.get() as f32, now);
-        scripts.due() <= now && scripts.step(now)
+        heard | (scripts.due() <= now && scripts.step(now))
     }
 
     /// What has gone wrong in its scripts, for the log: the first of it.
@@ -607,6 +681,9 @@ impl Page {
         let held = self.scripts.borrow();
         let due = held.as_ref().map(Scripts::due);
         let due = due.filter(|_| !self.waits.get()).unwrap_or(f64::INFINITY);
+        if self.came.get() && !self.waits.get() {
+            return 0.0;
+        }
         if self.moved.get() {
             return due;
         }
@@ -623,21 +700,27 @@ impl Page {
     pub(crate) fn is_changed(&self) -> bool {
         let held = self.scripts.borrow();
         self.moved.get()
-            || held
-                .as_ref()
-                .is_some_and(|s| s.is_changed() || (self.bare.get() && !s.is_loading()))
+            || held.as_ref().is_some_and(|s| {
+                s.is_changed() || s.is_painted() || (self.bare.get() && !s.is_loading())
+            })
     }
 
     /// Whether nothing has changed but that something has come further on its way.
     pub(crate) fn is_only_moved(&self) -> bool {
         let held = self.scripts.borrow();
-        self.moved.get() && !held.as_ref().is_some_and(Scripts::is_changed)
+        let painted = held.as_ref().is_some_and(Scripts::is_painted);
+        (painted || self.moved.get()) && !held.as_ref().is_some_and(Scripts::is_changed)
     }
 
     /// Puts it together as its scripts have left it.
     pub(crate) fn renew(&self) {
-        if self.moved.take() {
+        let only = self.is_only_moved();
+        let shown = self.take_boards();
+        if self.moved.take() || !shown {
             *self.laid.borrow_mut() = None;
+        }
+        if only {
+            return;
         }
         let mut held = self.scripts.borrow_mut();
         let Some(scripts) = &mut *held else {
@@ -950,6 +1033,12 @@ impl Page {
     pub(crate) fn wants_picture(&self) -> Option<(String, Option<String>)> {
         loop {
             let source = self.pictures.wants()?;
+            if source.starts_with("blob:") {
+                let file = self.blob(&source);
+                self.take_picture(&source, file.as_deref());
+                self.moved.set(true);
+                continue;
+            }
             if source.starts_with("data:") {
                 return Some((source, None));
             }
@@ -959,7 +1048,7 @@ impl Page {
             let address = zelqa_fetch::Url::parse(from).and_then(|u| u.join(own));
             match address {
                 Some(address) => return Some((source, Some(address.text()))),
-                None => self.pictures.take(&source, None),
+                None => self.take_picture(&source, None),
             };
         }
     }
@@ -983,7 +1072,14 @@ impl Page {
             Some(_) => unpacked(file, room),
             None => zelqa_browser::web::out::drawn_file(file),
         });
+        self.came.set(true);
         self.pictures.take(source, picture)
+    }
+
+    /// The file a `blob:` address of its scripts stands for.
+    fn blob(&self, source: &str) -> Option<Rc<[u8]>> {
+        let held = self.scripts.borrow();
+        held.as_ref()?.blob(source)
     }
 
     /// Whether it still waits for its style.
