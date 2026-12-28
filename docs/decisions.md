@@ -2878,3 +2878,9 @@ oppstartsdel 96 MB (før 56).
 Prøven hadde 400 KB, fra da en app hadde 512 KB. En app har nå 4 MB. Etter at boksene fikk flere
 egenskaper, trengte 98 nivåer litt over 400 KB. 800 KB er en femdel av det en app har, så prøven
 fanger fortsatt en side som bruker for mye.
+
+## 2026-12-28: En ramme får ikke se siden rundt, heller ikke på samme nettsted
+Alternativer: (a) la rammer fra samme nettsted lese i hverandre, som standarden sier, (b) bare
+meldinger mellom sider. Valgt (b) nå: hver side har sin egen skriptmotor med eget minne, og en
+feil i en ramme kan aldri nå siden rundt. Ulempe: noen eldre sider som skriver i sine egne
+rammer, virker ikke. Tas opp igjen hvis vanlige nettsteder trenger det.

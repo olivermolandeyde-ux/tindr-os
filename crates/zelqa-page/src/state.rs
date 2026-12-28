@@ -83,6 +83,10 @@ pub trait Measure {
     }
 }
 
+/// Something one page says to another: to whom (0 the one around it, 1 the outermost, or the
+/// number of a frame), what, and the only origin that is to hear it, or `*`.
+pub type Letter = (u32, String, String);
+
 /// What scripts have asked the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wish {
@@ -168,6 +172,8 @@ pub struct Page {
     /// Pictures that have come, by the element they are of; and those to be fetched.
     pub images: BTreeMap<Id, Rc<Pix>>,
     pub wants: Vec<Id>,
+    /// What it has said to other pages.
+    pub letters: Vec<Letter>,
     /// What `blob:` addresses stand for.
     pub blobs: BTreeMap<String, Rc<[u8]>>,
 }
@@ -244,6 +250,7 @@ impl Page {
             painted: false,
             images: BTreeMap::new(),
             wants: Vec::new(),
+            letters: Vec::new(),
             blobs: BTreeMap::new(),
         }
     }

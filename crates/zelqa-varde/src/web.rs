@@ -26,7 +26,10 @@ use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
 use zelqa_gfx::TextFace;
 use zelqa_page::{Answer, Ask, Keeper, Scripts, Stands, Wish};
 
+mod frames;
 pub mod probe;
+
+pub(crate) use frames::lets;
 
 use crate::app::Key;
 
@@ -247,6 +250,17 @@ pub struct Page {
     awaited: RefCell<Vec<(u32, String)>>,
     /// Pictures have come since they were told.
     came: Cell<bool>,
+    /// The pages in it; how deep in others it stands itself, and whether one around it is
+    /// of another site.
+    frames: RefCell<Vec<frames::Frame>>,
+    depth: Cell<u8>,
+    foreign: Cell<bool>,
+    /// The frames a field has the keyboard in, and the pointer is over.
+    typing: Cell<u32>,
+    pointed: Cell<u32>,
+    /// What is on its way to the pages around it, and what it wants of them.
+    up: RefCell<Vec<zelqa_page::Letter>>,
+    asked: RefCell<Vec<Wished>>,
     /// Whether it was too high for a window of this width and height.
     too_high: Cell<Option<((i32, i32), bool)>>,
 }
@@ -334,8 +348,22 @@ impl Page {
             moved: Cell::new(false),
             awaited: RefCell::default(),
             came: Cell::new(false),
+            frames: RefCell::default(),
+            depth: Cell::new(0),
+            foreign: Cell::new(false),
+            typing: Cell::new(0),
+            pointed: Cell::new(0),
+            up: RefCell::default(),
+            asked: RefCell::default(),
             too_high: Cell::new(None),
         }
+    }
+
+    /// One without scripts, with the pages that stand in it.
+    fn still(content: &str, address: &str) -> Self {
+        let page = Self::new(content, address);
+        page.find_frames(&page.doc().root);
+        page
     }
 
     /// As [`new`](Self::new), with the page's scripts run: `now` is in milliseconds since
@@ -345,6 +373,17 @@ impl Page {
         address: &str,
         now: f64,
         keeper: Option<Rc<dyn Keeper>>,
+    ) -> Self {
+        Self::live_in(content, address, now, keeper, false)
+    }
+
+    /// As [`live`](Self::live), and whether it stands `inside` another page.
+    fn live_in(
+        content: &str,
+        address: &str,
+        now: f64,
+        keeper: Option<Rc<dyn Keeper>>,
+        inside: bool,
     ) -> Self {
         let has = |tag: &str| {
             let mut left = content;
@@ -361,12 +400,12 @@ impl Page {
             false
         };
         if !address.starts_with("http") || !has("script") {
-            return Self::new(content, address);
+            return Self::still(content, address);
         }
         let Some(mut scripts) =
-            Scripts::remembering(content, address, now, (1000.0, 700.0), keeper)
+            Scripts::remembering(content, address, now, (1000.0, 700.0), keeper, inside)
         else {
-            return Self::new(content, address);
+            return Self::still(content, address);
         };
         let mut page = Self::new("", address);
         if content.contains("http-equiv") {
@@ -384,6 +423,11 @@ impl Page {
             content: content.to_string(),
             ..page
         }
+    }
+
+    /// Whether it is told where it was pressed, and not only what was.
+    pub(crate) fn is_pressed_by_point(&self) -> bool {
+        self.is_live() || !self.frames.borrow().is_empty()
     }
 
     fn new_id(&self) -> usize {
@@ -414,6 +458,7 @@ impl Page {
         let mut new = Vec::new();
         take_styles(&root, &base, &mut new);
         *self.base.borrow_mut() = base;
+        self.find_frames(&root);
         drop_what_is_not_shown(&mut root);
         arrange(&mut root);
         self.say_when_bare(&mut root);
@@ -761,11 +806,11 @@ impl Page {
 
     /// What its scripts want of the app: where to go, what to send, how far to scroll.
     pub(crate) fn wishes(&self) -> Vec<Wished> {
+        let mut out = core::mem::take(&mut *self.asked.borrow_mut());
         let all = match &mut *self.scripts.borrow_mut() {
             Some(scripts) => scripts.wishes(),
-            None => return Vec::new(),
+            None => return out,
         };
-        let mut out = Vec::new();
         let mut rolls = Vec::new();
         for wish in all {
             match wish {
@@ -1178,6 +1223,9 @@ impl Page {
             if layout.is_unstuck(down, size.1) {
                 Rc::make_mut(layout).stick(down, size.1);
             }
+            if !layout.frames.is_empty() && self.frames_differ(layout) {
+                self.fill_frames(Rc::make_mut(layout));
+            }
             return (layout.clone(), *behind);
         }
         if self.waits.get() {
@@ -1226,6 +1274,7 @@ impl Page {
         self.ask_for_near(&layout);
         self.rolled(&layout);
         layout.stick(self.down.get(), size.1);
+        self.fill_frames(&mut layout);
         let layout = Rc::new(layout);
         *self.laid.borrow_mut() = Some((size, layout.clone(), behind));
         let measure = self.is_live().then(|| self.measure());
@@ -1364,6 +1413,7 @@ impl Page {
     /// The pointer is over this point of the page, or not over it at all. Whether the page
     /// may look otherwise for it.
     pub(crate) fn point(&self, width: i32, at: Option<(i32, i32)>, now: f64) -> bool {
+        let inside = self.point_in_frame(width, at, now);
         let key = at.map_or(0, |at| self.under(width, at));
         let before = self.fields.borrow().hovered;
         if self.is_live() && (key != 0 || before != 0) {
@@ -1381,7 +1431,7 @@ impl Page {
             };
         }
         if key == before {
-            return false;
+            return inside;
         }
         let doc = self.doc();
         let dom = Dom::new(&doc.root);
@@ -1399,7 +1449,7 @@ impl Page {
         if changes {
             self.changed();
         }
-        changes
+        changes || inside
     }
 
     /// The slider under a point of the page, which can be drawn along.
@@ -1590,6 +1640,9 @@ impl Page {
 
     /// Turns the wheel over a point of the page: `true` when an area there took it.
     pub(crate) fn wheel(&self, width: i32, (x, y): (i32, i32), by: i32) -> bool {
+        if self.wheel_in_frame(width, (x, y), by) {
+            return true;
+        }
         let laid = self.laid(width);
         let under = laid.interactive.iter().find_map(|i| match &i.action {
             Action::TextInput { id } if i.rect.contains(x, y) => id.parse::<usize>().ok(),
@@ -2019,7 +2072,7 @@ fn drop_what_is_not_shown(el: &mut Element) {
             return true;
         };
         // What is hidden but holds fields is kept, for those are sent; the style hides it.
-        let hidden = matches!(inner.tag.as_str(), "template" | "iframe" | "object")
+        let hidden = matches!(inner.tag.as_str(), "template" | "object")
             || (inner.attr("hidden").is_some() && !holds_fields(inner));
         if !hidden {
             drop_what_is_not_shown(inner);

@@ -360,7 +360,7 @@
   const source = kind('HTMLSourceElement', 'source');
   links('src', source);
   text('type media srcset sizes', source);
-  const frame = kind('HTMLIFrameElement', 'iframe', { contentWindow: null, contentDocument: null });
+  const frame = kind('HTMLIFrameElement', 'iframe', { get contentWindow() { return this.isConnected ? H.windowOf(this) : null; }, contentDocument: null, getSVGDocument() { return null; } });
   links('src', frame);
   text('name srcdoc allow width height loading referrerPolicy', frame);
   flag('allowFullscreen', frame);

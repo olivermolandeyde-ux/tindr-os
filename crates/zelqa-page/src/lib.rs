@@ -29,7 +29,7 @@ use zelqa_js::{Fault, Id, NONE, Res, Text, Vm};
 pub use load::Answer;
 use load::Loader;
 use nodes::Node;
-pub use state::{Ask, Keeper, Known, Measure, Place, Stands, Wish};
+pub use state::{Ask, Keeper, Known, Letter, Measure, Place, Stands, Wish};
 use state::{Page, page, page_of};
 
 const WEB: &str = concat!(
@@ -67,16 +67,18 @@ impl Scripts {
     /// Reads the page; `None` when even that cannot be done. `now` is in milliseconds since
     /// 1970, and `window` how wide and high it is.
     pub fn new(markup: &str, address: &str, now: f64, window: (f32, f32)) -> Option<Self> {
-        Self::remembering(markup, address, now, window, None)
+        Self::remembering(markup, address, now, window, None, false)
     }
 
-    /// As [`new`](Self::new), with what is remembered from earlier visits.
+    /// As [`new`](Self::new), with what is remembered from earlier visits, and whether it
+    /// stands `inside` another page.
     pub fn remembering(
         markup: &str,
         address: &str,
         now: f64,
         window: (f32, f32),
         keeper: Option<Rc<dyn Keeper>>,
+        inside: bool,
     ) -> Option<Self> {
         let mut state = Page::new(now);
         state.window = window;
@@ -96,6 +98,9 @@ impl Scripts {
         let doc = page(vm).doc;
         nodes::plant(vm, doc, parse_whole(markup).root.children, false);
         complete(vm, doc);
+        if inside {
+            hook(vm, "framed", &[]).ok()?;
+        }
         let to = vm.text(address);
         hook(vm, "begin", &[to]).ok()?;
         scripts.loader.gather(vm);
@@ -300,6 +305,25 @@ impl Scripts {
         self.begin(now);
         let args = [Value::Obj(key), Value::Bool(good)];
         hook(&mut self.vm, "pictured", &args).ok();
+        self.end();
+    }
+
+    /// What it has said to other pages since last asked.
+    pub fn letters(&mut self) -> Vec<Letter> {
+        core::mem::take(&mut page(&mut self.vm).letters)
+    }
+
+    /// Another page has said something: which frame it is in, or 0 for the one around.
+    pub fn message(&mut self, from: u32, text: &str, origin: &str, now: f64) {
+        self.begin(now);
+        let vm = &mut self.vm;
+        let from = match from {
+            0 => Value::Null,
+            key if nodes::node(vm, key).is_some() => Value::Obj(key),
+            _ => return,
+        };
+        let (text, origin) = (vm.text(text), vm.text(origin));
+        hook(vm, "message", &[from, text, origin]).ok();
         self.end();
     }
 

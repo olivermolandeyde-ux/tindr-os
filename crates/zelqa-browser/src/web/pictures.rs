@@ -309,6 +309,10 @@ pub fn source(el: &Element, window: (f32, f32)) -> Option<&str> {
     if el.tag == "canvas" {
         return el.attr(BOARD);
     }
+    // Of a film, the picture that stands there until it is played.
+    if el.tag == "video" {
+        return el.attr("poster").map(str::trim).filter(|p| !p.is_empty());
+    }
     let said = |name: &str| {
         let value = el.attr(name)?.trim();
         (!value.is_empty()).then_some(value)

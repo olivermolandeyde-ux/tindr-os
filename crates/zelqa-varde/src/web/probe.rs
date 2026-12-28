@@ -46,66 +46,89 @@ impl Probe {
         done: &mut dyn FnMut(&str, &str) -> bool,
     ) {
         let end = self.now + most;
-        let page = self.page.clone();
         // One that never comes to rest is left.
         for _ in 0..20_000 {
-            let mut busy = false;
-            while let Some((which, url)) = page.wants() {
-                let came = file(fetch, url);
-                page.take_style(
-                    which,
-                    came.map(|a| String::from_utf8_lossy(&a).into_owned()),
-                );
-                busy = true;
-            }
-            if busy {
-                page.show_now();
-            }
+            let page = self.page.clone();
             page.laid(self.size.0);
-            while let Some((name, url)) = page.wants_font() {
-                busy |= page.take_font(&name, file(fetch, url).as_deref());
+            let mut busy = false;
+            let mut inside = page.all_inside();
+            while let Some((key, url)) = page.wants_frame() {
+                let came = file(fetch, url.clone());
+                let text = came.map(|a| String::from_utf8_lossy(&a).into_owned());
+                page.take_frame(key, text.as_ref().map(|t| (url.as_str(), t.as_str())), None);
+                busy = true;
             }
-            while let Some((source, url)) = page.wants_picture() {
-                let file = match url {
-                    Some(url) => file(fetch, url),
-                    None => zelqa_browser::web::letters::inside(&source),
+            inside.insert(0, page.clone());
+            for (n, one) in inside.iter().enumerate() {
+                busy |= self.once(one, fetch);
+                let lines = match &mut *one.scripts.borrow_mut() {
+                    Some(scripts) => scripts.said(),
+                    None => Vec::new(),
                 };
-                busy |= page.take_picture(&source, file.as_deref());
+                if lines.iter().any(|(level, line)| done(level, line)) {
+                    return;
+                }
+                if n == 0 {
+                    one.wishes();
+                }
+                if one.is_changed() {
+                    one.renew();
+                    busy = true;
+                }
             }
-            if busy {
-                page.show_now();
-            }
-            busy |= page.work(self.now);
-            while let Some(ask) = page.wants_answer() {
-                let answer = fetch(&ask).map(|(status, headers, body)| Answer {
-                    status,
-                    url: ask.url.clone(),
-                    headers,
-                    body,
-                });
-                page.take_answer(ask.number, answer, self.now);
-                busy = true;
-            }
-            let lines = match &mut *page.scripts.borrow_mut() {
-                Some(scripts) => scripts.said(),
-                None => Vec::new(),
-            };
-            if lines.iter().any(|(level, line)| done(level, line)) {
-                return;
-            }
-            page.wishes();
-            if page.is_changed() {
-                page.renew();
-                busy = true;
-            }
+            busy |= page.tend_frames(self.now);
             if !busy {
-                let due = page.work_due();
+                let due = inside.iter().map(|p| p.work_due());
+                let due = due.fold(f64::INFINITY, f64::min);
                 if due > end {
                     return;
                 }
                 self.now = self.now.max(due) + 1.0;
             }
         }
+    }
+
+    /// Brings in what `page` wants, and lets its scripts do one thing; whether anything
+    /// came of it.
+    fn once(&self, page: &Rc<Page>, fetch: &mut dyn FnMut(&Ask) -> Fetched) -> bool {
+        let mut busy = false;
+        while let Some((which, url)) = page.wants() {
+            let came = file(fetch, url);
+            page.take_style(
+                which,
+                came.map(|a| String::from_utf8_lossy(&a).into_owned()),
+            );
+            busy = true;
+        }
+        if busy {
+            page.show_now();
+        }
+        page.laid(page.wide.get());
+        while let Some((name, url)) = page.wants_font() {
+            busy |= page.take_font(&name, file(fetch, url).as_deref());
+        }
+        while let Some((source, url)) = page.wants_picture() {
+            let file = match url {
+                Some(url) => file(fetch, url),
+                None => zelqa_browser::web::letters::inside(&source),
+            };
+            busy |= page.take_picture(&source, file.as_deref());
+        }
+        if busy {
+            page.show_now();
+        }
+        busy |= page.work(self.now);
+        while let Some(ask) = page.wants_answer() {
+            let answer = fetch(&ask).map(|(status, headers, body)| Answer {
+                status,
+                url: ask.url.clone(),
+                headers,
+                body,
+            });
+            page.take_answer(ask.number, answer, self.now);
+            busy = true;
+        }
+        busy
     }
 
     pub fn draw(&self, c: &mut Canvas<'_>) {
@@ -307,5 +330,76 @@ mod tests {
         assert_eq!(seen(60, 10), 0x7f_7fff);
         assert_eq!(seen(5, 105), 0xff_0000);
         assert_eq!(seen(150, 10), 0xff_ffff);
+    }
+
+    #[test]
+    fn a_page_in_a_page_is_shown_pressed_and_spoken_to() {
+        let outer = "<style>body{margin:0}iframe{display:block;border:0;width:100px;height:60px}</style>\
+            <iframe id=f src=https://b.no/x></iframe><iframe id=g srcdoc='<body style=background:#0f0>'></iframe><script>\
+            const {log}=console;f.onload=()=>{log('load');f.contentWindow.postMessage({a:[1,2]},'*')};\
+            addEventListener('message',e=>log('out',JSON.stringify(e.data),e.origin,e.source===f.contentWindow));\
+            try{f.contentWindow.document}catch(e){log(e.name)}</script>";
+        let inner = "<style>body{margin:0;background:#f00}button{display:block;margin:0;width:50px;height:30px}\
+            p{height:300px}</style><button id=k>k</button><p>p<script>\
+            addEventListener('message',e=>{console.log('in',e.data.a.length,e.origin,e.source===parent,parent===self);\
+            e.source.postMessage('svar',e.origin);parent.postMessage('nei','https://c.no')});\
+            k.onclick=()=>parent.postMessage('trykk','*')</script>";
+        let mut probe = Probe::new(outer, "https://a.no/", (200, 200));
+        let mut said = Vec::new();
+        let mut go = |probe: &mut Probe| {
+            let mut fetch = |ask: &Ask| {
+                assert_eq!(ask.url, "https://b.no/x");
+                Some((200, Vec::new(), inner.as_bytes().to_vec()))
+            };
+            probe.run(500.0, &mut fetch, &mut |_, line| {
+                said.push(line.to_string());
+                false
+            });
+        };
+        go(&mut probe);
+        let seen = |probe: &Probe, x: usize, y: usize| {
+            let mut px = alloc::vec![0u32; 200 * 200];
+            let mut canvas = Canvas::new(&mut px, 200, 200).expect("a canvas");
+            probe.draw(&mut canvas);
+            px[y * 200 + x] & 0xff_ffff
+        };
+        assert_eq!(seen(&probe, 80, 10), 0xff_0000);
+        assert_eq!(seen(&probe, 80, 90), 0x00_ff00);
+        assert_eq!(seen(&probe, 150, 10), 0xff_ffff);
+        assert!(probe.page.press_in_frame(200, (10, 10), 0.0));
+        assert!(!probe.page.press_in_frame(200, (150, 10), 0.0));
+        go(&mut probe);
+        // It is moved by itself, no further than it is high.
+        assert!(probe.page.wheel(200, (10, 10), 5000));
+        assert!(!probe.page.wheel(200, (10, 10), 5));
+        assert_eq!(
+            said,
+            [
+                "SecurityError",
+                "load",
+                // What is heard is only told of later: first by the page around.
+                "out \"svar\" https://b.no true",
+                "in 2 https://a.no true false",
+                "out \"trykk\" https://b.no true",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_server_may_say_where_its_page_is_shown() {
+        let of = |name: &str, value: &str, own: &str| {
+            let headers = [(name.to_string(), value.to_string())];
+            crate::web::lets(&headers, own, "https://www.a.no/side")
+        };
+        assert!(of("X-Other", "deny", "https://b.no/"));
+        assert!(!of("X-Frame-Options", "DENY", "https://www.a.no/"));
+        assert!(!of("x-frame-options", "SAMEORIGIN", "https://b.no/"));
+        assert!(of("x-frame-options", "SAMEORIGIN", "https://www.a.no/x"));
+        let policy = |list: &str| {
+            let value = format!("default-src 'self'; frame-ancestors {list}");
+            of("Content-Security-Policy", &value, "https://b.no/")
+        };
+        assert!(!policy("'none'") && !policy("'self'") && !policy("https://c.no"));
+        assert!(policy("*") && policy("'self' https://*.a.no") && policy("www.a.no"));
     }
 }

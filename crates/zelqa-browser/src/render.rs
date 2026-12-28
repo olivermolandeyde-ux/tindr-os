@@ -165,6 +165,21 @@ fn paint_all(
                     corners = Corners::of(c, shift(r), round.each(|r| r * k), clip);
                 }
             }
+            Paint::Frame { rect, which } => {
+                let r = shift(*rect);
+                let Some((seen, frame)) = intersect(r, clip).zip(layout.frames.get(*which)) else {
+                    continue;
+                };
+                let Some(inner) = &frame.layout else {
+                    continue;
+                };
+                if let Some(ink) = frame.behind {
+                    c.fill_rect(Rect::new(seen.x, seen.y, seen.w, seen.h), ink);
+                }
+                let at = (r.x, r.y - frame.down * k);
+                let found = paint_all(c, inner, &inner.paints, palette, (at, k), seen, image, own);
+                caret = caret.or(found);
+            }
             Paint::Behind {
                 rect,
                 round,

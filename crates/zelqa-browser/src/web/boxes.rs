@@ -175,6 +175,8 @@ center { text-align: center } center table, div[align=center] table, td[align=ce
 center > table, center > div, div[align=center] > table, div[align=center] > div,
 td[align=center] > table { margin-left: auto; margin-right: auto } mark { background: #ffef7a; color: #000 }
 fieldset { border: 2px solid #c0c0c0; padding: .35em .75em .625em; margin: 0 2px }
+iframe { border: 2px solid #c8c8c8 } iframe[frameborder='0'], iframe[frameborder=no] { border: 0 }
+video { object-fit: contain }
 legend { width: fit-content; padding: 0 2px } legend[align=center] { margin: 0 auto } legend[align=right] { margin-left: auto }
 progress, meter { display: inline-block; box-sizing: border-box; width: 10em; height: 1em; vertical-align: -.2em }
 meter { width: 5em }
@@ -375,7 +377,7 @@ impl Maker<'_> {
             ));
             return;
         }
-        if el.tag == "img" || el.tag == "canvas" {
+        if matches!(el.tag.as_str(), "img" | "canvas" | "iframe" | "video") {
             self.picture(at, look, link, out);
             return;
         }
@@ -525,7 +527,7 @@ impl Maker<'_> {
             own.display = Display::InlineBlock;
         }
         let mut kids = Vec::new();
-        if el.tag == "canvas" {
+        if el.tag != "img" {
             // As large as it says, or as they are; its shape is its own.
             let said = |name: &str, or: f32| {
                 let v = el.attr(name).and_then(|v| v.trim().parse::<f32>().ok());
@@ -535,6 +537,14 @@ impl Maker<'_> {
             let mut own = own.clone();
             if own.width.is_auto() && own.height.is_auto() {
                 (own.width, own.height) = (Len::px(w), Len::px(h));
+            } else if el.tag == "iframe" {
+                // A page has no shape of its own.
+                if own.width.is_auto() {
+                    own.width = Len::px(w);
+                }
+                if own.height.is_auto() {
+                    own.height = Len::px(h);
+                }
             } else if own.width.is_auto() || own.height.is_auto() || own.height.is_share() {
                 own.ratio = own.ratio.or((w > 0.0 && h > 0.0).then(|| w / h));
             }

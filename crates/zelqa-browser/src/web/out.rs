@@ -215,6 +215,26 @@ impl<'a> Painter<'a> {
         self.layout.paints.push(Paint::Cut((!none).then_some(cut)));
     }
 
+    /// Room for a page of its own, inside the edges of its `<iframe>`.
+    fn framed(&mut self, key: u32, look: &Look, rect: PxRect, inside: &Inside) {
+        let edge = |n: usize| look.border[n] + look.padding[n].of(rect.w).clamp(0, rect.w);
+        let place = PxRect::new(
+            rect.x + edge(3),
+            rect.y + edge(0),
+            (rect.w - edge(1) - edge(3)).max(0),
+            (rect.h - edge(0) - edge(2)).max(0),
+        );
+        let which = self.layout.frames.len();
+        self.layout.frames.push(crate::layout::Framed {
+            key,
+            place,
+            layout: None,
+            behind: None,
+            down: 0,
+        });
+        self.push(Paint::Frame { rect: place, which }, inside);
+    }
+
     /// The picture of an `<img>`, inside its edges.
     #[inline(never)]
     fn picture(&mut self, frag: &Frag<'_>, rect: PxRect, inside: &Inside) {
@@ -223,6 +243,9 @@ impl<'a> Painter<'a> {
         };
         let el = self.dom.nodes[at].el;
         let drawing = self.drawings.get(&at).cloned();
+        if el.tag == "iframe" {
+            return self.framed(el.key, look, rect, inside);
+        }
         if el.tag == "img" && super::pictures::waits(el) && self.layout.waiting.len() < 4000 {
             let window = (self.maker.window.wide, self.maker.window.high);
             let source = source(el, window).filter(|s| self.pictures.is_here(s).is_none());
@@ -230,7 +253,8 @@ impl<'a> Painter<'a> {
                 self.layout.waiting.push((rect.y, source.to_string()));
             }
         }
-        if (!matches!(el.tag.as_str(), "img" | "canvas") && drawing.is_none()) || inside.fade <= 0.0
+        if (!matches!(el.tag.as_str(), "img" | "canvas" | "video") && drawing.is_none())
+            || inside.fade <= 0.0
         {
             return;
         }
@@ -2175,6 +2199,7 @@ fn pass(
     layout.anchors = painter.layout.anchors;
     layout.places = painter.layout.places;
     layout.pictures = painter.layout.pictures;
+    layout.frames = painter.layout.frames;
     layout.height = low.clamp(1, LOWEST);
     // All stands as if nothing had been scrolled, until here.
     for n in 0..layout.areas.len() {

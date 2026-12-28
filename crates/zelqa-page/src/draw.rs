@@ -341,6 +341,20 @@ pub const ALL: &[(&str, u32, Native)] = &[
         });
         bytes(vm, made.unwrap_or_default())
     }),
+    // Something is said to another page: to the one around (0), the outermost (1), or the
+    // one in an element.
+    ("post", 3, |vm, a| {
+        let to = match vm.arg(a, 0) {
+            Value::Num(v) => v as u32,
+            _ => node_of(vm, a, 0),
+        };
+        let (text, only) = (string_arg(vm, a, 1)?, string_arg(vm, a, 2)?);
+        let p = page(vm);
+        if to != NONE && p.letters.len() < 1000 {
+            p.letters.push((to, text, only));
+        }
+        Ok(Value::Undef)
+    }),
     // A picture is to be fetched for this element.
     ("want", 1, |vm, a| {
         let id = node_of(vm, a, 0);

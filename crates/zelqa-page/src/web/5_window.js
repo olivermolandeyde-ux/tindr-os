@@ -268,7 +268,7 @@
     matchMedia: q => new MediaQueryList(q), getSelection: () => selection, scrollTo, scroll: scrollTo, scrollBy: (x, y) => scrollTo(0, N.view()[2] + (typeof x === 'object' && x ? x.top || 0 : +y || 0)),
     alert: asks('alert'), confirm: asks('confirm'), prompt: asks('prompt'), print() { }, focus() { }, blur() { }, close() { }, stop() { }, moveTo() { }, resizeTo() { },
     open(to) { if (to) N.go(new URL(to, document.baseURI).href, false); return null; }, reportError: report,
-    postMessage(v) { v = structuredClone(v); setTimeout(() => G.dispatchEvent(new MessageEvent('message', { data: v, origin: location.origin, source: G }))); },
+    postMessage(v, only) { v = structuredClone(v); if (typeof only === 'object' && only) only = only.targetOrigin; if (only && only !== '*' && only !== '/' && only !== location.origin && new URL(only, here.href).origin !== location.origin) return; setTimeout(() => G.dispatchEvent(new MessageEvent('message', { data: v, origin: location.origin, source: G }))); },
     createImageBitmap: () => Promise.reject(new DOMException('No pictures can be drawn on yet.', 'NotSupportedError')), localStorage: store(true), sessionStorage: store(false),
     Image: making('img', (el, w, h) => { if (w !== undefined) el.width = w; if (h !== undefined) el.height = h; }), Audio: making('audio', (el, src) => { if (src) el.src = src; }),
     Option: making('option', (el, text = '', value, def) => { el.textContent = text; if (value !== undefined) el.value = value; if (def) el.defaultSelected = true; }),
@@ -281,7 +281,37 @@
   });
   for (const [name, of] of Object.entries({ innerWidth: 0, innerHeight: 1, outerWidth: 0, outerHeight: 1, scrollY: 2, pageYOffset: 2 })) Object.defineProperty(G, name, { get: () => N.view()[of], set() { }, configurable: true, enumerable: true });
   for (const name of ['scrollX', 'pageXOffset', 'screenX', 'screenY', 'screenLeft', 'screenTop']) G[name] = 0;
-  for (const name of ['top', 'parent', 'frames']) Object.defineProperty(G, name, { get: () => G, set() { }, configurable: true });
+  // Another page's window: all that may be done with it is to say something to it.
+  const others = new Map();
+  const windowOf = (to, go) => {
+    if (others.has(to)) return others.get(to);
+    const w = {
+      postMessage(v, only = '/') {
+        if (typeof only === 'object' && only) only = only.targetOrigin ?? '/';
+        only = only === '/' ? location.origin : only === '*' ? '*' : new URL(only).origin;
+        const text = JSON.stringify({ v: structuredClone(v) });
+        N.post(to, text, only);
+      },
+      closed: false, length: 0, focus() { }, blur() { }, close() { }, get window() { return w; }, get self() { return w; }, get frames() { return w; },
+      get parent() { return go ? G : w; }, get top() { return go ? G.top : w; }, opener: null,
+      get location() { return Object.defineProperty({ replace: go ?? (() => { }), assign: go ?? (() => { }) }, 'href', { set: go ?? (() => { }), get() { throw new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); } }); }, set location(v) { if (go) go(v); },
+      get document() { throw new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); },
+    };
+    others.set(to, w);
+    return w;
+  };
+  H.windowOf = el => windowOf(el, to => { el.src = String(to); });
+  H.message = (from, text, origin) => {
+    let v;
+    try { v = JSON.parse(text).v; } catch { }
+    G.dispatchEvent(new MessageEvent('message', { data: v, origin, source: from ? windowOf(from, to => { from.src = String(to); }) : around(0) }));
+  };
+  let framed = false;
+  const around = n => framed ? windowOf(n) : G;
+  H.framed = () => { framed = true; };
+  Object.defineProperty(G, 'parent', { get: () => around(0), set() { }, configurable: true });
+  Object.defineProperty(G, 'top', { get: () => around(1), configurable: true });
+  Object.defineProperty(G, 'frames', { get: () => G, set() { }, configurable: true });
   Object.defineProperty(G, 'location', { get: () => location, set(v) { location.href = v; } });
   Object.defineProperty(G, 'origin', { get: () => location.origin, configurable: true });
   G.devicePixelRatio = 1;
@@ -357,6 +387,7 @@
       return false;
     }
     switch (type) {
+      case 'framed': return el.dispatchEvent(new Event('load'));
       case 'keydown': case 'keyup': {
         const goes = el.dispatchEvent(new KeyboardEvent(type, all));
         return goes && !(type === 'keydown' && how.key === 'Escape' && H.escape());

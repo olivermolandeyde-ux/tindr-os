@@ -244,6 +244,11 @@ pub enum Paint {
         /// How much of it is seen, of 255.
         seen: u8,
     },
+    /// One of the layout's `frames`.
+    Frame {
+        rect: PxRect,
+        which: usize,
+    },
     /// The same over and over, to fill this.
     Tiles {
         rect: PxRect,
@@ -425,6 +430,7 @@ impl Paint {
             | Paint::Box { rect, .. }
             | Paint::Blend { rect, .. }
             | Paint::Behind { rect, .. }
+            | Paint::Frame { rect, .. }
             | Paint::Picture { rect, .. }
             | Paint::Tiles { rect, .. }
             | Paint::Image { rect, .. }
@@ -446,6 +452,7 @@ impl Paint {
             | Paint::Box { rect, .. }
             | Paint::Blend { rect, .. }
             | Paint::Behind { rect, .. }
+            | Paint::Frame { rect, .. }
             | Paint::Picture { rect, .. }
             | Paint::Tiles { rect, .. }
             | Paint::Image { rect, .. }
@@ -661,6 +668,8 @@ pub struct Layout {
     /// Where each element a `#` link can lead to begins: its name and height.
     pub anchors: Vec<(String, i32)>,
     pub pictures: Vec<alloc::rc::Rc<crate::web::pictures::Pix>>,
+    /// The pages that stand in it.
+    pub frames: Vec<Framed>,
     /// Pictures that are to be asked for when the page is moved near them: how far down.
     pub waiting: Vec<(i32, String)>,
     /// Where each box stands, by the number scripts know its element by.
@@ -673,6 +682,17 @@ pub struct Layout {
     pub inside: Vec<(u32, (i32, i32))>,
     /// How large boxes that are turned are by themselves, by their number.
     pub sizes: Vec<(u32, (i32, i32))>,
+}
+
+/// A page that stands in another: the number of its element, where it is shown, and it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Framed {
+    pub key: u32,
+    pub place: PxRect,
+    /// Once it is there; what it has behind its words, and how far down one is in it.
+    pub layout: Option<Rc<Layout>>,
+    pub behind: Option<Color>,
+    pub down: i32,
 }
 
 /// A box that is scrolled by itself. All in it stands in [`Layout`] where it is seen now,
@@ -1155,6 +1175,7 @@ pub fn layout_document(
         inside: Vec::new(),
         pictures: Vec::new(),
         waiting: Vec::new(),
+        frames: Vec::new(),
         places: Vec::new(),
         stuck: Vec::new(),
     }

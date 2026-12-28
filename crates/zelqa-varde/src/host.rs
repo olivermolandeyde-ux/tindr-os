@@ -101,6 +101,16 @@ impl WebAnswer {
 /// How long the scripts of a page run before the app gets its turn.
 const SCRIPT_NS: i64 = 12_000_000;
 
+/// The pages that are shown, and those that stand in them.
+fn pages_of(tree: &Tree) -> Vec<Rc<crate::web::Page>> {
+    let mut out = Vec::new();
+    for page in tree.nodes.iter().filter_map(|n| n.page.as_ref()) {
+        out.push(page.clone());
+        out.extend(page.all_inside());
+    }
+    out
+}
+
 /// What a page names that is fetched beside it.
 enum Brought {
     Sheet(usize),
@@ -109,6 +119,8 @@ enum Brought {
     Picture(String),
     /// What its scripts asked for, by their number.
     Answer(u32),
+    /// A page that is to stand in it, by the number of its element.
+    Frame(u32),
 }
 
 /// The most style sheets fetched at once, and how long a page waits to be shown for
@@ -528,13 +540,14 @@ impl HostState {
         let now = self.system.monotonic_ns();
         let next = self.pending.iter().map(|p| (p.due - now).max(0)).min();
         // What is being fetched is moved along by asking after it, so ask often.
-        let mut pages = self.tree.nodes.iter().filter_map(|n| n.page.as_ref());
+        let all = pages_of(&self.tree);
+        let mut pages = all.iter();
         let quiet = !pages.any(|p| p.is_wanting_fonts() || p.is_wanting_pictures());
         let quiet = quiet && self.fetching.is_empty() && self.sheets.is_empty();
         // What scripts have to do next, and a page they have changed.
         let wall = self.now_ms();
         let mut next = next;
-        for page in self.tree.nodes.iter().filter_map(|n| n.page.as_ref()) {
+        for page in &all {
             let mut due = page.work_due();
             if page.is_changed() {
                 due = due.min(wall + ((self.renew_at - now).max(0) / 1_000_000) as f64);
@@ -580,8 +593,7 @@ impl HostState {
     fn style_pages(&mut self) {
         // Of a page nobody shows any more nothing is wanted.
         let shown = |page: &Rc<crate::web::Page>, tree: &Tree| {
-            let own = tree.nodes.iter().filter_map(|n| n.page.as_ref());
-            own.into_iter().any(|p| Rc::ptr_eq(p, page))
+            pages_of(tree).iter().any(|p| Rc::ptr_eq(p, page))
         };
         self.styling.retain(|(page, _)| shown(page, &self.tree));
         // What was being fetched for pages that are gone is given up, so that others get
@@ -632,12 +644,29 @@ impl HostState {
             }
         }
         // Letters are asked for by the pages that are shown, once their words are laid out.
-        let pages: Vec<_> = self
-            .tree
-            .nodes
-            .iter()
-            .filter_map(|n| n.page.clone())
-            .collect();
+        let pages = pages_of(&self.tree);
+        for page in &pages {
+            while self.sheets.len() < MAX_SHEETS
+                && let Some((key, url)) = page.wants_frame()
+            {
+                let request = WebRequest {
+                    method: "GET".into(),
+                    url,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                    cookies: self.known(page, Known::Site),
+                };
+                match self.system.fetch(request) {
+                    Some(number) => {
+                        self.sheets
+                            .push((page.clone(), Brought::Frame(key), number));
+                    }
+                    None => {
+                        page.take_frame(key, None, None);
+                    }
+                }
+            }
+        }
         for page in &pages {
             while self.sheets.len() < MAX_SHEETS
                 && let Some((name, url)) = page.wants_font()
@@ -748,6 +777,35 @@ impl HostState {
                     page.take_answer(number, answer, now);
                     continue;
                 }
+                Brought::Frame(key) => {
+                    let came = came.ok().filter(|a| {
+                        let kind = a.header("content-type").to_ascii_lowercase();
+                        a.status != 0
+                            && (kind.is_empty() || kind.contains("html") || kind.contains("xml"))
+                            && crate::web::lets(&a.headers, &a.url, page.address())
+                    });
+                    let text = came.map(|a| (a.text(), a.url));
+                    let own = text.as_ref().and_then(|t| Url::parse(&t.1));
+                    let near = own.zip(Url::parse(page.address())).is_some_and(|(a, b)| {
+                        zelqa_fetch::cookies::same_site(&a, &b) && !page.is_foreign()
+                    });
+                    // One of another site is not to know its reader again.
+                    let keeper = match &text {
+                        Some((_, url)) if near => self.kept.keeper(url, self.system.as_mut()),
+                        _ => None,
+                    };
+                    let text = text
+                        .as_ref()
+                        .map(|(text, url)| (url.as_str(), text.as_str()));
+                    if let Some(inner) = page.take_frame(key, text, keeper)
+                        && inner.is_waiting()
+                    {
+                        let until = self.system.monotonic_ns() + STYLE_NS;
+                        self.styling.push((inner, until));
+                    }
+                    self.restyled = true;
+                    continue;
+                }
                 Brought::Font(name) => {
                     let file = came.ok().filter(|a| a.status == 200).map(|a| a.body);
                     let came = page.take_font(&name, file.as_deref());
@@ -815,6 +873,30 @@ impl HostState {
             while busy && self.system.monotonic_ns() - begun < SCRIPT_NS {
                 busy = page.work(self.now_ms());
             }
+            let inside = page.all_inside();
+            for inner in &inside {
+                let begun = self.system.monotonic_ns();
+                let mut busy = true;
+                while busy && self.system.monotonic_ns() - begun < SCRIPT_NS / 2 {
+                    busy = inner.work(self.now_ms());
+                }
+                for line in inner.said() {
+                    self.system.log(&line);
+                }
+            }
+            if page.tend_frames(self.now_ms()) {
+                self.restyled = true;
+            }
+            for inner in inside {
+                let now = self.system.monotonic_ns();
+                if inner.is_changed() && !inner.is_waiting() && now >= self.renew_at {
+                    inner.renew();
+                    (self.renewed, self.restyled, self.moving) = (true, true, false);
+                    if inner.is_waiting() {
+                        self.styling.push((inner, now + STYLE_NS));
+                    }
+                }
+            }
             for line in page.said() {
                 self.system.log(&line);
             }
@@ -844,6 +926,7 @@ impl HostState {
             Known::Here => With::Own,
             Known::Site => With::Site,
         };
+        let how = if page.is_foreign() { With::None } else { how };
         let system = self.system.as_mut();
         Some(self.kept.cookies(Asker::Page(from, how), system))
     }

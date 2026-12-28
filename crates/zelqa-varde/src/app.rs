@@ -520,6 +520,15 @@ impl App {
             });
         let now = self.host.now_ms();
         let was = page.writing();
+        if page.press_in_frame(width, at, now) {
+            if let Some(was) = was {
+                page.blur();
+                page.turned(was, false, now);
+            }
+            self.hear_script(id, &page);
+            self.stale = true;
+            return;
+        }
         page.click(width, at, now);
         self.hear_script(id, &page);
         // One that is written in or chosen from is the app's own to open.
@@ -1054,7 +1063,7 @@ impl App {
                 return;
             }
             let n = &self.host.tree.nodes[i];
-            if n.page.as_ref().is_some_and(|p| p.is_live()) {
+            if n.page.as_ref().is_some_and(|p| p.is_pressed_by_point()) {
                 self.grab = Some(Grab::Page(id, x, y));
             } else if let Some(on) = self.link_at(i, x, y) {
                 self.link = Some((id, on));
@@ -2095,6 +2104,11 @@ impl App {
         let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
         let on = self.link.filter(|l| l.0 == id).map(|l| l.1);
         let now = self.host.now_ms();
+        if page.key_in_frame(key, now) {
+            self.hear_script(id, &page);
+            self.stale = true;
+            return true;
+        }
         if page.is_live() {
             let took = page.key_told(key, now);
             self.hear_script(id, &page);

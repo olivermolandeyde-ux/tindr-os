@@ -3318,3 +3318,11 @@ er satt med `const` to ganger.
 begynner til høyre der språket gjør det. `initial`, `unset` og `inherit` virker for hver side for
 seg. Bilder med `loading="lazy"` hentes først når de er nær vinduet, og en side kan ha 96 MB
 bilder (før 24). Offisielle testbilder: 1227 av 2410.
+
+**Sider i sider (`<iframe>`).** En ramme er en egen side med egne skript. Den tegnes i boksen
+sin, kan rulles, trykkes og skrives i, og snakker med siden rundt bare gjennom `postMessage`.
+Rammer fra andre nettsteder får verken kapsler eller lager. Nettsteder som ikke vil vises i
+andres sider (`X-Frame-Options`, `frame-ancestors`), blir ikke det. Høyst 24 rammer på en side
+og tre nivåer. `<video>` viser forhåndsbildet sitt, men spiller ikke av ennå.
+**Svakheter:** en side får ikke lese i en ramme fra samme nettsted, skjemaer i rammer sendes bare
+som adresse, og lister (`<select>`) i en ramme går til neste valg når de trykkes.
