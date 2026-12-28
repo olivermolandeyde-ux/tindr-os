@@ -129,3 +129,58 @@ fn file(fetch: &mut dyn FnMut(&Ask) -> Fetched, url: String) -> Option<Vec<u8>> 
     };
     fetch(&ask).filter(|a| a.0 == 200).map(|a| a.2)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the scripts of a page write to the console in so many milliseconds.
+    fn lines(page: &str, most: f64) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut probe = Probe::new(page, "https://a.no/", (800, 600));
+        probe.run(most, &mut |_| None, &mut |_, line| {
+            out.push(line.to_string());
+            false
+        });
+        out
+    }
+
+    #[test]
+    fn what_moves_by_itself_is_shown_on_its_way_and_tells_when_it_ends() {
+        let page = "<style>@keyframes inn{from{opacity:0}}\
+            #a{animation:inn .5s linear 1s both} #b{width:100px;transition:width .4s linear}\
+            #c{display:none;animation:inn 1s}</style><p id=a>a<p id=b>b<p id=c>c<script>\
+            const {log}=console,is=(e,p)=>getComputedStyle(e)[p];\
+            for(const k of ['animationstart','animationend','transitionend'])\
+              document.addEventListener(k,e=>log(k,e.target.id,e.animationName||e.propertyName,e.elapsedTime));\
+            log(is(a,'opacity'));\
+            setTimeout(()=>b.style.width='300px',200);\
+            setTimeout(()=>log(b.offsetWidth>100&&b.offsetWidth<300),400);\
+            setTimeout(()=>{const o=+is(a,'opacity');log(o>.3&&o<.7,b.offsetWidth)},1250);\
+            setTimeout(()=>log(is(a,'opacity')),3000)</script>";
+        assert_eq!(
+            lines(page, 4000.0),
+            [
+                "0",
+                "true",
+                "transitionend b width 0.4",
+                "animationstart a inn 0",
+                "true 300",
+                "animationend a inn 0.5",
+                "1"
+            ]
+        );
+    }
+
+    #[test]
+    fn what_goes_on_for_ever_out_of_sight_does_not_keep_the_page_awake() {
+        let page = "<style>@keyframes r{to{transform:rotate(1turn)}}\
+            i{display:block;animation:r 1s linear infinite}</style>\
+            <div style=height:5000px></div><i>a</i><script></script>";
+        let mut probe = Probe::new(page, "https://a.no/", (800, 600));
+        probe.run(3000.0, &mut |_| None, &mut |_, _| false);
+        assert!(probe.page.moves_due().is_infinite());
+        probe.page.set_down(4800);
+        assert!(probe.page.moves_due().is_finite());
+    }
+}

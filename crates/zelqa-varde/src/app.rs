@@ -20,6 +20,8 @@ use zelqa_gfx::{Canvas, Rect};
 
 /// The least time between the changes scripts make to a page being shown.
 const RENEW_NS: i64 = 120_000_000;
+/// The least between two pictures of what moves by itself on a page.
+const FRAME_NS: i64 = 16_000_000;
 /// What one call into the module can do before it is stopped: about a second of work.
 const FUEL: u64 = 200_000_000;
 /// Answers handed to the app in one go before the user gets a turn.
@@ -395,7 +397,8 @@ impl App {
             if core::mem::take(&mut self.host.renewed) {
                 // One that is slow to lay out is given time to do something else too.
                 let now = self.host.now_ns();
-                self.host.renew_at = now + (3 * (now - begun)).clamp(RENEW_NS, 40 * RENEW_NS);
+                let least = if self.host.moving { FRAME_NS } else { RENEW_NS };
+                self.host.renew_at = now + (3 * (now - begun)).clamp(least, 40 * RENEW_NS);
             }
             // The field may stand elsewhere now than its list was made for.
             self.follow_menu();

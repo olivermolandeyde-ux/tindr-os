@@ -310,6 +310,8 @@ pub(crate) struct HostState {
     /// Scripts have changed a page, and when the next change is to be shown.
     pub(crate) renewed: bool,
     pub(crate) renew_at: i64,
+    /// It was only put together anew since something on it is on its way.
+    pub(crate) moving: bool,
     clock_from: core::cell::Cell<Option<f64>>,
     /// What sites have remembered here.
     kept: Kept,
@@ -420,6 +422,7 @@ impl HostState {
             titles: Vec::new(),
             renewed: false,
             renew_at: 0,
+            moving: false,
             clock_from: core::cell::Cell::new(None),
             kept: Kept::new(home),
             led: None,
@@ -805,7 +808,6 @@ impl HostState {
         let nodes = self.tree.nodes.iter();
         let pages: Vec<_> = nodes
             .filter_map(|n| Some((n.id, n.page.clone()?)))
-            .filter(|p| p.1.is_live())
             .collect();
         for (id, page) in pages {
             let begun = self.system.monotonic_ns();
@@ -822,6 +824,7 @@ impl HostState {
             let now = self.system.monotonic_ns();
             // A page that takes long to lay out is laid out less often.
             if page.is_changed() && !page.is_waiting() && now >= self.renew_at {
+                self.moving = page.is_only_moved();
                 page.renew();
                 self.renewed = true;
                 self.restyled = true;

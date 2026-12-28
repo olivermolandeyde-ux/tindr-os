@@ -3281,3 +3281,18 @@ med tall og parenteser riktig vei. Sammenlignet med Chromium på en side med 17 
 står på feil side av bokstaven. Skrivefelt og andre apper har ikke skriftene ennå.
 Nett kan heller ikke huske mer enn 2 MB `localStorage` per nettsted når den lukkes, fordi
 filtjenesten tar høyst 2 MB per fil.
+
+**Ny vurdering av Nett (uavhengig underagent, 28. desember):** utseendet på Nett selv 4, hvor
+riktig sider tegnes 3, kode og tester 4. Kravet er 5, så ingen av dem er godkjent. Tidligere
+karakterer i samme rekke: 4/3, 4/4, 3/4, 4/4, 4/5. Det verste: `<canvas>`, `<iframe>` og video
+er tomme, sider over 50 000 elementer kuttes uten beskjed, runde fargeoverganger blir én farge,
+tekst i SVG mangler, høyre-til-venstre speiler ikke oppsettet, `filter` og `clip-path` gjør
+ingenting, og flere skjemafelt er feil. I Nett mangler faner, tegn på at en side lastes, og et
+spørsmål før «Logg ut av alle nettsider». Lista rettes fra toppen.
+
+**Animasjoner og overganger.** Mange sider skjuler innholdet til en animasjon viser det, og hos
+oss kom det aldri. Nå følges `@keyframes`, `animation` og `transition`, og skript får beskjed når
+de begynner og slutter. Tidspunkter og verdier er like Chromium på en prøveside med ti tilfeller.
+De offisielle testene: 9 bedre, ingen verre. Det som går utenfor vinduet, koster ingenting, og en
+side som er treg å legge ut, får høyst en firedel av tiden.
+**Svakhet:** `element.animate()` går rett til slutten.

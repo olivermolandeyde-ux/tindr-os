@@ -127,6 +127,8 @@ pub struct Sheets {
     /// The fonts the sheets bring along.
     pub faces: Vec<letters::Rule>,
     from: String,
+    /// The steps of what moves, by name.
+    steps: BTreeMap<String, Rc<Vec<super::moves::Step>>>,
     rules: Vec<Rule>,
     queries: Vec<Query>,
     /// Those that ask how wide a box is and not the window, and what its name is.
@@ -191,6 +193,12 @@ fn holds(q: &Query, width: f32, height: f32) -> bool {
     };
     q.iter()
         .any(|(turned, all)| all.iter().all(holds) != *turned)
+}
+
+impl super::moves::Named for Sheets {
+    fn steps(&self, name: &str) -> Option<Rc<Vec<super::moves::Step>>> {
+        self.steps.get(name).cloned()
+    }
 }
 
 impl Sheets {
@@ -328,6 +336,21 @@ impl Sheets {
             .find(|c: char| !c.is_ascii_alphabetic() && c != '-')
             .unwrap_or(head.len());
         let (kind, rest) = (head[..end].to_ascii_lowercase(), head[end..].trim());
+        if kind.ends_with("keyframes") {
+            let name = rest.trim_matches(['"', '\'']).to_string();
+            // The older name for it counts only where there is no other.
+            let older = kind.starts_with('-') && self.steps.contains_key(&name);
+            if !older && self.steps.len() < 2000 {
+                let mut all = Vec::new();
+                let mut left = body;
+                while let Some((head, body, after)) = next_item(left) {
+                    left = after;
+                    all.extend(body.map(|b| (head.trim().to_string(), declarations(b))));
+                }
+                self.steps.insert(name, Rc::new(super::moves::steps(all)));
+            }
+            return;
+        }
         let mut inner = place.clone();
         match kind.as_str() {
             "media" | "container" => {

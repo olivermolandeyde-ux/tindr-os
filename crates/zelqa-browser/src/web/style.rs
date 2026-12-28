@@ -17,6 +17,7 @@ use super::letters::Fonts;
 use super::look::{
     Align, Display, Fit, Hang, Letters, Line, LineHeight, Look, Position, Side, Track, Window,
 };
+use super::moves::Moves;
 use super::pictures::Pictures;
 use super::sheet::{Beside, Sheets, declarations};
 use super::value::{Ink, Len, filled};
@@ -484,6 +485,22 @@ const OWN: &[&str] = &[
     "width",
     "z-index",
 ];
+
+/// What a property is where nobody says anything of it.
+pub(super) fn first_of(name: &str) -> Option<&'static str> {
+    match name {
+        "opacity" => Some("1"),
+        "transform" | "translate" | "rotate" | "scale" | "box-shadow" | "text-shadow" => {
+            Some("none")
+        }
+        "background-color" => Some("transparent"),
+        "visibility" => Some("visible"),
+        "letter-spacing" => Some("0px"),
+        "border-radius" | "margin" | "padding" => Some("0px"),
+        _ if name.starts_with("margin-") || name.starts_with("padding-") => Some("0px"),
+        _ => FIRST.iter().find(|f| f.0 == name).map(|f| f.1),
+    }
+}
 
 /// As many digits as there is something to say with, and no more than six.
 pub fn number(v: f32) -> String {
@@ -1008,11 +1025,11 @@ pub fn styled(
     sheets: &Sheets,
     fonts: &Rc<Fonts>,
     window: (i32, i32),
-    key: u32,
-    beside: Option<Beside>,
+    (key, beside): (u32, Option<Beside>),
+    moves: &Rc<Moves>,
 ) -> Option<Styled> {
     let which = Which::One(key, beside);
-    looked_at(root, sheets, fonts, window, which)
+    looked_at(root, sheets, fonts, window, which, moves)
         .pop()
         .map(|s| s.1)
 }
@@ -1025,6 +1042,7 @@ pub fn looked_at(
     fonts: &Rc<Fonts>,
     (wide, high): (i32, i32),
     which: Which,
+    moves: &Rc<Moves>,
 ) -> Vec<(u32, Styled)> {
     let dom = Dom::new(root);
     let mut path = Vec::new();
@@ -1052,7 +1070,8 @@ pub fn looked_at(
     let mut plain = Sheets::default();
     plain.add(PLAIN);
     let holding = sheets.holding(wide as f32, high as f32);
-    let (pictures, fields, widths) = (Pictures::default(), Fields::default(), BTreeMap::new());
+    let (pictures, mut fields, widths) = (Pictures::default(), Fields::default(), BTreeMap::new());
+    fields.moves = moves.clone();
     let drawings = RefCell::default();
     let mut maker = Maker {
         drawings: &drawings,
@@ -1117,7 +1136,7 @@ pub fn looked_at(
 /// How element `n`, or a part beside it, looks in what looks like `around`.
 fn step(maker: &Maker<'_>, n: usize, beside: Option<Beside>, around: &Styled) -> Styled {
     let dom = maker.dom;
-    let look = maker.look(n, &around.look, beside);
+    let (look, more) = maker.look_and_more(n, &around.look, beside);
     let handed = |name: &String| HANDED.contains(&name.as_str());
     let from = || around.said.iter().filter(|(name, _)| handed(name));
     let mut said: BTreeMap<String, String> =
@@ -1128,7 +1147,7 @@ fn step(maker: &Maker<'_>, n: usize, beside: Option<Beside>, around: &Styled) ->
     let own_style = dom.nodes[n].el.attr("style").filter(|_| beside.is_none());
     let own_style = own_style.map(declarations).unwrap_or_default();
     for heavy in [false, true] {
-        let all = all.iter().copied().flatten().chain(&own_style);
+        let all = all.iter().copied().flatten().chain(&own_style).chain(&more);
         for d in all.filter(|d| d.important == heavy && !d.name.starts_with("--")) {
             let v = match d.value.contains("var(") {
                 true => filled(&d.value, &look.names).unwrap_or_default(),

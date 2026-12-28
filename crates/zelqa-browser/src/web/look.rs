@@ -275,6 +275,8 @@ pub struct Look {
     pub own: Option<Lettering>,
     /// What is written goes from the right to the left.
     pub leftward: bool,
+    /// What it says of moving by itself.
+    pub moving: Option<Rc<super::moves::Moving>>,
     pub line: LineHeight,
     pub ink: Ink,
     pub underline: bool,
@@ -437,6 +439,7 @@ impl Look {
             sized: false,
             own: None,
             leftward: false,
+            moving: None,
             line: LineHeight::Normal,
             ink: Ink::BLACK,
             underline: false,
@@ -910,6 +913,12 @@ fn say(look: &mut Look, decl: &Decl, parent: &Look, window: &Window, turn: usize
     set(look, &decl.name, value, &lower, &units, parent, turn);
 }
 
+/// Whether a property says how something moves by itself.
+fn moves(name: &str) -> bool {
+    let name = name.strip_prefix("-webkit-").unwrap_or(name);
+    name.starts_with("animation") || name.starts_with("transition")
+}
+
 /// Takes one property as it is in `from`.
 fn take(look: &mut Look, name: &str, from: &Look) {
     match name {
@@ -948,6 +957,15 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         }
         "line-height" => look.line = from.line,
         "direction" => look.leftward = from.leftward,
+        "animation"
+        | "animation-name"
+        | "transition"
+        | "transition-property"
+        | "transition-duration" => {
+            if let Some(own) = &mut look.moving {
+                Rc::make_mut(own).say(name, "none", "none");
+            }
+        }
         "text-align" => look.across = from.across,
         "text-decoration" | "text-decoration-line" => {
             (look.underline, look.struck) = (from.underline, from.struck);
@@ -1877,6 +1895,11 @@ fn set(
             };
         }
         "direction" => look.leftward = value == "rtl",
+        _ if moves(name) => {
+            let name = name.strip_prefix("-webkit-").unwrap_or(name);
+            let own = look.moving.get_or_insert_default();
+            Rc::make_mut(own).say(name, raw, value);
+        }
         "text-align" => {
             look.across = match value {
                 "end" if look.leftward => Across::Left,

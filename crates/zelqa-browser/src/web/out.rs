@@ -1660,6 +1660,19 @@ pub fn show_filled(
     wide: i32,
     high: i32,
 ) -> Shown {
+    fields.moves.begin();
+    let shown = show_once(root, sheets, (fonts, pictures, fields), wide, high);
+    fields.moves.end();
+    shown
+}
+
+fn show_once(
+    root: &Element,
+    sheets: &Sheets,
+    (fonts, pictures, fields): (&Rc<Fonts>, &Pictures, &Fields),
+    wide: i32,
+    high: i32,
+) -> Shown {
     let mut dom = Dom::new(root);
     fields.show_in(&mut dom);
     let wide = wide.clamp(120, 4000);

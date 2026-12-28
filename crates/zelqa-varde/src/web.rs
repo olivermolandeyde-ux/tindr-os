@@ -17,6 +17,7 @@ use zelqa_browser::layout::{
 use zelqa_browser::web::dom::Dom;
 use zelqa_browser::web::fields::{self, Control, Fields, Sending};
 use zelqa_browser::web::letters::{Fonts, Name, SYSTEM};
+use zelqa_browser::web::moves::Moves;
 use zelqa_browser::web::out::{Shown, show_filled};
 use zelqa_browser::web::pictures::{FROM, Pictures, Pix};
 use zelqa_browser::web::sheet::{Beside, Sheets};
@@ -102,6 +103,7 @@ struct Measured {
     size: (i32, i32),
     /// How far what is scrolled by itself has gone, by its element.
     rolled: BTreeMap<u32, (i32, i32)>,
+    moves: Rc<Moves>,
     /// What has been asked about lately, for one version of the page.
     styles: RefCell<Styles>,
 }
@@ -134,6 +136,7 @@ impl zelqa_page::Measure for Measured {
     fn places(&self, root: &Element) -> Stands {
         let pictures = Pictures::default();
         let mut fields = Fields::default();
+        fields.moves = self.moves.clone();
         if !self.rolled.is_empty() {
             let dom = Dom::new(root);
             let each = dom.nodes.iter().enumerate();
@@ -170,7 +173,14 @@ impl zelqa_page::Measure for Measured {
         let page = page.as_ref()?;
         // One that asks of many is told of all: each by itself takes a look at the page.
         if styles.len() == ASKS_ONE_BY_ONE && beside.is_none() {
-            let all = looked_at(page, &self.sheets, &self.fonts, self.size, Which::All);
+            let all = looked_at(
+                page,
+                &self.sheets,
+                &self.fonts,
+                self.size,
+                Which::All,
+                &self.moves,
+            );
             for (key, one) in all {
                 styles.insert((key, String::new()), Some(Rc::new(one)));
             }
@@ -178,7 +188,8 @@ impl zelqa_page::Measure for Measured {
         let one = styles
             .entry((key, part.to_string()))
             .or_insert_with(|| {
-                styled(page, &self.sheets, &self.fonts, self.size, key, beside).map(Rc::new)
+                let of = (key, beside);
+                styled(page, &self.sheets, &self.fonts, self.size, of, &self.moves).map(Rc::new)
             })
             .clone()?;
         drop(held);
@@ -226,6 +237,8 @@ pub struct Page {
     /// How high the part of it that is seen is, in CSS pixels.
     pub(crate) view: Cell<i32>,
     laid: RefCell<Option<Laid>>,
+    /// Something that moves by itself has come further than it was when it was laid out.
+    moved: Cell<bool>,
     /// Whether it was too high for a window of this width and height.
     too_high: Cell<Option<((i32, i32), bool)>>,
 }
@@ -298,6 +311,7 @@ impl Page {
             waits: Cell::new(waits),
             view: Cell::new(700),
             laid: RefCell::new(None),
+            moved: Cell::new(false),
             too_high: Cell::new(None),
         }
     }
@@ -342,6 +356,8 @@ impl Page {
         page.waits
             .set(page.said.borrow().iter().any(|s| s.text.is_none()));
         *page.scripts.borrow_mut() = Some(scripts);
+        page.moves().scripted.set(true);
+        page.moves().set_now(now);
         Self {
             content: content.to_string(),
             ..page
@@ -479,6 +495,7 @@ impl Page {
         Rc::new(Measured {
             sheets: self.sheets(),
             fonts: self.fonts.clone(),
+            moves: self.fields.borrow().moves.clone(),
             size: (self.wide.get(), self.view.get()),
             rolled: match &*self.laid.borrow() {
                 Some((_, layout, _)) => gone_in(layout).into_iter().collect(),
@@ -488,8 +505,56 @@ impl Page {
         })
     }
 
+    fn is_loading(&self) -> bool {
+        let held = self.scripts.borrow();
+        held.as_ref().is_some_and(Scripts::is_loading)
+    }
+
+    fn moves(&self) -> Rc<Moves> {
+        self.fields.borrow().moves.clone()
+    }
+
+    /// When something that moves by itself is to be shown further on its way.
+    fn moves_due(&self) -> f64 {
+        let held = self.laid.borrow();
+        let Some(((_, high), layout, _)) = &*held else {
+            return f64::INFINITY;
+        };
+        let (from, to) = (self.down.get() - 100, self.down.get() + high + 100);
+        self.moves().due(|key| {
+            let at = layout.places.iter().find(|p| p.0 == key);
+            at.is_none_or(|(_, r)| r.y < to && r.y + r.h > from)
+        })
+    }
+
     /// Does one piece of the work of its scripts; whether there was any.
     pub(crate) fn work(&self, now: f64) -> bool {
+        let moves = self.moves();
+        moves.set_now(now);
+        if !self.moved.get() && self.moves_due() <= now {
+            self.moved.set(true);
+        }
+        // Those who listen come with the page.
+        let told = if self.is_loading() {
+            Vec::new()
+        } else {
+            moves.told()
+        };
+        for told in told {
+            let name = zelqa_page::Value::Str(told.name.as_str().into());
+            let how = [
+                ("elapsedTime", zelqa_page::Value::Num(told.gone)),
+                (
+                    match told.kind.starts_with('a') {
+                        true => "animationName",
+                        false => "propertyName",
+                    },
+                    name,
+                ),
+                ("pseudoElement", zelqa_page::Value::Str(told.part.into())),
+            ];
+            self.told(told.key, told.kind, &how, now);
+        }
         // What they ask of the page they ask of it as it is with its style.
         if self.waits.get() {
             return false;
@@ -529,7 +594,12 @@ impl Page {
     pub(crate) fn work_due(&self) -> f64 {
         let held = self.scripts.borrow();
         let due = held.as_ref().map(Scripts::due);
-        due.filter(|_| !self.waits.get()).unwrap_or(f64::INFINITY)
+        let due = due.filter(|_| !self.waits.get()).unwrap_or(f64::INFINITY);
+        if self.moved.get() {
+            return due;
+        }
+        let telling = self.moves().is_telling() && !self.is_loading();
+        due.min(if telling { 0.0 } else { self.moves_due() })
     }
 
     /// How far down in the page one is, in CSS pixels.
@@ -540,12 +610,23 @@ impl Page {
     /// Whether its scripts have changed it since it was last put together.
     pub(crate) fn is_changed(&self) -> bool {
         let held = self.scripts.borrow();
-        held.as_ref()
-            .is_some_and(|s| s.is_changed() || (self.bare.get() && !s.is_loading()))
+        self.moved.get()
+            || held
+                .as_ref()
+                .is_some_and(|s| s.is_changed() || (self.bare.get() && !s.is_loading()))
+    }
+
+    /// Whether nothing has changed but that something has come further on its way.
+    pub(crate) fn is_only_moved(&self) -> bool {
+        let held = self.scripts.borrow();
+        self.moved.get() && !held.as_ref().is_some_and(Scripts::is_changed)
     }
 
     /// Puts it together as its scripts have left it.
     pub(crate) fn renew(&self) {
+        if self.moved.take() {
+            *self.laid.borrow_mut() = None;
+        }
         let mut held = self.scripts.borrow_mut();
         let Some(scripts) = &mut *held else {
             return;

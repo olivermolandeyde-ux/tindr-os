@@ -18,8 +18,8 @@ use super::look::{
     Counts, Display, Letters, LineHeight, Look, Piece, Sign, Spaces, Window, family, looked,
 };
 use super::pictures::{Pictures, said_wide, source};
-use super::sheet::{Beside, Holding, Sheets, declarations};
-use super::value::{Ink, Len};
+use super::sheet::{Beside, Decl, Holding, Sheets, declarations};
+use super::value::{Ink, Len, filled};
 use super::{signs, ways};
 use crate::layout::{Fine, font_style};
 use zelqa_draw::Outline;
@@ -238,6 +238,16 @@ impl Maker<'_> {
     /// is large, and pages are deep.
     #[inline(never)]
     pub fn look(&self, at: usize, parent: &Look, beside: Option<Beside>) -> Rc<Look> {
+        self.look_and_more(at, parent, beside).0
+    }
+
+    /// As [`look`](Self::look), with what is said of it since something is on its way.
+    pub fn look_and_more(
+        &self,
+        at: usize,
+        parent: &Look,
+        beside: Option<Beside>,
+    ) -> (Rc<Look>, Vec<Decl>) {
         let mut said = self
             .plain
             .matching(self.dom, at, &Holding::default(), beside);
@@ -248,17 +258,42 @@ impl Maker<'_> {
             _ => Vec::new(),
         };
         if beside.is_some() && said.is_empty() {
-            return Rc::new(Look::first());
+            return (Rc::new(Look::first()), Vec::new());
         }
         let mut window = self.window;
         if let Some(held) = self.held_by(at) {
             window.held = held;
         }
         let mut look = looked(el, parent, &said, &own, &window);
+        let mut more = Vec::new();
+        if look.moving.is_some() {
+            let all = || said.iter().copied().flatten().chain(&own);
+            let say = |name: &str| {
+                let own = all().filter(|d| d.name == name);
+                let d = own.max_by_key(|d| d.important)?;
+                match d.value.contains("var(") {
+                    true => filled(&d.value, &look.names),
+                    false => Some(d.value.clone()),
+                }
+            };
+            // An element of a page without scripts has no number of its own.
+            let key = match el.key {
+                0 => at as u32 | 1 << 31,
+                key => key,
+            };
+            more = self
+                .fields
+                .moves
+                .say((key, beside), &look, &say, self.sheets);
+            if !more.is_empty() {
+                let own: Vec<Decl> = own.iter().chain(&more).cloned().collect();
+                look = looked(el, parent, &said, &own, &window);
+            }
+        }
         if !self.sheets.faces.is_empty() {
             look.own = self.lettering(&look);
         }
-        self.shared(look)
+        (self.shared(look), more)
     }
 
     /// The width of the box `at` stands in that others measure themselves by.
@@ -317,7 +352,7 @@ impl Maker<'_> {
         // Closed, only its first line is shown.
         let closed = el.tag == "details" && el.attr("open").is_none();
         // Without script nothing would ever make them seen: words that wait to be shown.
-        if look.opacity < 0.05 && !look.is_free() {
+        if look.opacity < 0.05 && !look.is_free() && !self.fields.moves.scripted.get() {
             Rc::make_mut(&mut look).opacity = 1.0;
         }
         if el.tag == "wbr" {

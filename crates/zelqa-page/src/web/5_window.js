@@ -360,6 +360,8 @@
       case 'submit': submit(formOf(el), el); return false;
       case 'focus': el.dispatchEvent(new FocusEvent('focus')); return el.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
       case 'blur': el.dispatchEvent(new FocusEvent('blur')); return el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      case 'animationstart': case 'animationend': case 'animationiteration': case 'animationcancel': return el.dispatchEvent(new eventKinds.AnimationEvent(type, { ...how, bubbles: true }));
+      case 'transitionrun': case 'transitionstart': case 'transitionend': case 'transitioncancel': return el.dispatchEvent(new eventKinds.TransitionEvent(type, { ...how, bubbles: true }));
       default: return el.dispatchEvent(new MouseEvent(type, { ...all, bubbles: !/enter|leave/.test(type) }));
     }
   };

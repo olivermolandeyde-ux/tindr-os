@@ -12,6 +12,7 @@ mod grid;
 pub mod letters;
 mod lines;
 pub mod look;
+pub mod moves;
 pub mod out;
 pub mod pictures;
 pub mod sheet;

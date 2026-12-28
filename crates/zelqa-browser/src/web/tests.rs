@@ -4504,8 +4504,17 @@ fn scripts_are_told_how_an_element_looks() {
     let mut doc = parse_page("<main><p class=x style='width: calc(50% - 4px)'>a</p></main>");
     numbered(&mut doc.root, &mut 0);
     let key = doc.root.find_tag("p").expect("it is there").key;
-    let of =
-        |beside| styled(&doc.root, &sheets, &Rc::default(), (800, 600), key, beside).expect("it");
+    let of = |beside| {
+        styled(
+            &doc.root,
+            &sheets,
+            &Rc::default(),
+            (800, 600),
+            (key, beside),
+            &Rc::default(),
+        )
+        .expect("it")
+    };
     let own = of(None);
     for (name, want) in [
         ("display", "block"),
@@ -4901,4 +4910,152 @@ fn all_languages_have_letters_and_go_the_way_they_are_written() {
     assert_eq!(text, "דג (%12) בא");
     assert!(x > 600, "{x}");
     assert_eq!(said("<p dir=rtl style='text-align: left'>אב</p>").1, 0);
+}
+
+#[test]
+fn what_is_between_two_values_is_part_of_the_way() {
+    use super::moves::between;
+    let red = Ink::rgba(255, 0, 0, 255);
+    let half = |name, a, b| between(name, a, b, 0.5, red);
+    for (name, a, b, want) in [
+        ("opacity", "0", "1", "0.5"),
+        ("width", "10px", "30px", "20px"),
+        ("width", "0", "3em", "1.5em"),
+        ("width", "10%", "30px", "calc(10% * 0.5 + 30px * 0.5)"),
+        ("color", "#000", "#ffffff", "rgb(128, 128, 128)"),
+        (
+            "color",
+            "transparent",
+            "currentcolor",
+            "rgba(255, 0, 0, 0.5)",
+        ),
+        (
+            "transform",
+            "none",
+            "scale(2) rotate(90deg)",
+            "scale(1.5) rotate(45deg)",
+        ),
+        (
+            "transform",
+            "translate(10px, 0)",
+            "none",
+            "translate(5px, 0)",
+        ),
+        (
+            "transform",
+            "none",
+            "matrix(3, 0, 0, 1, 8, 0)",
+            "matrix(2, 0, 0, 1, 4, 0)",
+        ),
+        ("scale", "none", "3", "2"),
+        ("translate", "none", "8px 4px", "4px 2px"),
+        (
+            "box-shadow",
+            "none",
+            "0 4px 8px #000",
+            "0 2px 4px rgba(0, 0, 0, 0.5)",
+        ),
+        ("margin", "0 10px", "4px 20px", "2px 15px"),
+        ("grid-template-rows", "0fr", "1fr", "0.5fr"),
+        ("visibility", "hidden", "visible", "visible"),
+        // One is undone while the other is done.
+        (
+            "transform",
+            "translateX(8px)",
+            "rotate(8deg)",
+            "translatex(4px) rotate(4deg)",
+        ),
+    ] {
+        assert_eq!(
+            half(name, a, b).as_deref(),
+            Some(want),
+            "{name}: {a} to {b}"
+        );
+    }
+    for (name, a, b) in [
+        ("width", "auto", "30px"),
+        ("max-height", "none", "30px"),
+        ("margin", "0", "4px 20px"),
+        ("display", "none", "block"),
+    ] {
+        assert_eq!(half(name, a, b), None, "{name}: {a} to {b}");
+    }
+    assert_eq!(
+        between("width", "1px", "9px", 1.0, red).as_deref(),
+        Some("9px")
+    );
+}
+
+/// How far into it `css` has `#a`, at each of these times in milliseconds.
+fn moved_at(css: &str, name: &str, times: &[f64]) -> Vec<String> {
+    use super::moves::Moves;
+    use super::style::styled;
+    let mut sheets = Sheets::default();
+    sheets.add(css);
+    let mut doc = parse_page("<p id=a>a</p>");
+    numbered(&mut doc.root, &mut 0);
+    let key = doc.root.find_tag("p").expect("it is there").key;
+    let moves = Rc::new(Moves::default());
+    let each = times.iter().map(|at| {
+        moves.set_now(1000.0 + at);
+        let of = (key, None);
+        let own = styled(&doc.root, &sheets, &Rc::default(), (800, 600), of, &moves);
+        own.and_then(|s| s.get(name)).unwrap_or_default()
+    });
+    each.collect()
+}
+
+#[test]
+fn an_animation_goes_through_its_steps_as_often_as_it_says() {
+    let steps = "@keyframes m{from{width:0}50%{width:80px}to{width:100px}} p{width:7px;";
+    let of = |how: &str, times: &[f64]| moved_at(&format!("{steps}{how}}}"), "width", times);
+    assert_eq!(
+        of("animation:m 1s linear", &[0.0, 250.0, 500.0, 750.0, 1000.0]),
+        ["0px", "40px", "80px", "90px", "7px"]
+    );
+    // It waits, and what it holds before and after is as it says.
+    assert_eq!(
+        of(
+            "animation:1s linear .5s m both",
+            &[0.0, 499.0, 750.0, 9000.0]
+        ),
+        ["0px", "0px", "40px", "100px"]
+    );
+    assert_eq!(
+        of("animation:m 1s linear 1s", &[0.0, 1250.0, 2000.0]),
+        ["7px", "40px", "7px"]
+    );
+    assert_eq!(
+        of(
+            "animation:m 1s linear infinite alternate",
+            &[0.0, 1000.0, 1500.0, 2250.0]
+        ),
+        ["0px", "100px", "80px", "40px"]
+    );
+    assert_eq!(
+        of("animation:m 1s linear 1.5 reverse forwards", &[0.0, 9000.0]),
+        ["100px", "80px"]
+    );
+    assert_eq!(
+        of(
+            "animation:m 1s steps(4) paused;animation-delay:-.3s",
+            &[0.0, 700.0]
+        ),
+        ["40px", "40px"]
+    );
+    // What is weighed heavier than others is not moved, and one without steps is nothing.
+    assert_eq!(
+        of("animation:m 1s;width:9px!important", &[0.0, 500.0]),
+        ["9px", "9px"]
+    );
+    assert_eq!(of("animation:other 1s", &[0.0, 500.0]), ["7px", "7px"]);
+    // One that goes with scrolling has ended.
+    assert_eq!(
+        of("animation:m linear both;animation-timeline:view()", &[0.0]),
+        ["100px"]
+    );
+    // A curve starts slowly and ends slowly.
+    let all = of("animation:m 1s ease-in-out", &[0.0, 50.0, 250.0]);
+    let px = |v: &String| v.trim_end_matches("px").parse::<f32>().expect("a length");
+    assert!(px(&all[1]) < 2.0 && px(&all[2]) > 39.0, "{all:?}");
 }

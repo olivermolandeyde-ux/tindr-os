@@ -4,6 +4,7 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -102,6 +103,8 @@ pub struct Fields {
     pub follow: bool,
     /// A field or button the keyboard has gone to, which is not written in.
     pub ringed: Option<usize>,
+    /// What moves by itself on the page, which goes on from one layout to the next.
+    pub moves: Rc<super::moves::Moves>,
 }
 
 /// Where a form goes when it is submitted.
