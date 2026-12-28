@@ -105,6 +105,8 @@ enum Grab {
         at: (i32, i32),
         gone: i32,
     },
+    /// The slider at this place of a page.
+    PageSlide(i32, usize),
     /// Something that can be dragged; not yet far enough away to be.
     Lift {
         id: i32,
@@ -135,6 +137,8 @@ pub struct App {
     /// Something has changed since it was last drawn.
     stale: bool,
     hover: Option<i32>,
+    /// The web page the pointer is over.
+    pointed: Option<i32>,
     grab: Option<Grab>,
     pointer: (i32, i32),
     pub(crate) focus: Option<i32>,
@@ -193,6 +197,7 @@ impl App {
             link: None,
             stale: true,
             hover: None,
+            pointed: None,
             grab: None,
             pointer: (-1, -1),
             focus: None,
@@ -912,6 +917,23 @@ impl App {
             }
             return;
         }
+        let page = self.at(x, y, |i| self.host.tree.nodes[i].page.is_some());
+        let over = page.and_then(|i| Some((self.id(i), self.on_page(i, x, y)?)));
+        let id = over.as_ref().map(|o| o.0);
+        if let Some(before) = self.pointed.filter(|before| Some(*before) != id) {
+            let left = self.host.tree.find(before).and_then(|i| self.page_at(i));
+            if let Some((page, width)) = left {
+                self.stale |= page.point(width, None, self.host.now_ms());
+                self.hear_script(before, &page);
+            }
+        }
+        self.pointed = id;
+        if let Some((id, (page, width, at))) = over {
+            self.stale |= page.point(width, Some(at), self.host.now_ms());
+            if page.is_live() {
+                self.hear_script(id, &page);
+            }
+        }
         let interesting = |i: usize| {
             let n = &self.host.tree.nodes[i];
             n.takes_press() || n.is_choosable() || n.callback(event::HOVER).is_some()
@@ -1020,6 +1042,17 @@ impl App {
                 self.grab = Some(Grab::PageBar { id, bar, at, gone });
                 return;
             }
+            let slider = self.on_page(i, x, y).and_then(|(page, width, on)| {
+                let at = page.slider_at(width, on)?;
+                page.slide(width, at, on.0, self.host.now_ms());
+                Some((page, at))
+            });
+            if let Some((page, at)) = slider {
+                self.grab = Some(Grab::PageSlide(id, at));
+                self.hear_script(id, &page);
+                self.stale = true;
+                return;
+            }
             let n = &self.host.tree.nodes[i];
             if n.page.as_ref().is_some_and(|p| p.is_live()) {
                 self.grab = Some(Grab::Page(id, x, y));
@@ -1094,6 +1127,14 @@ impl App {
                     self.stale = true;
                 }
             }
+            Some(Grab::PageSlide(id, at)) => {
+                let found = self.host.tree.find(id);
+                if let Some((page, width, on)) = found.and_then(|i| self.on_page(i, x, y)) {
+                    page.slide(width, at, on.0, self.host.now_ms());
+                    self.hear_script(id, &page);
+                    self.stale = true;
+                }
+            }
             Some(Grab::Bar { id, y: from, gone }) => {
                 if let Some((reach, r)) = self.reach(id) {
                     let bar = bar_of(r, reach, gone, self.size.2);
@@ -1145,6 +1186,13 @@ impl App {
                     inside(self.layout.rects[i], x, y) || self.line_around(x, y) == Some(i)
                 }) {
                     self.press(id);
+                }
+            }
+            Some(Grab::PageSlide(id, at)) => {
+                let page = self.host.tree.find(id).and_then(|i| self.page_at(i));
+                if let Some((page, _)) = page {
+                    page.slid(at, self.host.now_ms());
+                    self.hear_script(id, &page);
                 }
             }
             Some(Grab::Page(id, from, at)) => {

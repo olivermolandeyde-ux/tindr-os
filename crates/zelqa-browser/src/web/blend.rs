@@ -18,6 +18,8 @@ const FP: f32 = 256.0;
 enum Way {
     /// How far right and how far down each step goes.
     Along(f32, f32),
+    /// Round a point, from this many degrees past straight up.
+    Round(f32, (Len, Len)),
     /// To a corner: right or left, and down or up.
     Corner(f32, f32),
     Out {
@@ -130,7 +132,14 @@ fn blend(text: &str, units: &Units, current: Ink) -> Option<Blend> {
         let Some(own) = words.iter().find_map(|w| ink(w, current)) else {
             continue;
         };
-        let places: Vec<Len> = words.iter().filter_map(|w| length(w, units)).collect();
+        // Round a point it is said how far in degrees.
+        let place = |w: &&str| match kind.ends_with("conic-") {
+            true => angle(w)
+                .map(|d| Len::Sum(0.0, d / 3.6))
+                .or_else(|| length(w, units)),
+            false => length(w, units),
+        };
+        let places: Vec<Len> = words.iter().filter_map(place).collect();
         match &places[..] {
             [] => stops.push((None, own)),
             all => stops.extend(all.iter().take(2).map(|p| (Some(p.clone()), own))),
@@ -140,12 +149,17 @@ fn blend(text: &str, units: &Units, current: Ink) -> Option<Blend> {
     if stops.len() == 1 {
         stops.push((None, first));
     }
-    if kind.ends_with("conic-") {
-        // What most of it looks like: a turn round a point is not drawn.
-        let even = first.toward(stops.last()?.1, 0.6);
-        stops = Vec::from([(None, even), (None, even)]);
-    }
-    let way = if kind.ends_with("radial-") {
+    let way = if kind.ends_with("conic-") {
+        let (from, at) = match head.split_once("at ") {
+            Some((from, _)) => (from, &head[from.len()..]),
+            None => (head, ""),
+        };
+        let Way::Out { at, .. } = outwards(at, units) else {
+            return None;
+        };
+        let from = from.trim().strip_prefix("from").and_then(angle);
+        Way::Round(from.unwrap_or(0.0), at)
+    } else if kind.ends_with("radial-") {
         outwards(head, units)
     } else {
         along(head)
@@ -270,6 +284,10 @@ impl Blend {
                 let (dx, dy) = ((x - f(at.0)) / f(reach.0), (y - f(at.1)) / f(reach.1));
                 root(dx * dx + dy * dy)
             }
+            Run::Round { at, from } => {
+                let turn = crate::render::turned_to(x - f(at.0), y - f(at.1));
+                (turn - i64::from(from)).rem_euclid(65_536) as f32 / 65_536.0
+            }
         };
         let along = (along * WHOLE as f32) as i32;
         let after = stops.iter().position(|s| s.at > along);
@@ -332,6 +350,14 @@ impl Blend {
                 };
                 (run, rx)
             }
+            Way::Round(from, at) => {
+                let part = |len: &Len, whole: f32| len.exact(whole);
+                let run = Run::Round {
+                    at: (fp(part(&at.0, w)), fp(part(&at.1, h))),
+                    from: (from / 360.0 * WHOLE as f32) as i32,
+                };
+                (run, 1.0)
+            }
             way => {
                 let (dx, dy) = match way {
                     // The middle line goes through the other two corners.
@@ -340,7 +366,7 @@ impl Blend {
                         (x * h / long, y * w / long)
                     }
                     Way::Along(x, y) => (*x, *y),
-                    Way::Out { .. } => (0.0, 1.0),
+                    Way::Out { .. } | Way::Round(..) => (0.0, 1.0),
                 };
                 let size = |v: f32| if v < 0.0 { -v } else { v };
                 let long = size(w * dx) + size(h * dy);

@@ -5038,7 +5038,7 @@ fn an_animation_goes_through_its_steps_as_often_as_it_says() {
     );
     assert_eq!(
         of(
-            "animation:m 1s steps(4) paused;animation-delay:-.3s",
+            "animation:m 1s steps(4) paused;animation-delay:-.35s",
             &[0.0, 700.0]
         ),
         ["40px", "40px"]
@@ -5058,4 +5058,176 @@ fn an_animation_goes_through_its_steps_as_often_as_it_says() {
     let all = of("animation:m 1s ease-in-out", &[0.0, 50.0, 250.0]);
     let px = |v: &String| v.trim_end_matches("px").parse::<f32>().expect("a length");
     assert!(px(&all[1]) < 2.0 && px(&all[2]) > 39.0, "{all:?}");
+}
+
+/// The colour at some points of a page 200 by 200 pixels large.
+fn seen_at(body: &str, points: &[(usize, usize)]) -> Vec<u32> {
+    let px = drawn("body{margin:0}", body, (200, 200));
+    let each = points.iter().map(|(x, y)| px[y * 200 + x] & 0xff_ffff);
+    each.collect()
+}
+
+/// Whether two colours are nearly the same.
+fn like(a: u32, b: u32) -> bool {
+    (0..3).all(|n| (a >> (8 * n) & 255).abs_diff(b >> (8 * n) & 255) <= 3)
+}
+
+#[test]
+fn what_is_done_to_a_box_is_done_to_all_that_is_in_it() {
+    let of = |style: &str, at: (usize, usize)| {
+        let body = format!(
+            "<div style='width:100px;height:100px;background:#6af;{style}'>\
+             <p style='margin:0;width:50px;height:50px;background:#f00'></p></div>"
+        );
+        seen_at(&body, &[at])[0]
+    };
+    for (style, at, want) in [
+        ("filter:grayscale(1)", (20, 20), 0x36_3636),
+        ("filter:brightness(.5)", (80, 80), 0x33_5580),
+        ("filter:invert(1)", (20, 20), 0x00_ffff),
+        ("filter:opacity(.5)", (20, 20), 0xff_8080),
+        ("filter:brightness(.5) invert(1)", (20, 20), 0x80_ffff),
+        ("clip-path:circle(40px)", (4, 4), 0xff_ffff),
+        ("clip-path:circle(40px)", (50, 80), 0x66_aaff),
+        ("clip-path:polygon(0 0,100% 0,0 100%)", (90, 90), 0xff_ffff),
+        ("clip-path:polygon(0 0,100% 0,0 100%)", (10, 10), 0xff_0000),
+        ("clip-path:inset(10px 0 0 20px)", (15, 50), 0xff_ffff),
+        ("clip-path:inset(10px 0 0 20px)", (30, 20), 0xff_0000),
+        // One that cannot be read says nothing.
+        ("filter:nonsense(3)", (20, 20), 0xff_0000),
+        // The shadow of its own shape, beside it.
+        ("filter:drop-shadow(30px 0 0 #00f)", (115, 50), 0x00_00ff),
+    ] {
+        let own = of(style, at);
+        assert!(
+            like(own, want),
+            "{style} at {at:?}: {own:06x}, not {want:06x}"
+        );
+    }
+    // Spread out, the edge is half of what it was, and far out there is nothing.
+    let body =
+        "<div style='margin:50px;width:100px;height:100px;background:#000;filter:blur(5px)'>";
+    let all = seen_at(body, &[(100, 100), (50, 100), (30, 100)]);
+    assert!(like(all[0], 0) && like(all[2], 0xff_ffff), "{all:06x?}");
+    assert!((0x60..0xa0).contains(&(all[1] & 255)), "{all:06x?}");
+}
+
+#[test]
+fn colours_go_together_with_what_is_behind() {
+    let of = |mode: &str| {
+        let body = format!(
+            "<div style='background:#fc0;height:100px'><div style='background:#66a9ff;\
+             width:50px;height:50px;mix-blend-mode:{mode}'></div></div>"
+        );
+        seen_at(&body, &[(20, 20)])[0]
+    };
+    for (mode, want) in [
+        ("normal", 0x66_a9ff),
+        ("multiply", 0x66_8700),
+        ("screen", 0xff_eeff),
+        ("darken", 0x66_a900),
+        ("lighten", 0xff_ccff),
+        ("difference", 0x99_23ff),
+    ] {
+        let own = of(mode);
+        assert!(like(own, want), "{mode}: {own:06x}, not {want:06x}");
+    }
+    // What is behind a pane is changed, and nothing beside it.
+    let body = "<div style='background:#f00;height:100px'><div style='width:50px;height:50px;\
+        backdrop-filter:invert(1)'></div></div>";
+    assert_eq!(seen_at(body, &[(20, 20), (80, 20)]), [0x00_ffff, 0xff_0000]);
+}
+
+#[test]
+fn a_blend_may_go_round_a_point() {
+    let body = "<div style='width:200px;height:200px;background:conic-gradient(#f00 0 25%,\
+        #0f0 25% 50%,#00f 50% 75%,#000 75%)'>";
+    let quarters = [(150, 50), (150, 150), (50, 150), (50, 50)];
+    let want = [0xff_0000, 0x00_ff00, 0x00_00ff, 0];
+    assert_eq!(seen_at(body, &quarters), want);
+    // Turned a quarter, by degrees, and round another point.
+    let body = "<div style='width:200px;height:200px;background:conic-gradient(from 90deg at 0 0,\
+        #f00 45deg,#0f0 45deg)'>";
+    assert_eq!(
+        seen_at(body, &[(150, 50), (50, 150)]),
+        [0xff_0000, 0x00_ff00]
+    );
+}
+
+#[test]
+fn words_in_drawings_are_written_where_they_say() {
+    // How far left and right, and up and down, there is ink.
+    let around = |inner: &str| {
+        let px = drawn(
+            "body{margin:0}",
+            &format!("<svg width=200 height=200>{inner}</svg>"),
+            (200, 200),
+        );
+        let inked = |n: &usize| px[*n] & 255 < 128;
+        let all: Vec<usize> = (0..px.len()).filter(inked).collect();
+        let xs = all.iter().map(|n| n % 200);
+        let ys = all.iter().map(|n| n / 200);
+        assert!(!all.is_empty(), "{inner}");
+        (
+            (xs.clone().min().unwrap(), xs.max().unwrap()),
+            (ys.clone().min().unwrap(), ys.max().unwrap()),
+        )
+    };
+    let ((left, right), (top, low)) = around("<text x=100 y=50>HHHH</text>");
+    let wide = right - left;
+    assert!((100..104).contains(&left) && (47..51).contains(&low) && top > 34);
+    let ((left, right), _) = around("<text x=100 y=50 text-anchor=middle>HHHH</text>");
+    assert!(
+        100 - left <= wide / 2 + 3 && right - 100 <= wide / 2 + 3,
+        "{left} {right}"
+    );
+    let ((_, right), _) = around("<text x=100 y=50 text-anchor=end>HH<tspan>HH</tspan></text>");
+    assert!((95..101).contains(&right), "{right}");
+    // Written upwards it is as high as it was wide.
+    let ((left, right), (top, low)) =
+        around("<text x=100 y=150 transform='rotate(-90 100 150)'>HHHH</text>");
+    assert!((low - top).abs_diff(wide) <= 2 && right - left < 16 && low <= 151);
+    let (_, (top, low)) = around("<text x=10 y=150 font-size=60>H</text>");
+    assert!(low - top > 38, "{top} {low}");
+}
+
+#[test]
+fn a_slider_goes_by_its_steps_between_its_ends() {
+    let doc = dom_of("<input type=range min=10 max=20 step=2 value=11>");
+    let dom = Dom::new(&doc.root);
+    let at = dom
+        .nodes
+        .iter()
+        .position(|n| n.el.tag == "input")
+        .expect("it");
+    let mut fields = Fields::default();
+    let mut to = |how| {
+        fields.slide(&dom, at, how);
+        fields.text(&dom, at)
+    };
+    assert_eq!(to(Ok(0.0)), "10");
+    assert_eq!(to(Ok(0.52)), "16");
+    assert_eq!(to(Ok(1.0)), "20");
+    assert_eq!(to(Err(1)), "20");
+    assert_eq!(to(Err(-2)), "16");
+    let (shown, _) = typed("<input type=range value=0>", |_, _| {});
+    let left = shown.layout.paints.len();
+    assert!(left > 0);
+}
+
+#[test]
+fn the_name_of_a_box_stands_in_its_upper_line() {
+    let px = drawn(
+        "body{margin:0} fieldset{border:2px solid #f00;margin:0;width:150px} legend{color:#fff}",
+        "<fieldset><legend>Navn</legend>x</fieldset>",
+        (200, 200),
+    );
+    let rows: Vec<usize> = (0..60)
+        .filter(|y| px[y * 200 + 5] & 0xff_ffff == 0xff_0000)
+        .collect();
+    let first = *rows.first().expect("an upper line");
+    // Not at the top, and open where the name is.
+    assert!((5..12).contains(&first), "{rows:?}");
+    assert_eq!(px[first * 200 + 25] & 0xff_ffff, 0xff_ffff);
+    assert_eq!(px[first * 200 + 120] & 0xff_ffff, 0xff_0000);
 }

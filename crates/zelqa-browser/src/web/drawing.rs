@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The drawings that stand in pages (`<svg>`): what they hold is read into shapes, with
 //! the colours the page's style gives them, and the shapes are drawn at the size the box
-//! turns out to be. Words in drawings are not drawn.
+//! turns out to be.
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -97,6 +97,27 @@ struct Shape {
     style: Style,
     fill: Option<Gradient>,
     stroke: Option<Gradient>,
+    words: Option<Words>,
+}
+
+/// Some words, and where the line they stand on begins.
+#[derive(Debug, Clone)]
+struct Words {
+    text: String,
+    look: Rc<Look>,
+    at: (f32, f32),
+}
+
+/// Where the next words of a `<text>` go.
+#[derive(Debug, Default)]
+struct Quill {
+    at: (f32, f32),
+    /// The first of those that are to be moved together by where they are to be anchored,
+    /// and how much of their width that is.
+    first: usize,
+    anchor: f32,
+    /// Whether the last letter was a space.
+    spaced: bool,
 }
 
 #[derive(Debug)]
@@ -583,6 +604,7 @@ impl Reader<'_, '_> {
             style,
             fill,
             stroke,
+            words: None,
         });
     }
 
@@ -599,7 +621,7 @@ impl Reader<'_, '_> {
         match el.tag.as_str() {
             "defs" | "title" | "desc" | "metadata" | "style" | "script" | "lineargradient"
             | "radialgradient" | "clippath" | "mask" | "pattern" | "marker" | "filter"
-            | "symbol" | "text" => return,
+            | "symbol" => return,
             _ => {}
         }
         let (look, style) = self.style(at, parent, from);
@@ -733,6 +755,15 @@ impl Reader<'_, '_> {
                 self.children(at, &look, &style, inner, depth + 1);
                 self.view = was;
             }
+            "text" => {
+                let mut pen = Quill {
+                    first: self.shapes.len(),
+                    spaced: true,
+                    ..Quill::default()
+                };
+                self.words(at, (&look, &style), by, &mut pen, 0);
+                self.anchored(&pen);
+            }
             "g" | "a" => self.children(at, &look, &style, by, depth + 1),
             // The first that would be drawn, and no other.
             "switch" => {
@@ -745,6 +776,132 @@ impl Reader<'_, '_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Moves the words since the last that said where they stand by how wide they are.
+    fn anchored(&mut self, pen: &Quill) {
+        let Some(from) = self.shapes.get(pen.first).and_then(|s| s.words.as_ref()) else {
+            return;
+        };
+        let by = (pen.at.0 - from.at.0) * pen.anchor;
+        for shape in &mut self.shapes[pen.first..] {
+            if let Some(words) = &mut shape.words {
+                words.at.0 -= by;
+            }
+        }
+    }
+
+    /// The words of `<text>` or a `<tspan>` in it.
+    fn words(
+        &mut self,
+        at: usize,
+        (look, style): (&Rc<Look>, &Style),
+        by: Matrix,
+        pen: &mut Quill,
+        depth: usize,
+    ) {
+        let el = self.dom().nodes[at].el;
+        let view = self.view;
+        // The first of a list is where all of it begins: each letter by itself is rare.
+        let place = |name: &str, of: f32| -> Option<f32> {
+            let first = el.attr(name)?.split([' ', ',']).find(|w| !w.is_empty())?;
+            Some(match first.strip_suffix("em") {
+                Some(ems) => ems.parse::<f32>().ok()? * look.px,
+                None => length(Some(first), of),
+            })
+        };
+        let (x, y) = (place("x", view.0), place("y", view.1));
+        let said = self.maker.said(at);
+        let own = el.attr("style").map(declarations).unwrap_or_default();
+        let value = |name: &str| {
+            let mut found = said.iter().copied().flatten().chain(&own);
+            let found = found.rfind(|d| d.name == name);
+            found.map(|d| d.value.as_str()).or_else(|| el.attr(name))
+        };
+        let anchor = value("text-anchor").map(|v| match v.trim() {
+            "middle" => 0.5,
+            "end" => 1.0,
+            _ => 0.0,
+        });
+        let hangs = value("dominant-baseline").or_else(|| value("alignment-baseline"));
+        let lower = match hangs.map(str::trim) {
+            Some("middle" | "central") => 0.35 * look.px,
+            Some("hanging" | "text-before-edge") => 0.8 * look.px,
+            Some("text-after-edge" | "ideographic") => -0.2 * look.px,
+            _ => 0.0,
+        };
+        let (dx, dy) = (place("dx", view.0), place("dy", view.1));
+        if x.is_some() || depth == 0 {
+            self.anchored(pen);
+            (pen.first, pen.spaced) = (self.shapes.len(), true);
+        }
+        if let Some(anchor) = anchor {
+            pen.anchor = anchor;
+        }
+        pen.at = (x.unwrap_or(pen.at.0), y.unwrap_or(pen.at.1));
+        pen.at.0 += dx.unwrap_or(0.0);
+        pen.at.1 += dy.unwrap_or(0.0);
+        let kids: Vec<Result<usize, String>> = self.dom().nodes[at]
+            .children
+            .iter()
+            .map(|c| match c {
+                Child::Element(k) => Ok(*k),
+                Child::Text(text) => Err(String::from(&**text)),
+            })
+            .collect();
+        for kid in kids {
+            let text = match kid {
+                Ok(k) => {
+                    let tag = self.dom().nodes[k].el.tag.as_str();
+                    if depth < DEEPEST && matches!(tag, "tspan" | "a" | "textpath") {
+                        let (inner, own) = self.style(k, look, style);
+                        if !own.gone {
+                            self.words(k, (&inner, &own), by, pen, depth + 1);
+                        }
+                    }
+                    continue;
+                }
+                Err(text) => text,
+            };
+            // Spaces are one, and none where the words begin.
+            let mut shown = String::new();
+            for c in text.chars() {
+                if c.is_ascii_whitespace() {
+                    if !core::mem::replace(&mut pen.spaced, true) {
+                        shown.push(' ');
+                    }
+                } else {
+                    shown.push(c);
+                    pen.spaced = false;
+                }
+            }
+            if shown.is_empty() || self.shapes.len() >= MOST_SHAPES {
+                continue;
+            }
+            let look = self.maker.lettered(&shown, look);
+            let wide = super::boxes::wide(&shown, &look) as f32 / zelqa_gfx::FP as f32;
+            let left = self.maker.steps_left.get();
+            let Some(left) = left.checked_sub(8 * shown.len()) else {
+                return;
+            };
+            self.maker.steps_left.set(left);
+            let fill = self.named_paint(&style.fill);
+            if !style.hidden {
+                self.shapes.push(Shape {
+                    outline: Rc::default(),
+                    by,
+                    style: style.clone(),
+                    fill,
+                    stroke: None,
+                    words: Some(Words {
+                        text: shown,
+                        look,
+                        at: (pen.at.0, pen.at.1 + lower),
+                    }),
+                });
+            }
+            pen.at.0 += wide;
         }
     }
 
@@ -875,6 +1032,10 @@ impl Drawing {
         let mut work = 0u64;
         'shapes: for shape in &self.shapes {
             let by = base.of(shape.by);
+            if let Some(words) = &shape.words {
+                written(&mut sheet, words, shape, by);
+                continue;
+            }
             let lines = shape.outline.straight(by, 1.0);
             let s = &shape.style;
             let bounds = shape.outline.bounds();
@@ -953,5 +1114,123 @@ impl Drawing {
             wide: sheet.w,
             px: sheet.px,
         })
+    }
+}
+
+/// Writes some words on the sheet.
+fn written(sheet: &mut Sheet, words: &Words, shape: &Shape, by: Matrix) {
+    use crate::layout::{Fine, font_style};
+    use zelqa_gfx::{FP, Typeface};
+    let ink = match (&shape.style.fill, &shape.fill) {
+        (Color::None, _) => return,
+        (Color::Flat(ink), _) => *ink,
+        // Words are of one colour: the one in the middle of those it goes over in.
+        (Color::Named(..), Some(g)) if !g.stops.is_empty() => {
+            let [r, g, b, a] = g.stops[g.stops.len() / 2].ink;
+            Ink { r, g, b, a }
+        }
+        (Color::Named(_, other), _) => *other,
+    };
+    let seen = shape.style.fill_part * shape.style.seen * f32::from(ink.a) / 255.0;
+    let look = &words.look;
+    let size = look.px * by.size();
+    if seen <= 0.0 || !(0.5..2000.0).contains(&size) {
+        return;
+    }
+    let style = font_style(
+        super::value::round(size).max(1) as u32,
+        look.bold,
+        look.tracking(),
+    );
+    let fine = (size * 256.0) as u32;
+    let face = super::boxes::face_of(look);
+    let draw = |x: i32, y: i32, plot: &mut dyn FnMut(i32, i32, u8)| match &look.own {
+        Some(own) => {
+            let face = Fine {
+                face: own,
+                size: fine,
+            };
+            face.draw_text(&words.text, x, y, &style, plot);
+        }
+        None => {
+            let face = Fine {
+                face: &face.stack(),
+                size: fine,
+            };
+            face.draw_text(&words.text, x, y, &style, plot);
+        }
+    };
+    let (w, h) = (sheet.w, sheet.h);
+    let mut put = |x: i32, y: i32, covers: f32| {
+        if x < 0 || y < 0 || x >= w || y >= h {
+            return;
+        }
+        let px = &mut sheet.px[(y * w + x) as usize];
+        let part = covers * seen;
+        let mix = |n: u32, own: u8| {
+            let was = (*px >> n & 255) as f32;
+            (super::value::round(f32::from(own) * part + was * (1.0 - part)) as u32).min(255) << n
+        };
+        *px = mix(0, ink.b) | mix(8, ink.g) | mix(16, ink.r) | mix(24, 255);
+    };
+    let from = by.at(words.at);
+    let [a, b, ..] = by.0;
+    if a > 0.0 && (-0.001..0.001).contains(&(b / a)) {
+        let fp = |v: f32| (v * FP as f32) as i32;
+        let base = super::value::round(from.1) * FP;
+        draw(fp(from.0), base, &mut |x, y, own| {
+            put(x, y, f32::from(own) / 255.0);
+        });
+        return;
+    }
+    // Turned, they are written straight first, and each point is fetched from there.
+    let long = super::boxes::wide(&words.text, look) as f32 / FP as f32 * by.size();
+    let (wide, over, high) = (
+        long as i32 + 4,
+        (size * 1.1) as i32 + 1,
+        (size * 1.5) as i32 + 2,
+    );
+    if wide > 2 * LARGEST || high > LARGEST {
+        return;
+    }
+    let mut own = alloc::vec![0u8; (wide * high) as usize];
+    draw(0, over * FP, &mut |x, y, v| {
+        if x >= 0 && y >= 0 && x < wide && y < high {
+            let at = &mut own[(y * wide + x) as usize];
+            *at = (*at).max(v);
+        }
+    });
+    let k = by.size();
+    let to = Matrix::moved(from.0, from.1)
+        .of(Matrix([by.0[0], by.0[1], by.0[2], by.0[3], 0.0, 0.0]))
+        .of(Matrix::scaled(1.0 / k, 1.0 / k))
+        .of(Matrix::moved(0.0, -over as f32));
+    let Some(back) = to.undone() else {
+        return;
+    };
+    let corners = [(0, 0), (wide, 0), (0, high), (wide, high)];
+    let corners = corners.map(|(x, y)| to.at((x as f32, y as f32)));
+    let span = |of: fn(&(f32, f32)) -> f32, most: i32| {
+        let low = corners.iter().map(of).fold(f32::MAX, f32::min);
+        let high = corners.iter().map(of).fold(f32::MIN, f32::max);
+        (low as i32 - 1).max(0)..(high as i32 + 2).min(most)
+    };
+    let at = |x: i32, y: i32| match x >= 0 && y >= 0 && x < wide && y < high {
+        true => f32::from(own[(y * wide + x) as usize]) / 255.0,
+        false => 0.0,
+    };
+    for y in span(|c| c.1, h) {
+        for x in span(|c| c.0, w) {
+            let (fx, fy) = back.at((x as f32 + 0.5, y as f32 + 0.5));
+            let (fx, fy) = (fx - 0.5, fy - 0.5);
+            let (ix, iy) = (super::value::floor(fx), super::value::floor(fy));
+            let (px, py) = (fx - ix as f32, fy - iy as f32);
+            let top = at(ix, iy) * (1.0 - px) + at(ix + 1, iy) * px;
+            let low = at(ix, iy + 1) * (1.0 - px) + at(ix + 1, iy + 1) * px;
+            let covers = top * (1.0 - py) + low * py;
+            if covers > 0.0 {
+                put(x, y, covers);
+            }
+        }
     }
 }

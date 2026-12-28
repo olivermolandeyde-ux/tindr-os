@@ -10,11 +10,45 @@ use alloc::vec::Vec;
 use zelqa_gfx::Family;
 
 use super::blend::{Blend, blends};
+use super::finish::{Filter, Finish, Mix, Shape, filters};
 use super::letters::{Lettering, weight};
 use super::sheet::{Decl, split_top};
 use super::value::{Ink, Len, Names, Units, filled, ink, length, number, round};
 use crate::html::Element;
 use crate::layout::Stroke;
+
+/// The line under words, over them or through them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rule {
+    pub ink: Option<Ink>,
+    pub how: Drawn,
+    pub thick: Option<f32>,
+    /// How far under where it would be.
+    pub off: Option<f32>,
+    pub over: bool,
+    /// How far the words that asked for it are raised, and their size, where these are
+    /// other words inside them: the line is one.
+    pub of: Option<(i32, f32)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Drawn {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dashed,
+    Wavy,
+}
+
+/// `<fieldset>` and its `<legend>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Framed {
+    #[default]
+    No,
+    Box,
+    Name,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Display {
@@ -277,9 +311,20 @@ pub struct Look {
     pub leftward: bool,
     /// What it says of moving by itself.
     pub moving: Option<Rc<super::moves::Moving>>,
+    /// What is done to all of it when it has been painted, and to what is behind it.
+    pub finish: Option<Rc<Finish>>,
+    pub behind: Option<Rc<[Filter]>>,
     pub line: LineHeight,
     pub ink: Ink,
     pub underline: bool,
+    /// How that is drawn, when it is not as is usual.
+    pub rule: Option<Rc<Rule>>,
+    /// The colour of what is chosen in fields.
+    pub accent: Option<Ink>,
+    /// A line may end between any two letters.
+    pub breaks_all: bool,
+    /// A box with a name in its upper line, or that name.
+    pub framed: Framed,
     /// A line through the words.
     pub struck: bool,
     /// Words that go past the edge end in dots.
@@ -401,6 +446,11 @@ impl Look {
         self.shift.as_ref().is_some_and(|s| !s.is_none())
     }
 
+    /// Whether it is painted by itself first, so that something can be done to all of it.
+    pub fn is_finished(&self) -> bool {
+        self.finish.as_ref().is_some_and(|f| !f.is_none())
+    }
+
     pub fn first() -> Self {
         Look {
             display: Display::Inline,
@@ -440,9 +490,15 @@ impl Look {
             own: None,
             leftward: false,
             moving: None,
+            finish: None,
+            behind: None,
             line: LineHeight::Normal,
             ink: Ink::BLACK,
             underline: false,
+            rule: None,
+            accent: None,
+            breaks_all: false,
+            framed: Framed::No,
             struck: false,
             dots: false,
             dotted: false,
@@ -536,6 +592,9 @@ impl Look {
             ink: self.ink,
             // Drawn under all that is inside, though strictly not handed down.
             underline: self.underline,
+            rule: self.rule.clone(),
+            accent: self.accent,
+            breaks_all: self.breaks_all,
             struck: self.struck,
             across: self.across,
             letters: self.letters,
@@ -651,7 +710,13 @@ pub fn looked(
     look.border = [3; 4];
     look.window = round(window.wide);
     hints(el, &mut look);
-    let all = || said.iter().copied().flatten().chain(own);
+    let drawn = letters_of(el);
+    let all = || {
+        drawn
+            .iter()
+            .chain(said.iter().copied().flatten())
+            .chain(own)
+    };
     // Names first: whatever uses them may stand before them.
     if all().any(|d| d.name.starts_with("--")) {
         let mut names = (*look.names).clone();
@@ -788,8 +853,52 @@ pub fn looked(
         || look.float.is_some();
     if alone && !all().any(|d| d.name.starts_with("text-decoration")) {
         (look.underline, look.struck) = (false, false);
+        look.rule = None;
+    }
+    // The line keeps the colour of the words of the one that asked for it.
+    if !(look.underline || look.struck || look.rule.as_ref().is_some_and(|r| r.over)) {
+        look.rule = None;
+    } else if (look.ink, look.raised, look.px) != (parent.ink, parent.raised, parent.px)
+        && (parent.underline || parent.struck || parent.rule.is_some())
+        && !all().any(|d| d.name.starts_with("text-decoration"))
+    {
+        let rule = Rc::make_mut(look.rule.get_or_insert_default());
+        rule.ink = rule.ink.or(Some(parent.ink));
+        rule.of = rule.of.or(Some((parent.raised, parent.px)));
     }
     look
+}
+
+/// What an element of a drawing says of its letters by itself, before any rule.
+fn letters_of(el: &Element) -> Vec<Decl> {
+    if !matches!(
+        el.tag.as_str(),
+        "svg" | "g" | "text" | "tspan" | "textpath" | "symbol" | "use"
+    ) {
+        return Vec::new();
+    }
+    let names = [
+        "font-size",
+        "font-weight",
+        "font-family",
+        "font-style",
+        "letter-spacing",
+    ];
+    let each = names.iter().filter_map(|name| {
+        let said = el.attr(name)?.trim();
+        // A number alone is of the drawing's own measure.
+        let bare = *name != "font-weight" && said.parse::<f32>().is_ok();
+        Some(Decl {
+            name: name.to_string(),
+            value: if bare {
+                format!("{said}px")
+            } else {
+                said.to_string()
+            },
+            important: false,
+        })
+    });
+    each.collect()
 }
 
 /// The kind of box `display` is when it may not stand in a line.
@@ -804,6 +913,11 @@ pub fn as_block(display: Display) -> Display {
 
 /// What the page's older way of saying it, in attributes, comes to.
 fn hints(el: &Element, look: &mut Look) {
+    look.framed = match el.tag.as_str() {
+        "fieldset" => Framed::Box,
+        "legend" => Framed::Name,
+        _ => Framed::No,
+    };
     let pixels = |name: &str| -> Option<Len> {
         let text = el.attr(name)?.trim();
         let (v, unit) = number(text)?;
@@ -968,6 +1082,7 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         }
         "text-align" => look.across = from.across,
         "text-decoration" | "text-decoration-line" => {
+            look.rule = from.rule.clone();
             (look.underline, look.struck) = (from.underline, from.struck);
         }
         "text-transform" => look.letters = from.letters,
@@ -999,6 +1114,8 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         "gap" => look.gap = from.gap.clone(),
         "transform" | "translate" | "rotate" | "scale" => look.shift = from.shift.clone(),
         "overflow" => (look.cut, look.scrolls) = (from.cut, from.scrolls),
+        "filter" | "clip-path" | "mix-blend-mode" => look.finish = from.finish.clone(),
+        "backdrop-filter" => look.behind = from.behind.clone(),
         "box-shadow" => look.shades = from.shades.clone(),
         _ => {}
     }
@@ -1226,7 +1343,7 @@ impl Place {
 }
 
 /// `background-position` for one layer.
-fn placed_at(value: &str, units: &Units) -> [Place; 2] {
+pub(super) fn placed_at(value: &str, units: &Units) -> [Place; 2] {
     let half = Place {
         share: 50.0,
         px: 0.0,
@@ -1913,10 +2030,57 @@ fn set(
         "text-decoration" | "text-decoration-line" => {
             look.underline = value.contains("underline");
             look.struck = value.contains("line-through");
+            let mut rule = Rule {
+                over: value.contains("overline"),
+                ..Rule::default()
+            };
+            if name == "text-decoration" {
+                for word in split_top(value, ' ') {
+                    match word {
+                        "wavy" => rule.how = Drawn::Wavy,
+                        "dotted" => rule.how = Drawn::Dotted,
+                        "dashed" => rule.how = Drawn::Dashed,
+                        "double" => rule.how = Drawn::Double,
+                        _ => match len(word) {
+                            Some(l) if !l.is_auto() => rule.thick = Some(l.exact(look.px)),
+                            _ => rule.ink = color(word).or(rule.ink),
+                        },
+                    }
+                }
+            }
+            look.rule = (rule != Rule::default()).then(|| Rc::new(rule));
         }
+        "text-decoration-color"
+        | "text-decoration-style"
+        | "text-decoration-thickness"
+        | "text-underline-offset" => {
+            let rule = Rc::make_mut(look.rule.get_or_insert_default());
+            let size = len(value).filter(|l| !l.is_auto());
+            let size = size.map(|l| l.exact(look.px));
+            match name {
+                "text-decoration-color" => rule.ink = color(value),
+                "text-decoration-thickness" => rule.thick = size,
+                "text-underline-offset" => rule.off = size,
+                _ => {
+                    rule.how = match value {
+                        "wavy" => Drawn::Wavy,
+                        "dotted" => Drawn::Dotted,
+                        "dashed" => Drawn::Dashed,
+                        "double" => Drawn::Double,
+                        _ => Drawn::Solid,
+                    };
+                }
+            }
+        }
+        // Seen through, it stands for the colour of the words of the field itself.
+        "accent-color" if value == "currentcolor" => look.accent = Some(Ink::NONE),
+        "accent-color" => look.accent = color(value),
         "overflow-wrap" | "word-wrap" | "word-break" => {
             let anywhere = matches!(value, "anywhere" | "break-word" | "break-all");
             look.breaks = anywhere || (look.breaks && value == "normal" && name == "word-break");
+            if name == "word-break" {
+                look.breaks_all = value == "break-all";
+            }
         }
         "caption-side" => look.below = value == "bottom",
         "table-layout" => look.fixed = value == "fixed",
@@ -2018,7 +2182,26 @@ fn set(
                 _ => {}
             }
         }
+        "filter" | "-webkit-filter" => {
+            if let Some(all) = filters(value, units, current) {
+                Rc::make_mut(look.finish.get_or_insert_default()).filters = all;
+            }
+        }
+        "backdrop-filter" | "-webkit-backdrop-filter" => {
+            if let Some(all) = filters(value, units, current) {
+                look.behind = (!all.is_empty()).then(|| Rc::from(all));
+            }
+        }
+        "mix-blend-mode" => {
+            if let Some(mix) = Mix::read(value) {
+                Rc::make_mut(look.finish.get_or_insert_default()).mix = mix;
+            }
+        }
         "clip-path" => {
+            let shape = Shape::read(value, units);
+            if shape.is_some() || value == "none" {
+                Rc::make_mut(look.finish.get_or_insert_default()).shape = shape;
+            }
             // Used to hide words that are only to be read aloud.
             if value.replace(' ', "") == "inset(50%)" || value.starts_with("inset(100%") {
                 look.width = Len::px(1.0);

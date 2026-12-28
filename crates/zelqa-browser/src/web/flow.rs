@@ -10,7 +10,7 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use super::boxes::{Bx, Kind};
-use super::look::{Align, Display, Look, Position, Side};
+use super::look::{Align, Display, Framed, Look, Position, Side};
 use super::value::{Len, round};
 
 /// The furthest anything is from anything.
@@ -678,6 +678,17 @@ impl Flow {
             0
         };
         frag.inwards(corner.0, corner.1 + spare);
+        // The name of a box stands in the middle of its upper line.
+        if look.framed == Framed::Box
+            && let Some(name) = frag.kids.iter_mut().find(|k| {
+                let look = k.look.as_ref();
+                look.is_some_and(|l| l.framed == Framed::Name && l.float.is_none())
+            })
+            && name.y == corner.1
+        {
+            name.y = 0;
+            frag.above.0 = (name.h - look.border[0]).max(0) / 2;
+        }
         let open_below = opens(look, 2, room.wide) && said_h.is_none() && least_h.unwrap_or(0) == 0;
         let under = side(&look.margin, 2, room.wide);
         frag.margin = (

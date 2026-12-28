@@ -16,6 +16,13 @@ pub fn round(v: f32) -> i32 {
     (if v < 0.0 { v - 0.5 } else { v + 0.5 }) as i32
 }
 
+/// The whole number at or under it.
+pub fn floor(v: f32) -> i32 {
+    let v = v.clamp(-1.0e9, 1.0e9);
+    let whole = v as i32;
+    whole - i32::from(whole as f32 > v)
+}
+
 /// To the nearest whole number, however large it is.
 pub fn whole(v: f32) -> i32 {
     let v = v.clamp(-1.0e9, 1.0e9);

@@ -258,6 +258,24 @@ const ALL: &[(&str, u32, Native)] = &[
         }
         wish(vm, Wish::Focus(if id == NONE { 0 } else { id }))
     }),
+    // Whether a dialog keeps from all else, and what the pointer is over.
+    ("modal", 2, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let kind = match vm.arg(a, 1) {
+            Value::Num(v) => v as u8,
+            _ => 0,
+        };
+        if let Some(n) = nodes::node_mut(vm, id) {
+            n.modal = kind;
+        }
+        nodes::touch(vm, id);
+        Ok(Value::Undef)
+    }),
+    ("over", 1, |vm, a| {
+        let id = node_of(vm, a, 0);
+        page(vm).hovered = if id == NONE { 0 } else { id };
+        Ok(Value::Undef)
+    }),
     ("focused", 0, |vm, _| {
         let id = page(vm).focus;
         Ok(match nodes::is_connected(vm, id) {

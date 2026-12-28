@@ -3,8 +3,10 @@
 //! items and the interactive regions (links and form controls) from an HTML
 //! document and a stylesheet. All arithmetic is integer and deterministic.
 
+use crate::web::finish::{Done, Filter};
 use crate::web::letters::Lettering;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use zelqa_design::{Color, Palette, type_scale as ts};
@@ -119,8 +121,19 @@ pub struct Cut {
 /// Which way a blend goes, from the corner of its box, in 1/256 CSS pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Run {
-    Along { from: (i32, i32), to: (i32, i32) },
-    Out { at: (i32, i32), reach: (i32, i32) },
+    Along {
+        from: (i32, i32),
+        to: (i32, i32),
+    },
+    Out {
+        at: (i32, i32),
+        reach: (i32, i32),
+    },
+    /// Round a point, from so many 65,536ths of a turn past straight up.
+    Round {
+        at: (i32, i32),
+        from: i32,
+    },
 }
 
 /// A colour in a blend, and where it is: 65,536 is the end of its run.
@@ -200,6 +213,12 @@ pub enum Paint {
         strokes: [Stroke; 4],
     },
     /// Colours that go over into each other, in a box of a page from the web.
+    /// What has been painted so far in this box is changed.
+    Behind {
+        rect: PxRect,
+        round: Round,
+        filters: Rc<[Filter]>,
+    },
     Blend {
         rect: PxRect,
         round: Round,
@@ -303,7 +322,7 @@ impl View {
 
 /// How something is turned and made larger: a point `p` from `origin` goes to `by` times
 /// that, and as far as `moved` on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Turn {
     /// `[a b c d]` in 65,536ths: x goes to ax + cy, and y to bx + dy.
     pub by: [i32; 4],
@@ -313,6 +332,9 @@ pub struct Turn {
     /// Where what is turned stands before that, and how many paints it is.
     pub rect: PxRect,
     pub many: usize,
+    /// What is done to it before it is turned, and the corner its shape is counted from.
+    pub finish: Option<Rc<Done>>,
+    pub corner: (i32, i32),
 }
 
 impl Turn {
@@ -402,6 +424,7 @@ impl Paint {
             Paint::Panel { rect, .. }
             | Paint::Box { rect, .. }
             | Paint::Blend { rect, .. }
+            | Paint::Behind { rect, .. }
             | Paint::Picture { rect, .. }
             | Paint::Tiles { rect, .. }
             | Paint::Image { rect, .. }
@@ -422,6 +445,7 @@ impl Paint {
             Paint::Panel { rect, .. }
             | Paint::Box { rect, .. }
             | Paint::Blend { rect, .. }
+            | Paint::Behind { rect, .. }
             | Paint::Picture { rect, .. }
             | Paint::Tiles { rect, .. }
             | Paint::Image { rect, .. }
@@ -438,6 +462,7 @@ impl Paint {
             }
             Paint::Turn(turn) => {
                 turn.origin.1 += by;
+                turn.corner.1 += by;
                 turn.rect.y += by;
             }
             Paint::Area(view) => view.rect.y += by,
@@ -828,7 +853,7 @@ impl Layout {
         let mut turn = None;
         let mut out = Some(area);
         while let Some(a) = out.filter(|_| turn.is_none()) {
-            (turn, out) = (self.areas[a].turn, self.areas[a].within);
+            (turn, out) = (self.areas[a].turn.clone(), self.areas[a].within);
         }
         if let Some(Paint::Area(view)) = self.paints.get_mut(at) {
             view.gone = to;

@@ -260,7 +260,7 @@
     get offsetLeft() { return offset(this, 0); },
     get offsetParent() { return offsetParent(this); },
     click() { if (!this.disabled) press(this, {}); },
-    showPopover() { }, hidePopover() { }, togglePopover() { },
+    showPopover() { pop(this, true); }, hidePopover() { pop(this, false); }, togglePopover(on) { const to = on === undefined ? !popped.includes(this) : !!on; pop(this, to); return to; },
     attachInternals() { return { setFormValue() { }, setValidity() { }, states: new Set(), form: null, shadowRoot: this.shadowRoot }; },
   });
 
@@ -354,13 +354,43 @@
   const canvas = kind('HTMLCanvasElement', 'canvas', { getContext() { return null; }, toDataURL() { return 'data:,'; }, toBlob(f) { setTimeout(() => f(null)); } });
   whole('width', canvas, 300);
   whole('height', canvas, 150);
+  let openDialogs = [], popped = [];
+  // Escape closes what was opened last.
+  H.escape = () => {
+    const last = popped.at(-1) ?? openDialogs.at(-1);
+    if (!last) return false;
+    last.requestClose ? last.requestClose() : last.hidePopover();
+    return true;
+  };
+  const pop = (el, on) => {
+    if (el.getAttribute('popover') === null) throw new DOMException('It is no popover.', 'NotSupportedError');
+    if (popped.includes(el) === on) return;
+    const how = { oldState: on ? 'closed' : 'open', newState: on ? 'open' : 'closed' };
+    if (!el.dispatchEvent(new eventKinds.ToggleEvent('beforetoggle', { ...how, cancelable: on })) && on) return;
+    if (on && el.getAttribute('popover') !== 'manual') for (const other of popped) if (!other.contains(el) && other.getAttribute('popover') !== 'manual') pop(other, false);
+    popped = popped.filter(p => p !== el && (on || !el.contains(p)));
+    if (on) popped.push(el);
+    N.modal(el, on ? 2 : 0);
+    setTimeout(() => el.dispatchEvent(new eventKinds.ToggleEvent('toggle', how)));
+  };
+  // A press outside closes those that are not to be closed by hand.
+  H.pressedOutside = el => { for (const p of [...popped]) if (p.getAttribute('popover') !== 'manual' && !p.contains(el) && !(el.closest && el.closest('[popovertarget]'))) pop(p, false); };
   flag('open', kind('HTMLDialogElement', 'dialog', {
-    returnValue: '', show() { this.open = true; }, showModal() { this.open = true; },
+    returnValue: '', show() { this.open = true; },
+    showModal() {
+      if (this.open) throw new DOMException('The dialog is open already.', 'InvalidStateError');
+      this.open = true;
+      N.modal(this, 1);
+      openDialogs.push(this);
+    },
+    requestClose(v) { if (this.open && this.dispatchEvent(new Event('cancel', { cancelable: true }))) this.close(v); },
     close(v) {
       if (!this.open) return;
       this.open = false;
-      if (v !== undefined) mine(this).said = v;
-      this.dispatchEvent(new Event('close'));
+      N.modal(this, 0);
+      openDialogs = openDialogs.filter(d => d !== this);
+      if (v !== undefined) this.returnValue = String(v);
+      setTimeout(() => this.dispatchEvent(new Event('close')));
     },
   }));
   flag('open', kind('HTMLDetailsElement', 'details'));
@@ -552,7 +582,17 @@
       if (d.localName !== 'details') return;
       d.open = !d.open;
       d.dispatchEvent(new Event('toggle'));
-    } else if (/^(submit|image)$/.test(field.type)) submit(formOf(field), field);
+    } else if (field.getAttribute('popovertarget') !== null) {
+      const to = field.getRootNode().getElementById(field.getAttribute('popovertarget')), how = field.getAttribute('popovertargetaction');
+      if (to && to.getAttribute('popover') !== null) how === 'show' ? to.showPopover() : how === 'hide' ? to.hidePopover() : to.togglePopover();
+    } else if (field.getAttribute('commandfor') !== null) {
+      const to = field.getRootNode().getElementById(field.getAttribute('commandfor')), what = field.getAttribute('command');
+      const does = { 'show-modal': 'showModal', close: 'close', 'request-close': 'requestClose', 'show-popover': 'showPopover', 'hide-popover': 'hidePopover', 'toggle-popover': 'togglePopover' }[what];
+      if (to && does && typeof to[does] === 'function') to[does]();
+    } else if (/^(submit|image)$/.test(field.type)) {
+      const form = formOf(field), how = field.getAttribute('formmethod') ?? form?.getAttribute('method');
+      if (form && /^dialog$/i.test(how ?? '')) { if (form.noValidate || form.checkValidity()) form.closest('dialog')?.close(field.value || undefined); } else submit(form, field);
+    }
     else if (field.type === 'reset') formOf(field)?.reset();
   };
   const follow = a => {

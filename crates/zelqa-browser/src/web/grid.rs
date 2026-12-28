@@ -262,7 +262,13 @@ impl<'t> Sizes<'t> {
                 }
             }
         } else if fills && left > 0 {
-            let open: Vec<usize> = (0..count).filter(|&t| self.open(t).1).collect();
+            // Only those that are `auto`: one as high as what is in it stays so.
+            let even = |t: &Track| matches!(t, Track::Auto | Track::Size(Len::Auto));
+            let grows = |t: &usize| match &self.tracks[*t] {
+                Track::Between(_, high) => even(high),
+                t => even(t),
+            };
+            let open: Vec<usize> = (0..count).filter(grows).collect();
             let count = open.len() as i32;
             for (n, t) in open.into_iter().enumerate() {
                 out[t] += left / count + i32::from((n as i32) < left % count);

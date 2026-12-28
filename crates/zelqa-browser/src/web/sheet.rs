@@ -22,6 +22,11 @@ const MOST_STEPS: u32 = 4_000;
 /// speak of the element alone are looked at: the page is plainer, but it comes.
 const MOST_IN_ALL: u32 = 6_000_000;
 
+/// The attribute, which no page can write, of a dialog that keeps from all else.
+pub const MODAL: &str = "\u{1}modal";
+/// And of a popover that is shown.
+pub const POPPED: &str = "\u{1}popped";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decl {
     pub name: String,
@@ -75,6 +80,10 @@ enum Simple {
     /// `:focus`, or with all inside, `:focus-within`.
     Focus(bool),
     Disabled,
+    /// `:hover`, `:modal` and `:popover-open`.
+    Hover,
+    Modal,
+    Popped,
     /// `:scope`.
     Scope,
     Always,
@@ -141,6 +150,8 @@ pub struct Sheets {
     by_class: BTreeMap<String, Vec<(u32, u16)>>,
     by_tag: BTreeMap<String, Vec<(u32, u16)>>,
     other: Vec<(u32, u16)>,
+    /// What else is asked of an element where it is asked whether the pointer is over it.
+    hovering: Vec<Vec<Simple>>,
 }
 
 /// What stands in a sheet outside the rules.
@@ -395,6 +406,17 @@ impl Sheets {
             })
             .take(usize::from(u16::MAX))
             .collect();
+        for (selector, _) in &selectors {
+            for (_, own) in &selector.parts {
+                if own.iter().any(asks_of_pointer) && self.hovering.len() < 20_000 {
+                    let rest = own.iter().filter(|s| !asks_of_pointer(s)).cloned();
+                    let rest: Vec<Simple> = rest.collect();
+                    if !self.hovering.contains(&rest) {
+                        self.hovering.push(rest);
+                    }
+                }
+            }
+        }
         let number = self.rules.len() as u32;
         for (at, (selector, _)) in selectors.iter().enumerate() {
             let entry = (number, at as u16);
@@ -458,6 +480,13 @@ impl Sheets {
             around = dom.nodes[here].parent;
         }
         false
+    }
+
+    /// Whether anything may look otherwise when the pointer goes on to element `at`, or
+    /// leaves it.
+    pub fn minds_pointer(&self, dom: &Dom<'_>, at: usize) -> bool {
+        let fits = |all: &Vec<Simple>| all.iter().all(|s| simply(s, dom, at, &mut 0));
+        self.hovering.iter().any(fits)
     }
 
     /// Whether any rule speaks of this part of elements.
@@ -1054,8 +1083,10 @@ fn pseudo(name: &str, inside: Option<&str>, depth: usize) -> Option<Simple> {
         "disabled" => Simple::Disabled,
         "enabled" | "defined" | "read-write" | "optional" | "valid" => Simple::Always,
         // The pointer, the keyboard and the past are not known when a page is laid out.
-        "hover" | "active" | "visited" | "target" | "popover-open" | "fullscreen" | "modal"
-        | "open" | "lang" | "dir" => Simple::Never,
+        "hover" => Simple::Hover,
+        "modal" => Simple::Modal,
+        "popover-open" => Simple::Popped,
+        "active" | "visited" | "target" | "fullscreen" | "open" | "lang" | "dir" => Simple::Never,
         _ => Simple::Never,
     })
 }
@@ -1106,6 +1137,18 @@ fn weight(selector: &Selector) -> Weight {
 }
 
 /// As [`fits`], while there are steps left for the page.
+/// Whether it, or something in it, asks where the pointer is.
+fn asks_of_pointer(simple: &Simple) -> bool {
+    match simple {
+        Simple::Hover => true,
+        Simple::Not(all) | Simple::Any(all, _) | Simple::Has(all) => all.iter().any(|s| {
+            let mut own = s.parts.iter().flat_map(|p| &p.1);
+            own.any(asks_of_pointer)
+        }),
+        _ => false,
+    }
+}
+
 /// The names that are asked of the elements around the one a selector fits.
 fn needed(selector: &Selector) -> Marks {
     let mut marks = [0; 4];
@@ -1237,6 +1280,11 @@ fn simply(simple: &Simple, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
             .focused
             .is_some_and(|f| f == at || *within && dom.within(at).contains(&f)),
         Simple::Disabled => el.attr("disabled").is_some(),
+        Simple::Hover => dom
+            .hovered
+            .is_some_and(|h| at <= h && h < dom.nodes[at].end),
+        Simple::Modal => el.attr(MODAL).is_some(),
+        Simple::Popped => el.attr(POPPED).is_some(),
         Simple::Always => true,
         Simple::Never => false,
     }
@@ -1279,6 +1327,10 @@ pub trait Live {
     /// Whether it is ticked, or has the keyboard.
     fn ticked(&self, at: u32) -> bool;
     fn focused(&self) -> Option<u32>;
+    /// What the pointer is over, and whether something stands over all else: 1 for a
+    /// dialog that keeps from it, 2 for a popover.
+    fn hovered(&self) -> Option<u32>;
+    fn over_all(&self, at: u32) -> u8;
     /// What `:scope` is.
     fn scope(&self) -> Option<u32>;
 }
@@ -1376,6 +1428,15 @@ fn live_simple(simple: &Simple, live: &dyn Live, at: u32) -> bool {
         Simple::Link => live.tag(at) == "a" && live.attr(at, "href").is_some(),
         Simple::Checked => live.ticked(at),
         Simple::Unwritten | Simple::Never => false,
+        Simple::Hover => {
+            let mut up = live.hovered();
+            while let Some(one) = up.filter(|one| *one != at) {
+                up = live.parent(one);
+            }
+            up.is_some()
+        }
+        Simple::Modal => live.over_all(at) == 1,
+        Simple::Popped => live.over_all(at) == 2,
         Simple::Focus(within) => live.focused().is_some_and(|f| {
             let mut up = Some(f);
             while let Some(one) = up {

@@ -59,6 +59,8 @@ pub struct Dom<'a> {
     pub(super) unwritten: BTreeSet<usize>,
     /// The element that has the keyboard.
     pub(super) focused: Option<usize>,
+    /// The innermost element the pointer is over.
+    pub(super) hovered: Option<usize>,
 }
 
 impl<'a> Dom<'a> {
@@ -71,6 +73,7 @@ impl<'a> Dom<'a> {
             ticked: None,
             unwritten: BTreeSet::new(),
             focused: None,
+            hovered: None,
         };
         dom.take(root, None, None);
         dom

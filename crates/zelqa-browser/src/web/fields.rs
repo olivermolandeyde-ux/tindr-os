@@ -19,6 +19,9 @@ const MOST_SENT: usize = 2 * 1024 * 1024;
 /// What a control is, as far as the user is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
+    /// A knob on a line, and a colour.
+    Slide,
+    Colour,
     /// A line to write in; `true` when its letters are hidden.
     Line(bool),
     Area,
@@ -81,6 +84,8 @@ pub fn control(el: &Element) -> Option<Control> {
             "reset" => Control::Reset,
             "button" | "file" => Control::Plain,
             "password" => Control::Line(true),
+            "range" => Control::Slide,
+            "color" => Control::Colour,
             _ => Control::Line(false),
         },
         _ => return None,
@@ -103,6 +108,8 @@ pub struct Fields {
     pub follow: bool,
     /// A field or button the keyboard has gone to, which is not written in.
     pub ringed: Option<usize>,
+    /// The number of the innermost element the pointer is over; 0 for none.
+    pub hovered: u32,
     /// What moves by itself on the page, which goes on from one layout to the next.
     pub moves: Rc<super::moves::Moves>,
 }
@@ -180,6 +187,42 @@ impl Fields {
             el.attr("value")
                 .map_or(start, |v| v.replace(['\r', '\n'], ""))
         }
+    }
+
+    /// The least and the most a slider goes to, and how far each step is.
+    fn span(dom: &Dom<'_>, at: usize) -> (f32, f32, f32) {
+        let said = |name: &str, or: f32| {
+            let v = dom.nodes[at].el.attr(name);
+            let v = v.and_then(|v| v.trim().parse::<f32>().ok());
+            v.filter(|v| v.is_finite()).unwrap_or(or)
+        };
+        let least = said("min", 0.0);
+        let step = said("step", 1.0);
+        (
+            least,
+            said("max", 100.0).max(least),
+            if step > 0.0 { step } else { 1.0 },
+        )
+    }
+
+    /// How far along its way the slider at `at` is: from none of it to all.
+    pub fn slid(&self, dom: &Dom<'_>, at: usize) -> f32 {
+        let (least, most, _) = Self::span(dom, at);
+        let v = self.text(dom, at).trim().parse::<f32>();
+        let v = v.unwrap_or(least + (most - least) / 2.0);
+        ((v - least) / (most - least).max(1e-6)).clamp(0.0, 1.0)
+    }
+
+    /// Puts the slider at `at` so far along its way, or so many steps on from where it is.
+    pub fn slide(&mut self, dom: &Dom<'_>, at: usize, to: Result<f32, i32>) {
+        let (least, most, step) = Self::span(dom, at);
+        let part = to.unwrap_or_else(|_| self.slid(dom, at));
+        let mut n = super::value::round((most - least) * part / step);
+        n += to.err().unwrap_or(0);
+        let last = super::value::floor((most - least) / step + 0.001);
+        let v = least + n.clamp(0, last) as f32 * step;
+        // Without what is only there since numbers are kept in halves.
+        self.written.insert(at, super::style::number(v));
     }
 
     /// Writes `text` at `at`; `false` when it is too long. One that the page made longer
@@ -326,6 +369,11 @@ impl Fields {
             }
         }
         dom.focused = self.focus.map(|f| f.0).or(self.ringed);
+        let over = |n: &super::dom::Place<'_>| n.el.key == self.hovered;
+        dom.hovered = match self.hovered {
+            0 => None,
+            _ => dom.nodes.iter().position(over),
+        };
         dom.ticked = Some(ticked);
         dom.unwritten = unwritten;
     }
@@ -399,7 +447,9 @@ impl Fields {
                 Control::Line(_) if matches!(kind_of(el).as_str(), "email" | "url") => {
                     Vec::from([self.text(dom, at).trim().to_string()])
                 }
-                Control::Line(_) | Control::Area => Vec::from([self.text(dom, at)]),
+                Control::Line(_) | Control::Area | Control::Slide | Control::Colour => {
+                    Vec::from([self.text(dom, at)])
+                }
                 Control::Hidden => Vec::from([el.attr("value").unwrap_or("").to_string()]),
                 Control::Tick | Control::Radio if self.is_ticked(dom, at) => {
                     Vec::from([el.attr("value").unwrap_or("on").to_string()])

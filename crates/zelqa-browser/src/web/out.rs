@@ -18,7 +18,9 @@ use super::drawing::{self, MOST_PAGE_STEPS};
 use super::fields::{self, Control, Fields};
 use super::flow::{Flow, Frag, Mark};
 use super::letters::Fonts;
-use super::look::{Again, Fit, Look, Part as BoxPart, Position, Spread, Window};
+use super::look::{
+    Again, Drawn, Fit, Framed, Look, Part as BoxPart, Position, Rule, Spread, Window,
+};
 use super::pictures::{Pictures, Pix, source};
 use super::sheet::{Beside, Boxes, Holding, Sheets};
 use super::value::{Ink, Len};
@@ -307,6 +309,14 @@ impl<'a> Painter<'a> {
             let i = i.faded(inside.fade);
             (color(i), i.a)
         };
+        if let Some(filters) = &look.behind {
+            let paint = Paint::Behind {
+                rect,
+                round: rounded(look, rect),
+                filters: filters.clone(),
+            };
+            self.push(paint, inside);
+        }
         let lines = look.border != [0; 4] && look.border_ink.iter().any(|i| i.a > 0);
         let filled = look.paper.a > 0;
         let round = rounded(look, rect);
@@ -716,6 +726,7 @@ impl<'a> Painter<'a> {
         let id = at.to_string();
         let action = match kind {
             Control::Line(_) | Control::Area => Action::TextInput { id },
+            Control::Slide | Control::Colour => Action::Button { id },
             Control::Tick | Control::Radio => Action::Checkbox { id },
             Control::Hidden => return,
             _ => Action::Button { id },
@@ -748,7 +759,89 @@ impl<'a> Painter<'a> {
         let off = || fields::disabled(self.dom, at);
         let ticked = || fields.is_ticked(self.dom, at);
         let white = Color::rgb(255, 255, 255);
+        let blue = match (off(), look.accent) {
+            (true, _) => Color::rgb(160, 160, 160),
+            (_, Some(ink)) if ink.a > 0 => color(ink),
+            (_, Some(_)) => color(look.ink),
+            _ => Color::rgb(11, 87, 208),
+        };
+        let line_of = |rect: PxRect, high: i32| {
+            PxRect::new(rect.x, rect.y + (rect.h - high) / 2, rect.w, high)
+        };
+        let grey = Color::rgb(222, 222, 222);
+        let el = self.dom.nodes[at].el;
+        if matches!(el.tag.as_str(), "progress" | "meter") {
+            let said = |name: &str, or: f32| {
+                let v = el.attr(name).and_then(|v| v.trim().parse::<f32>().ok());
+                v.filter(|v| v.is_finite()).unwrap_or(or)
+            };
+            let least = if el.tag == "meter" {
+                said("min", 0.0)
+            } else {
+                0.0
+            };
+            let most = said("max", 1.0).max(least + 1e-6);
+            let part = ((said("value", least) - least) / (most - least)).clamp(0.0, 1.0);
+            let line = line_of(rect, rect.h.min(8.max(rect.h / 2)));
+            // Where the page has its own ground and edges for it, only how far it has come.
+            let line = match look_is_bare {
+                true => PxRect::new(
+                    rect.x + look.border[3],
+                    rect.y + look.border[0],
+                    rect.w - look.border[1] - look.border[3],
+                    rect.h - look.border[0] - look.border[2],
+                ),
+                false => line,
+            };
+            if !look_is_bare {
+                fill(self, line, line.h / 2, grey);
+            }
+            let own = PxRect {
+                w: super::value::round(line.w as f32 * part),
+                ..line
+            };
+            let ink = if el.tag == "meter" {
+                Color::rgb(16, 124, 16)
+            } else {
+                blue
+            };
+            if own.w > 0 {
+                let round = if look_is_bare {
+                    0
+                } else {
+                    own.h.min(own.w) / 2
+                };
+                fill(self, own, round, ink);
+            }
+            return;
+        }
         match kind {
+            Some(Control::Slide) if !look_is_bare => {
+                let part = fields.slid(self.dom, at);
+                let line = line_of(rect, 6.min(rect.h));
+                fill(self, line, line.h / 2, grey);
+                let knob = 16.min(rect.h).min(rect.w);
+                let far = super::value::round((rect.w - knob) as f32 * part);
+                let own = PxRect {
+                    w: far + knob / 2,
+                    ..line
+                };
+                fill(self, own, line.h / 2, blue);
+                let knob = PxRect::new(rect.x + far, rect.y + (rect.h - knob) / 2, knob, knob);
+                fill(self, knob, knob.h / 2, blue);
+            }
+            Some(Control::Colour) => {
+                let said = fields.text(self.dom, at);
+                let ink = super::value::ink(&said, Ink::BLACK).unwrap_or(Ink::BLACK);
+                let inner = |n: usize| look.border[n] + look.padding[n].of(rect.w);
+                let own = PxRect::new(
+                    rect.x + inner(3),
+                    rect.y + inner(0).min(rect.h / 3),
+                    rect.w - inner(1) - inner(3),
+                    rect.h - inner(0).min(rect.h / 3) - inner(2).min(rect.h / 3),
+                );
+                fill(self, own, 1, color(ink));
+            }
             Some(Control::Tick | Control::Radio) if !look_is_bare => {
                 // A square no larger than it looks well, in the middle of its box.
                 let side = rect.w.min(rect.h).min(20);
@@ -763,10 +856,6 @@ impl<'a> Painter<'a> {
                 );
                 let part = |by: i32| {
                     PxRect::new(square.x + by, square.y + by, side - 2 * by, side - 2 * by)
-                };
-                let blue = match off() {
-                    true => Color::rgb(160, 160, 160),
-                    false => Color::rgb(11, 87, 208),
                 };
                 let edge = match off() {
                     true => Color::rgb(190, 190, 190),
@@ -910,7 +999,7 @@ impl<'a> Painter<'a> {
             self.stack(frag, inside, linked, Some(&mut late));
         }
         let holds = frag.look.as_ref().is_none_or(|l| {
-            let own = l.layer.is_some() || l.opacity < 1.0 || l.is_shifted();
+            let own = l.layer.is_some() || l.opacity < 1.0 || l.is_shifted() || l.is_finished();
             own || opened.is_some() || l.position == Position::Fixed
         });
         match under {
@@ -963,7 +1052,13 @@ impl<'a> Painter<'a> {
     /// in it begin.
     #[inline(never)]
     fn begin_turn(&mut self, frag: &Frag<'_>, inside: &Inside) -> Option<[usize; 4]> {
-        let (m, origin) = frag.turn?;
+        let look = frag.look.as_ref().filter(|l| l.is_finished());
+        let finish = look.and_then(|l| l.finish.as_ref());
+        if frag.turn.is_none() && finish.is_none() {
+            return None;
+        }
+        let even = ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0, 0));
+        let (m, origin) = frag.turn.unwrap_or(even);
         let part = |v: f32| (v * 65_536.0).clamp(-2e9, 2e9) as i32;
         let turn = Turn {
             by: [part(m[0]), part(m[1]), part(m[2]), part(m[3])],
@@ -977,6 +1072,11 @@ impl<'a> Painter<'a> {
             ),
             rect: PxRect::default(),
             many: 0,
+            finish: finish.map(|f| f.laid((frag.w, frag.h))),
+            corner: (
+                inside.x + frag.x + frag.moved.0,
+                inside.y + frag.y + frag.moved.1,
+            ),
         };
         let before = self.layout.paints.len();
         self.push(Paint::Turn(turn), inside);
@@ -1020,7 +1120,12 @@ impl<'a> Painter<'a> {
             }
         }
         turn.rect = round.unwrap_or_default();
-        let turn = *turn;
+        if let Some(done) = turn.finish.as_ref().filter(|_| round.is_some()) {
+            let [left, up, right, down] = done.reach();
+            let r = &mut turn.rect;
+            *r = PxRect::new(r.x - left, r.y - up, r.w + left + right, r.h + up + down);
+        }
+        let turn = turn.clone();
         let to = |r: PxRect| Turn::around(r, |p| Some(turn.to(p)));
         for (key, r) in &mut l.places[places..] {
             // Further out it is only turned again.
@@ -1031,11 +1136,121 @@ impl<'a> Painter<'a> {
         }
         for a in &mut l.areas[areas..] {
             if a.within.is_none_or(|w| w < areas) && a.turn.is_none() {
-                a.turn = Some(turn);
+                a.turn = Some(turn.clone());
             }
         }
         for press in &mut l.interactive[presses..] {
             press.rect = to(press.rect);
+        }
+    }
+
+    /// Where the name in the upper line of a box stands in it, and how wide it is.
+    fn name_of(&self, frag: &Frag<'_>, look: &Look) -> Option<(i32, i32)> {
+        if look.framed != Framed::Box {
+            return None;
+        }
+        let name = |f: &&Frag<'_>| f.look.as_ref().is_some_and(|l| l.framed == Framed::Name);
+        frag.kids.iter().find(name).map(|n| (n.x, n.w))
+    }
+
+    /// A box whose upper line is open from `x` and so `wide` on.
+    fn open_panel(&mut self, look: &Look, rect: PxRect, (x, wide): (i32, i32), inside: &Inside) {
+        let sides = [(0, x), (x + wide, rect.w - x - wide)];
+        for (x, wide) in sides {
+            // The whole box each time, as far as this side of the name goes.
+            let own = PxRect::new(rect.x + x, rect.y - 400, wide, rect.h + 800);
+            let part = Inside {
+                cut: cross(inside.cut, own),
+                ..*inside
+            };
+            self.panel(look, rect, &part);
+        }
+        // Under the name it has the two sides' ground, and its foot.
+        let mut rest = look.clone();
+        rest.border[0] = 0;
+        let own = PxRect::new(rect.x + x, rect.y - 400, wide, rect.h + 800);
+        let part = Inside {
+            cut: cross(inside.cut, own),
+            ..*inside
+        };
+        self.panel(&rest, rect, &part);
+    }
+
+    /// The line under words, over them or through them, when it is not as is usual.
+    fn rules(&mut self, look: &Look, at: (i32, i32), wide: i32, ink: Color, inside: &Inside) {
+        let usual = Rule::default();
+        let rule = look.rule.as_deref().unwrap_or(&usual);
+        let (raised, px) = rule.of.unwrap_or((look.raised, look.px));
+        let px = super::value::round(px);
+        let at = (at.0, at.1 + look.raised - raised);
+        let thick = match rule.thick {
+            Some(v) => super::value::round(v).max(1),
+            None => super::value::round(px as f32 / 16.0).max(1),
+        };
+        let ink = match rule.ink {
+            Some(own) => color(
+                own.over(inside.behind)
+                    .faded(inside.fade * look.faint)
+                    .over(inside.through),
+            ),
+            None => ink,
+        };
+        let (x, base) = at;
+        let under = base + rule.off.map_or(1 + thick.max(px / 14), super::value::round);
+        let places = [
+            (look.underline, under),
+            (look.struck, base - px * 3 / 10),
+            (rule.over, base - px),
+        ];
+        for (_, y) in places.into_iter().filter(|p| p.0) {
+            let mut line = |x: i32, y: i32, w: i32, h: i32, round: i32| {
+                let paint = Paint::Box {
+                    rect: PxRect::new(x, y, w, h),
+                    round: Round::of([round; 4]),
+                    fill: (ink, 255),
+                    border: [0; 4],
+                    lines: [(ink, 0); 4],
+                    strokes: [Stroke::Solid; 4],
+                };
+                self.push(paint, inside);
+            };
+            match rule.how {
+                Drawn::Solid => line(x, y, wide, thick, 0),
+                Drawn::Double => {
+                    line(x, y, wide, thick, 0);
+                    line(x, y + 2 * thick, wide, thick, 0);
+                }
+                Drawn::Dotted | Drawn::Dashed => {
+                    let (own, round) = match rule.how {
+                        Drawn::Dotted => (thick, if thick > 2 { thick / 2 } else { 0 }),
+                        _ => (3 * thick, 0),
+                    };
+                    let step = if rule.how == Drawn::Dotted {
+                        2 * own
+                    } else {
+                        5 * thick
+                    };
+                    // They stand at the same places whatever words they are under.
+                    let first = x.div_euclid(step) * step;
+                    for n in 0..(wide / step + 2).min(400) {
+                        let from = (first + n * step).max(x);
+                        let to = (first + n * step + own).min(x + wide);
+                        if to > from {
+                            line(from, y, to - from, thick, round);
+                        }
+                    }
+                }
+                Drawn::Wavy => {
+                    // Up and down in steps of one pixel.
+                    let high = (thick + 1).max(2);
+                    let long = 4 * high;
+                    for n in 0..wide.min(2000) {
+                        let at = (x + n).rem_euclid(long);
+                        let up = if at < long / 2 { at } else { long - at };
+                        line(x + n, y + up * high / (long / 2), 1, thick, 0);
+                    }
+                }
+            }
         }
     }
 
@@ -1284,7 +1499,10 @@ impl<'a> Painter<'a> {
                 // What stands over a table is not on its ground.
                 let (over, under) = frag.above;
                 let ground = PxRect::new(rect.x, rect.y + over, rect.w, rect.h - over - under);
-                self.panel(look, ground, &inside);
+                match self.name_of(frag, look) {
+                    Some((x, wide)) => self.open_panel(look, ground, (x, wide), &inside),
+                    None => self.panel(look, ground, &inside),
+                }
                 self.hollow(look, ground, &inside);
                 self.outline(look, ground, &inside);
                 self.picture(frag, rect, &inside);
@@ -1398,7 +1616,7 @@ impl<'a> Painter<'a> {
                     let placed = l.position != Position::Normal;
                     let z = l.layer.filter(|_| placed || lays);
                     // What is turned, moved or seen through is one thing, over the rest.
-                    let whole = placed || l.is_shifted() || l.opacity < 1.0;
+                    let whole = placed || l.is_shifted() || l.opacity < 1.0 || l.is_finished();
                     (whole || z.is_some()).then(|| z.unwrap_or(0))
                 });
                 match layer {
@@ -1559,6 +1777,8 @@ impl<'a> Painter<'a> {
                     self.shown_through(text, (x, base), look, (ground, &over), inside);
                     return;
                 }
+                // Large words have a line of their own size.
+                let own_rule = look.rule.is_some() || (look.underline && size > 24);
                 self.push(
                     Paint::Text {
                         x,
@@ -1569,14 +1789,16 @@ impl<'a> Painter<'a> {
                         face: face_of(look),
                         own: look.own.clone(),
                         color: color(ink),
-                        underline: look.underline && link.is_some_or_text(text),
+                        underline: look.underline && !own_rule && link.is_some_or_text(text),
                         width: *wide,
                         tracking: look.tracking(),
                         fine: look.fine(),
                     },
                     inside,
                 );
-                if look.struck {
+                if own_rule && link.is_some_or_text(text) {
+                    self.rules(look, (x, base), *wide, color(ink), inside);
+                } else if look.struck {
                     let line = PxRect::new(x, base - size * 3 / 10, *wide, (size / 14).max(1));
                     self.push(
                         Paint::Box {

@@ -3296,3 +3296,12 @@ de begynner og slutter. Tidspunkter og verdier er like Chromium på en prøvesid
 De offisielle testene: 9 bedre, ingen verre. Det som går utenfor vinduet, koster ingenting, og en
 side som er treg å legge ut, får høyst en firedel av tiden.
 **Svakhet:** `element.animate()` går rett til slutten.
+
+**Rettet fra vurderingen samme dag:** runde fargeoverganger, `filter`, `backdrop-filter`,
+`clip-path`, `mix-blend-mode`, tekst i SVG (også dreid), doble og stiplede linjer, stil, farge og
+avstand på understreking, `word-break: break-all`, `accent-color`, skyveknapp, fargefelt,
+framdriftslinje, navn i rammen på `<fieldset>`, dialoger midt på siden, rader i `grid` som ble
+strukket. `:hover` virker, så menyer åpner seg under pekeren, og skript hører om pekeren.
+`showModal` og `popover` virker. Offisielle testbilder: 1211 av 2410 er helt like (1204 før).
+Skyveknappen kan dras med musa og flyttes med piltastene. Fargefeltet viser fargen, men har
+ingen fargevelger ennå.

@@ -735,13 +735,14 @@ fn whole_over(frag: &Frag<'_>, margin: &[i32; 4], middle: i32) -> i32 {
     if hangs(frag) == Hang::Middle {
         return whole / 2 + middle;
     }
-    match (
+    let over = match (
         frag.last.or(frag.base),
         look.is_some_and(|l| l.cut && !l.control),
     ) {
         (Some(base), false) => margin[0] + base,
         _ => whole,
-    }
+    };
+    over + look.map_or(0, |l| l.raised)
 }
 
 /// Padding and lines together.

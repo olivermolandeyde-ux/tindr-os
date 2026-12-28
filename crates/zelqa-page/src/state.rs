@@ -111,6 +111,8 @@ pub struct Page {
     /// Fields that a script has written in since the app looked.
     pub written: BTreeSet<Id>,
     pub focus: Id,
+    /// What the pointer is over; 0 for nothing.
+    pub hovered: Id,
     pub places: BTreeMap<Id, Place>,
     /// What is scrolled by itself: how far it had gone when the places were taken, and now.
     pub rolled: BTreeMap<Id, [(i32, i32); 2]>,
@@ -194,6 +196,7 @@ impl Page {
             last_ask: 0,
             written: BTreeSet::new(),
             focus: NONE,
+            hovered: 0,
             places: BTreeMap::new(),
             rolled: BTreeMap::new(),
             sizes: BTreeMap::new(),

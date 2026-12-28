@@ -133,6 +133,7 @@ fn file(fetch: &mut dyn FnMut(&Ask) -> Fetched, url: String) -> Option<Vec<u8>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
 
     /// What the scripts of a page write to the console in so many milliseconds.
     fn lines(page: &str, most: f64) -> Vec<String> {
@@ -182,5 +183,80 @@ mod tests {
         assert!(probe.page.moves_due().is_infinite());
         probe.page.set_down(4800);
         assert!(probe.page.moves_due().is_finite());
+    }
+
+    #[test]
+    fn what_the_pointer_is_over_may_look_otherwise_and_scripts_hear_of_it() {
+        let css = "<style>body{margin:0}li{height:20px;list-style:none}ul{margin:0;padding:0}\
+            .sub{display:none}li:hover .sub{display:block}p{margin:0;height:50px}</style>\
+            <ul><li>meny<ul class=sub><li id=u>under</ul></ul><p>tekst</p>";
+        for script in ["", "<script></script>"] {
+            let page = format!("{css}{script}");
+            let mut probe = Probe::new(&page, "https://a.no/", (800, 600));
+            probe.run(100.0, &mut |_| None, &mut |_, _| false);
+            let words = |probe: &Probe| {
+                let laid = probe.page.laid(800);
+                let has = |p: &zelqa_browser::layout::Paint| matches!(p, zelqa_browser::layout::Paint::Text { text, .. } if text == "under");
+                laid.paints.iter().any(has)
+            };
+            assert!(!words(&probe));
+            assert!(probe.page.point(800, Some((10, 10)), 0.0), "{script}");
+            assert!(words(&probe));
+            // Within the same it does not change, and off it is as before.
+            assert!(!probe.page.point(800, Some((12, 11)), 0.0));
+            assert!(probe.page.point(800, None, 0.0));
+            assert!(!words(&probe));
+        }
+        let page = "<style>body{margin:0}div{height:50px}</style><div id=a><b id=b>bbbbbb</b></div>\
+            <div id=c>c</div><script>for(const k of ['mouseover','mouseout','mouseenter','mouseleave'])\
+            for(const e of [a,b,c])e.addEventListener(k,v=>v.target===e&&console.log(k,e.id))</script>";
+        let mut probe = Probe::new(page, "https://a.no/", (800, 600));
+        probe.run(100.0, &mut |_| None, &mut |_, _| false);
+        probe.page.laid(800);
+        for at in [Some((5, 5)), Some((5, 70)), None] {
+            probe.page.point(800, at, 0.0);
+        }
+        let held = &mut *probe.page.scripts.borrow_mut();
+        let said = held.as_mut().expect("scripts").said();
+        let said: Vec<String> = said.into_iter().map(|s| s.1).collect();
+        assert_eq!(
+            said,
+            [
+                "mouseover b",
+                "mouseenter a",
+                "mouseenter b",
+                "mouseout b",
+                "mouseleave b",
+                "mouseleave a",
+                "mouseover c",
+                "mouseenter c",
+                "mouseout c",
+                "mouseleave c"
+            ]
+        );
+    }
+
+    #[test]
+    fn dialogs_and_popovers_stand_over_the_page_until_they_are_closed() {
+        let page = "<dialog id=d><form method=dialog><button id=ok value=ja>ok</button></form></dialog>\
+            <div popover id=p>pop</div><button id=k popovertarget=p>k</button><script>\
+            const {log}=console,is=(e,n)=>getComputedStyle(e)[n];\
+            log(is(d,'display'),is(p,'display'));\
+            d.showModal();log(d.matches(':modal'),is(d,'position'),d.open);\
+            ok.click();log(d.open,d.returnValue,d.matches(':modal'));\
+            k.click();log(p.matches(':popover-open'),is(p,'display'));\
+            k.click();log(p.matches(':popover-open'),is(p,'display'));\
+            try{k.showPopover()}catch(e){log(e.name)}</script>";
+        assert_eq!(
+            lines(page, 500.0),
+            [
+                "none none",
+                "true fixed true",
+                "false ja false",
+                "true block",
+                "false none",
+                "NotSupportedError"
+            ]
+        );
     }
 }

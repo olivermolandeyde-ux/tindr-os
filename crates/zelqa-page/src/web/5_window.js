@@ -346,15 +346,35 @@
   H.rolled = el => { el.dispatchEvent(new Event('scroll')); };
   H.pay = (form, by) => new URLSearchParams([...new FormData(form, by)].map(([k, v]) => [k, v instanceof File ? v.name : v])).toString();
   // Something the user has done; whether the page is to do what it does by itself.
+  let pointed = null;
   H.user = (el, type, how) => {
     const all = { bubbles: true, cancelable: true, composed: true, view: G, ...how };
     if (type === 'click') {
       for (const [C, t] of [[PointerEvent, 'pointerdown'], [MouseEvent, 'mousedown'], [PointerEvent, 'pointerup'], [MouseEvent, 'mouseup']]) el.dispatchEvent(new C(t, all));
+      H.pressedOutside(el);
       press(el, { ...how, trusted: true });
       return false;
     }
     switch (type) {
-      case 'keydown': case 'keyup': return el.dispatchEvent(new KeyboardEvent(type, all));
+      case 'keydown': case 'keyup': {
+        const goes = el.dispatchEvent(new KeyboardEvent(type, all));
+        return goes && !(type === 'keydown' && how.key === 'Escape' && H.escape());
+      }
+      case 'hover': case 'unhover': {
+        const to = type === 'hover' ? el : null, from = pointed && pointed.isConnected ? pointed : null;
+        const tell = (C, at, kind, bubbles, other) => at.dispatchEvent(new C(kind, { ...all, bubbles, cancelable: bubbles, relatedTarget: other }));
+        const both = (at, kind, bubbles, other) => { tell(PointerEvent, at, 'pointer' + kind, bubbles, other); tell(MouseEvent, at, 'mouse' + kind, bubbles, other); };
+        if (from !== to) {
+          pointed = to;
+          N.over(to);
+          const up = n => { const out = []; for (; n; n = n.parentElement) out.push(n); return out; };
+          const [old, now] = [up(from), up(to)];
+          if (from) { both(from, 'out', true, to); for (const n of old) if (!now.includes(n)) both(n, 'leave', false, to); }
+          if (to) { both(to, 'over', true, from); for (const n of now.reverse()) if (!old.includes(n)) both(n, 'enter', false, from); }
+        }
+        if (to) both(to, 'move', true, null);
+        return true;
+      }
       case 'input': return el.dispatchEvent(new InputEvent('input', { ...all, inputType: 'insertText', cancelable: false }));
       case 'change': return el.dispatchEvent(new Event('change', { bubbles: true }));
       case 'submit': submit(formOf(el), el); return false;

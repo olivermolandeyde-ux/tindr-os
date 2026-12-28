@@ -13,6 +13,7 @@ use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, system_fonts};
 use crate::layout::{
     Fine, FormState, InputKind, Layout, Paint, PxRect, Round, Run, Stop, Stroke, Turn, View,
 };
+use crate::web::finish::{self, Mix};
 use crate::web::pictures::Pix;
 
 fn font(px: u32, bold: bool) -> FontStyle {
@@ -108,7 +109,8 @@ const MOST_OWN: i64 = 12_000_000;
 struct Group {
     from: PxRect,
     own: i32,
-    on: [Vec<u32>; 2],
+    /// Blue, green, red and how much it covers, multiplied by the last.
+    px: Vec<[u8; 4]>,
 }
 
 /// Paints `items`, as [`paint_at`] does all there are.
@@ -161,6 +163,16 @@ fn paint_all(
                 clip = to.unwrap_or(PxRect::new(0, 0, 0, 0));
                 if let Some((r, round)) = cut.and_then(|cut| cut.round) {
                     corners = Corners::of(c, shift(r), round.each(|r| r * k), clip);
+                }
+            }
+            Paint::Behind {
+                rect,
+                round,
+                filters,
+            } => {
+                let r = shift(*rect);
+                if let Some(seen) = intersect(r, clip) {
+                    paint_behind(c, (r, round.each(|r| r * k)), seen, filters, k);
                 }
             }
             Paint::Blend {
@@ -475,6 +487,16 @@ fn paint_box(
     fill: (Color, u8),
     ((border, lines), strokes, k): (Lines<'_>, &[Stroke; 4], i32),
 ) {
+    if strokes.iter().all(|s| *s == Stroke::Double) && border.iter().all(|b| *b != 1 && *b != 2) {
+        // Two boxes, one in the other.
+        let one = border.map(|b| (b + 1) / 3);
+        let solid = [Stroke::Solid; 4];
+        paint_box(c, r, round, fill, ((one, lines), &solid, k));
+        let [top, right, low, left] = core::array::from_fn(|n| border[n] - one[n]);
+        let inner = PxRect::new(r.x + left, r.y + top, r.w - left - right, r.h - top - low);
+        let round = round.within([top, right, low, left]);
+        return paint_box(c, inner, round, (fill.0, 0), ((one, lines), &solid, k));
+    }
     let solid = strokes.iter().all(|s| *s == Stroke::Solid);
     let even = (0..4).all(|n| border[n] == border[0] && lines[n] == lines[0]);
     let lined = border[0] > 0 && lines[0].1 > 0;
@@ -560,9 +582,14 @@ fn stroke(
         }
         Stroke::Dashed | Stroke::Dotted => {
             let dots = how == Stroke::Dotted;
-            let own = if dots { wide } else { (3 * wide).max(4 * k) };
-            // As many as leave gaps about as long, so that there is one at both ends.
-            let count = ((long + own) / (2 * own)).max(1);
+            // Thin ones are longer for how wide they are, and further apart.
+            let (own, gap) = match (dots, wide >= 3 * k) {
+                (true, _) => (wide, wide),
+                (_, true) => (2 * wide, wide),
+                _ => (3 * wide, 2 * wide),
+            };
+            // As many as leave gaps nearest to that, so that there is one at both ends.
+            let count = ((long + gap + (own + gap) / 2) / (own + gap)).max(1);
             for n in 0..count {
                 let at = if count > 1 {
                     (long - own) * n / (count - 1)
@@ -872,6 +899,32 @@ fn haze(
     }
 }
 
+/// Which way a point lies, in 65,536ths of a turn from straight up and to the right.
+pub(crate) fn turned_to(x: f32, y: f32) -> i64 {
+    let (dx, dy) = (x.max(-x), y.max(-y));
+    let (small, large) = (dx.min(dy), dx.max(dy));
+    if large <= 0.0 {
+        return 0;
+    }
+    let z = small / large;
+    let q = z * z;
+    // An eighth of a turn, as close as a hundred thousandth of it.
+    let near = z
+        * (0.999_977_26
+            + q * (-0.332_623_47
+                + q * (0.193_543_46 + q * (-0.116_432_87 + q * (0.052_653_32 - q * 0.011_721_2)))));
+    let near = near / (2.0 * core::f32::consts::PI);
+    // From straight up or down, and then in which quarter.
+    let from = if dx <= dy { near } else { 0.25 - near };
+    let turn = match (x >= 0.0, y <= 0.0) {
+        (true, true) => from,
+        (true, false) => 0.5 - from,
+        (false, false) => 0.5 + from,
+        (false, true) => 1.0 - from,
+    };
+    (turn * 65_536.0) as i64
+}
+
 /// How many shades a blend is worked out in before it is painted.
 const SHADES: usize = 1024;
 
@@ -947,6 +1000,10 @@ fn blend_box(
                 let dy = (y - i64::from(at.1)) * 4096 / i64::from(reach.1);
                 let far = dx.clamp(-1 << 24, 1 << 24).pow(2) + dy.clamp(-1 << 24, 1 << 24).pow(2);
                 zelqa_gfx::isqrt(far) * 16
+            }
+            Run::Round { at, from: past } => {
+                let turn = turned_to((x - i64::from(at.0)) as f32, (y - i64::from(at.1)) as f32);
+                (turn - i64::from(past)).rem_euclid(65_536)
             }
         }
     };
@@ -1028,7 +1085,15 @@ type Draw<'a> = dyn FnMut(&mut Canvas<'_>, ((i32, i32), i32), PxRect, &Own<'_>) 
 #[inline(never)]
 fn group(turn: &Turn, to: PxRect, k: i32, within: &Own<'_>, draw: &mut Draw<'_>) -> Option<Group> {
     let from = Turn::around(to, |p| turn.back(p));
-    let from = PxRect::new(from.x - 2, from.y - 2, from.w + 4, from.h + 4);
+    // What is spread out also comes from beyond what is seen.
+    let done_to = turn.finish.as_deref();
+    let more = done_to.map_or(0, |d| d.reach().into_iter().max().unwrap_or(0)) + 2;
+    let from = PxRect::new(
+        from.x - more,
+        from.y - more,
+        from.w + 2 * more,
+        from.h + 2 * more,
+    );
     let from = intersect(from, turn.rect)?;
     // Made larger, it is drawn larger, so that words stay sharp.
     let most = turn.by.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
@@ -1057,7 +1122,32 @@ fn group(turn: &Turn, to: PxRect, k: i32, within: &Own<'_>, draw: &mut Draw<'_>)
             &Own { held, done },
         );
     }
-    Some(Group { from, own, on })
+    let [black, white] = on;
+    // What is seen through it is told by how much it differs.
+    let part = |v: u32, n: u32| (v >> (8 * n) & 255) as i32;
+    let px = black.iter().zip(&white).map(|(b, w)| {
+        let through: i32 = (0..3).map(|n| part(*w, n) - part(*b, n)).sum();
+        let covers = 255 - (through / 3).clamp(0, 255);
+        [part(*b, 0), part(*b, 1), part(*b, 2), covers].map(|v| v as u8)
+    });
+    let mut made = finish::Own {
+        w,
+        h,
+        px: px.collect(),
+    };
+    if let Some(done) = done_to {
+        made.filter(&done.filters, own);
+        if let Some(points) = &done.shape {
+            let corner = (turn.corner.0 - from.x, turn.corner.1 - from.y);
+            let points: Vec<(i32, i32)> = points
+                .iter()
+                .map(|p| ((p.0 + corner.0 * 256) * own, (p.1 + corner.1 * 256) * own))
+                .collect();
+            made.keep(&points, done.uneven);
+        }
+    }
+    let px = made.px;
+    Some(Group { from, own, px })
 }
 
 /// Paints something turned, each point where it goes.
@@ -1100,7 +1190,8 @@ fn paint_turned(
     let Some(made) = made else {
         return;
     };
-    let (from, own, [black, white]) = (made.from, made.own, &made.on);
+    let (from, own, px) = (made.from, made.own, &made.px);
+    let mix = turn.finish.as_ref().map_or(Mix::Over, |d| d.mix);
     let (w, h) = (from.w * own, from.h * own);
     let seen = PxRect::new(to.x * k + origin.0, to.y * k + origin.1, to.w * k, to.h * k);
     let Some(seen) = intersect(seen, clip) else {
@@ -1111,16 +1202,7 @@ fn paint_turned(
         if x < 0 || y < 0 || x >= w || y >= h {
             return [0; 4];
         }
-        let n = (y * w + x) as usize;
-        let part = |v: u32, n: u32| (v >> (8 * n) & 255) as i32;
-        let (b, w) = (black[n], white[n]);
-        let through: i32 = (0..3).map(|n| part(w, n) - part(b, n)).sum();
-        [
-            part(b, 0),
-            part(b, 1),
-            part(b, 2),
-            255 - (through / 3).clamp(0, 255),
-        ]
+        px[(y * w + x) as usize].map(i32::from)
     };
     let (k, own) = (k as f32, own as f32);
     for y in seen.y..seen.y + seen.h {
@@ -1145,7 +1227,67 @@ fn paint_turned(
                 let low = all[2][n] * (256 - px) + all[3][n] * px;
                 *sum = ((top * (256 - py) + low * py + 32_768) >> 16) as u32;
             }
-            put(c, x, y, sum, 255);
+            put(c, x, y, mixed(c, (x, y), sum, mix), 255);
+        }
+    }
+}
+
+/// A point as it is to be put on what is there, by how the two go together.
+fn mixed(c: &Canvas<'_>, (x, y): (i32, i32), own: [u32; 4], mix: Mix) -> [u32; 4] {
+    let [b, g, r, a] = own;
+    if mix == Mix::Over || a == 0 {
+        return own;
+    }
+    let Some(behind) = c.get(x, y) else {
+        return own;
+    };
+    let part = |v: u32| (v * 255 / a).min(255) as u8;
+    let of = |n: u32| (behind >> (8 * n) & 255) as u8;
+    let [r, g, b] = mix.of([of(2), of(1), of(0)], [part(r), part(g), part(b)]);
+    let over = |v: u8| (u32::from(v) * a + 127) / 255;
+    [over(b), over(g), over(r), a]
+}
+
+/// Changes what has been painted in the box `r`, as far as it is `seen`.
+fn paint_behind(
+    c: &mut Canvas<'_>,
+    (r, round): (PxRect, Round),
+    seen: PxRect,
+    filters: &[finish::Filter],
+    k: i32,
+) {
+    let done = finish::Done {
+        filters: filters.to_vec(),
+        ..finish::Done::default()
+    };
+    let more = done.reach().into_iter().max().unwrap_or(0) * k;
+    let page = PxRect::new(0, 0, c.width(), c.height());
+    let wide = PxRect::new(
+        seen.x - more,
+        seen.y - more,
+        seen.w + 2 * more,
+        seen.h + 2 * more,
+    );
+    let Some(from) = intersect(wide, page) else {
+        return;
+    };
+    let each =
+        (from.y..from.y + from.h).flat_map(|y| (from.x..from.x + from.w).map(move |x| (x, y)));
+    let px = each.map(|(x, y)| {
+        let v = c.get(x, y).unwrap_or(0);
+        [v as u8, (v >> 8) as u8, (v >> 16) as u8, 255]
+    });
+    let mut own = finish::Own {
+        w: from.w,
+        h: from.h,
+        px: px.collect(),
+    };
+    own.filter(filters, k);
+    for y in seen.y..seen.y + seen.h {
+        for x in seen.x..seen.x + seen.w {
+            let [b, g, r2, a] = own.px[((y - from.y) * from.w + x - from.x) as usize];
+            let covers = covered(r, round, x, y).clamp(0, 255) as u8;
+            put(c, x, y, [b, g, r2, a].map(u32::from), covers);
         }
     }
 }

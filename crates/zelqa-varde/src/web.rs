@@ -248,6 +248,17 @@ pub(crate) fn paper() -> &'static Palette {
     Appearance::Light.palette()
 }
 
+/// Gives the elements of a page without scripts numbers, which it is told by what is where.
+fn number(el: &mut Element, last: &mut u32) {
+    *last += 1;
+    el.key = *last;
+    for child in &mut el.children {
+        if let Node::Element(inner) = child {
+            number(inner, last);
+        }
+    }
+}
+
 impl Page {
     pub(crate) fn new(content: &str, address: &str) -> Self {
         let mut doc = parse_page(content);
@@ -267,6 +278,7 @@ impl Page {
         let count = nodes_of(&doc.root);
         let onward = sent_on(&doc.root);
         give_a_body(&mut doc.root);
+        number(&mut doc.root, &mut 0);
         if let Some(body) = doc.root.find_tag_mut("body") {
             if count >= MAX_PAGE_NODES - 1 {
                 body.children.push(paragraph(CUT));
@@ -1238,6 +1250,89 @@ impl Page {
         self.press(at)
     }
 
+    /// The pointer is over this point of the page, or not over it at all. Whether the page
+    /// may look otherwise for it.
+    pub(crate) fn point(&self, width: i32, at: Option<(i32, i32)>, now: f64) -> bool {
+        let key = at.map_or(0, |at| self.under(width, at));
+        let before = self.fields.borrow().hovered;
+        if self.is_live() && (key != 0 || before != 0) {
+            let num = |v: i32| zelqa_page::Value::Num(f64::from(v));
+            let (x, y) = at.unwrap_or_default();
+            let how = [
+                ("clientX", num(x)),
+                ("clientY", num(y - self.down.get())),
+                ("pageX", num(x)),
+                ("pageY", num(y)),
+            ];
+            match key {
+                0 => self.told(before, "unhover", &how, now),
+                _ => self.told(key, "hover", &how, now),
+            };
+        }
+        if key == before {
+            return false;
+        }
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
+        let place = |key: u32| match key {
+            0 => None,
+            _ => dom.nodes.iter().position(|n| n.el.key == key),
+        };
+        let line = |key: u32| core::iter::successors(place(key), |at| dom.nodes[*at].parent);
+        let (old, new): (Vec<usize>, Vec<usize>) = (line(before).collect(), line(key).collect());
+        self.fields.borrow_mut().hovered = key;
+        let sheets = self.sheets();
+        let minds = |at: &usize| sheets.minds_pointer(&dom, *at);
+        let changes = old.iter().filter(|at| !new.contains(at)).any(minds)
+            || new.iter().filter(|at| !old.contains(at)).any(minds);
+        if changes {
+            self.changed();
+        }
+        changes
+    }
+
+    /// The slider under a point of the page, which can be drawn along.
+    pub(crate) fn slider_at(&self, width: i32, (x, y): (i32, i32)) -> Option<usize> {
+        let stops = self.stops(width);
+        let under = stops.iter().find(|s| s.0.contains(x, y))?;
+        let Stop::Field(at) = under.1 else {
+            return None;
+        };
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
+        let slides = fields::control(dom.nodes.get(at)?.el) == Some(Control::Slide);
+        (slides && !fields::disabled(&dom, at)).then_some(at)
+    }
+
+    /// Draws the slider at `at` to `x` across the page.
+    pub(crate) fn slide(&self, width: i32, at: usize, x: i32, now: f64) {
+        let stops = self.stops(width);
+        let Some((rect, _)) = stops.iter().find(|s| s.1 == Stop::Field(at)) else {
+            return;
+        };
+        let knob = 16.min(rect.h).min(rect.w);
+        let part = (x - rect.x - knob / 2) as f32 / (rect.w - knob).max(1) as f32;
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
+        let mut held = self.fields.borrow_mut();
+        let before = held.text(&dom, at);
+        held.slide(&dom, at, Ok(part.clamp(0.0, 1.0)));
+        let same = held.text(&dom, at) == before;
+        held.ringed = Some(at);
+        drop(held);
+        self.changed();
+        if !same {
+            self.wrote(at, now);
+        }
+    }
+
+    /// It is let go of.
+    pub(crate) fn slid(&self, at: usize, now: f64) {
+        if self.wrote.take() {
+            self.told(self.key_at(at), "change", &[], now);
+        }
+    }
+
     /// Gives the field at `at` the keyboard, when it is one to write in.
     pub(crate) fn enter(&self, at: usize) -> Did {
         let doc = self.doc();
@@ -1507,6 +1602,13 @@ impl Page {
         let doc = self.doc();
         let dom = Dom::new(&doc.root);
         let el = dom.nodes.get(at)?.el;
+        if fields::control(el) == Some(Control::Slide) && !fields::disabled(&dom, at) {
+            // Down is on in a list, and back on a line.
+            let mut held = self.fields.borrow_mut();
+            held.slide(&dom, at, Err(-(steps as i32)));
+            drop(held);
+            return Some(self.changed());
+        }
         if fields::control(el) != Some(Control::Choice) || fields::disabled(&dom, at) {
             return None;
         }

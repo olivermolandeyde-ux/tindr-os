@@ -145,7 +145,7 @@ center, fieldset, legend, menu, hgroup, search, dialog, optgroup, option { displ
 head, script, style, meta, link, title, template, noembed, noframes, param, source, track,
 datalist, area, base, dialog:not([open]) { display: none }
 body { margin: 8px }
-li { display: list-item }
+li { display: list-item } slot { display: contents }
 table { display: table; border-spacing: 2px; box-sizing: border-box } thead, tbody, tfoot { display: table-row-group }
 caption { display: table-caption; text-align: center }
 tr { display: table-row } td, th { display: table-cell; padding: 1px; vertical-align: middle }
@@ -174,7 +174,17 @@ sub { vertical-align: sub; font-size: .75em } sup { vertical-align: super; font-
 center { text-align: center } center table, div[align=center] table, td[align=center] table { text-align: start }
 center > table, center > div, div[align=center] > table, div[align=center] > div,
 td[align=center] > table { margin-left: auto; margin-right: auto } mark { background: #ffef7a; color: #000 }
-fieldset { border: 1px solid #bbb; padding: 8px 12px; margin: 0 }
+fieldset { border: 2px solid #c0c0c0; padding: .35em .75em .625em; margin: 0 2px }
+legend { width: fit-content; padding: 0 2px } legend[align=center] { margin: 0 auto } legend[align=right] { margin-left: auto }
+progress, meter { display: inline-block; box-sizing: border-box; width: 10em; height: 1em; vertical-align: -.2em }
+meter { width: 5em }
+dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto; border: solid;
+  padding: 1em; background: #fff; color: #000 }
+[popover] { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid;
+  padding: .25em; overflow: auto; background: #fff; color: #000; z-index: 2147483647 }
+[popover]:not(:popover-open) { display: none }
+dialog:modal { position: fixed; top: 0; bottom: 0; overflow: auto; max-width: calc(100% - 6px - 2em);
+  max-height: calc(100% - 6px - 2em); z-index: 2147483647; box-shadow: 0 0 0 4000px rgba(0, 0, 0, .1) }
 button { display: inline-block; box-sizing: border-box; padding: 1px 6px; border: 1px solid #767676; border-radius: 3px;
   background: #efefef; color: #000; text-align: center; font-size: 13.333px; line-height: normal }
 summary::before { content: ''; display: inline-block; margin-right: 7px;
@@ -190,7 +200,9 @@ select { box-sizing: border-box; padding: 1px 18px 1px 4px }
 input[type=submit], input[type=button], input[type=reset], input[type=file], input[type=image] { padding: 1px 6px;
   box-sizing: border-box; background: #efefef; text-align: center }
 input[type=checkbox], input[type=radio] { border: 0; background: transparent; box-sizing: border-box; padding: 0; margin: 3px 3px 3px 4px }
-input[type=radio] { border-radius: 50% }
+input[type=radio] { border-radius: 50% } input[type=search] { box-sizing: border-box }
+input[type=range] { border: 0; background: transparent; padding: 0; margin: 2px; width: 129px; height: 16px }
+input[type=color] { box-sizing: border-box; padding: 5px; width: 50px; height: 27px; background: #efefef }
 input[type=hidden] { display: none }
 input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible {
   outline: 2px solid #0b57d0; outline-offset: 1px }
@@ -380,6 +392,14 @@ impl Maker<'_> {
         if el.tag == "svg" {
             self.drawn_picture(at, look, link, out);
             return;
+        }
+        if matches!(el.tag.as_str(), "progress" | "meter") && !look.bare {
+            let own = el.attr("style").map(declarations).unwrap_or_default();
+            let said = self.sheets.matching(self.dom, at, self.holding, None);
+            let mut said = said.into_iter().flatten().chain(&own);
+            if said.any(|d| d.name.starts_with("background") || d.name.starts_with("border")) {
+                Rc::make_mut(&mut look).bare = true;
+            }
         }
         if let Some(kind) = fields::control(el).filter(|_| el.tag != "button") {
             self.control(at, kind, look, link, out);
@@ -633,7 +653,7 @@ impl Maker<'_> {
         }
         let el = self.dom.nodes[at].el;
         let unsized_by_page =
-            look.width.is_auto() && kind != Control::Tick && kind != Control::Radio;
+            look.width.is_auto() && !matches!(kind, Control::Tick | Control::Radio);
         let own = Rc::make_mut(&mut look);
         if own.display == Display::Inline {
             own.display = Display::InlineBlock;
@@ -670,6 +690,8 @@ impl Maker<'_> {
                     own.blends.clear();
                     own.shades.clear();
                 }
+                // It stands on the line by its own foot, not by the room under it.
+                own.raised -= own.margin[2].size(None).unwrap_or(0);
                 if own.width.is_auto() {
                     own.width = Len::px(13.0);
                 }
@@ -713,6 +735,7 @@ impl Maker<'_> {
         let mut text = own.child();
         text.line = LineHeight::Px(line as f32);
         match kind {
+            Control::Slide | Control::Colour => {}
             Control::Line(hidden) => {
                 let room = self.room(at, own, across);
                 self.one_line(at, hidden, text, room, &mut kids);
@@ -788,6 +811,19 @@ impl Maker<'_> {
             caret -= 1;
         }
         Some(caret)
+    }
+
+    /// `look` in letters that have all of `text`, where there are such.
+    pub(super) fn lettered(&self, text: &str, look: &Rc<Look>) -> Rc<Look> {
+        let far = self
+            .fonts
+            .for_all(text, look.own.as_ref(), look.weight, face_of(look));
+        let Some(far) = far else {
+            return look.clone();
+        };
+        let mut look = (**look).clone();
+        look.own = Some(far);
+        Rc::new(look)
     }
 
     /// The words of `text`, in letters that have them all where there are such.
@@ -1462,7 +1498,8 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         let stroke = matches!(before, '-' | '–' | '—') && c.is_alphanumeric() && letters > 1;
         // So it may at each side of a sign, and between those of the languages that write
         // without spaces, but not before what ends a sentence or after what opens one.
-        let alone = (stands_alone(c) || stands_alone(before)) && !ends(c) && !opens(before);
+        let alone = look.breaks_all
+            || (stands_alone(c) || stands_alone(before)) && !ends(c) && !opens(before);
         if stroke || (alone && letters > 0) {
             push(&mut word, &mut spaces, &mut may, false, false);
             may = true;

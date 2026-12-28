@@ -7,6 +7,7 @@ pub mod boxes;
 pub mod dom;
 mod drawing;
 pub mod fields;
+pub mod finish;
 pub mod flow;
 mod grid;
 pub mod letters;

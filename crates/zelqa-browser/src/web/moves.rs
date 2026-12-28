@@ -84,7 +84,8 @@ impl Ease {
                 of(*y1, *y2, (low + high) / 2.0)
             }
             Ease::Steps(n, start, end) => {
-                let taken = super::value::whole((t * n).clamp(0.0, *n)) as f32;
+                // A hair under a step is on it.
+                let taken = super::value::floor((t * n + 1e-4).clamp(0.0, *n)) as f32;
                 let taken = if t >= 1.0 { *n } else { taken };
                 // With a step at both ends there is one more; with none, one less.
                 let all = n + f32::from(i8::from(*start) + i8::from(*end)) - 1.0;

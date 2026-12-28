@@ -9,7 +9,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use zelqa_browser::html::{self, COMMENT, parse_whole};
-use zelqa_browser::web::sheet::{Live, Selector, live_fits, read_selectors};
+use zelqa_browser::web::sheet::{Live, MODAL, POPPED, Selector, live_fits, read_selectors};
 use zelqa_js::{Args, Id, Kind, Marker, NONE, Native, Res, Text, Thing, Value, Vm};
 
 use crate::state::{Page, page, page_of};
@@ -46,6 +46,8 @@ pub struct Node {
     /// says it.
     pub value: Option<Text>,
     pub on: Option<bool>,
+    /// Whether it stands over all else: 1 for a dialog that keeps from it, 2 for a popover.
+    pub modal: u8,
     /// A script that has been run, or is to be.
     pub begun: bool,
     /// What the page was like when it, or something in it, was changed last.
@@ -69,6 +71,7 @@ impl Node {
             inner: NONE,
             value: None,
             on: None,
+            modal: 0,
             begun: false,
             touched: 0,
         }
@@ -280,7 +283,7 @@ fn root(vm: &Vm, id: Id) -> Id {
 }
 
 /// The page is changed at `id`, and so is all that holds it.
-fn touch(vm: &mut Vm, id: Id) {
+pub fn touch(vm: &mut Vm, id: Id) {
     page(vm).changed();
     let version = page(vm).version;
     let mut at = id;
@@ -871,6 +874,12 @@ impl Live for Seen<'_> {
     fn focused(&self) -> Option<u32> {
         Some(self.page.focus).filter(|f| *f != NONE)
     }
+    fn hovered(&self) -> Option<u32> {
+        Some(self.page.hovered).filter(|f| *f != 0)
+    }
+    fn over_all(&self, at: u32) -> u8 {
+        node(self.vm, at).map_or(0, |n| n.modal)
+    }
     fn scope(&self) -> Option<u32> {
         self.scope
     }
@@ -1338,6 +1347,10 @@ pub fn picture_of(vm: &Vm, id: Id, depth: u32) -> Option<html::Node> {
             .collect(),
         children: Vec::new(),
     };
+    if n.modal > 0 {
+        let name = if n.modal == 1 { MODAL } else { POPPED };
+        el.attrs.push((name.to_string(), String::new()));
+    }
     match &*n.tag {
         // Nothing of these is drawn, but that they are there may count.
         "script" | "template" => return Some(html::Node::Element(el)),
