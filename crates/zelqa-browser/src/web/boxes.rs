@@ -784,7 +784,7 @@ impl Maker<'_> {
         if kind == Control::Slide {
             own.raised -= own.margin[2].size(None).unwrap_or(0);
         }
-        let mut line = own.line_exact().max(1.0);
+        let line = own.line_exact().max(1.0);
         // Room for so many letters of middling width, and the last may be the widest.
         let [middling, widest] = own
             .own
@@ -856,12 +856,6 @@ impl Maker<'_> {
                         own.width = Len::px(room + across as f32);
                     }
                 }
-                // What is written in one line stands in the middle of a high field.
-                if let Some(high) = own.height.size(None)
-                    && kind != Control::Area
-                {
-                    line = (high - down).max(1) as f32;
-                }
                 // It is as high as its lines, and what does not fit is scrolled.
                 let high = line * rows + down as f32;
                 if own.height.is_auto() && kind == Control::Area {
@@ -904,7 +898,11 @@ impl Maker<'_> {
                 if own.width.is_auto() {
                     let widest = all.iter().take(500).map(|&o| {
                         let called = unbroken(&fields::label_of(self.dom, o));
-                        wide(&called, &text)
+                        // Those of a group stand further in where they are chosen from.
+                        let up = self.dom.nodes[o].parent;
+                        let grouped = up.is_some_and(|u| self.dom.nodes[u].el.tag == "optgroup");
+                        let room = if grouped { 4 * wide(" ", &text) } else { 0 };
+                        wide(&called, &text) + room
                     });
                     let widest = widest.max().unwrap_or(0).min(600 * FP);
                     own.width = Len::px((widest + FP - 1).div_euclid(FP) as f32 + across as f32);

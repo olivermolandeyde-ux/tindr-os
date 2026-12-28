@@ -313,6 +313,23 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
             asked[n] = Some(said.part(room).max(columns[n].0));
         }
     }
+    // One over several columns that asks for a share asks for those that do not.
+    for (cell, at) in rows.iter().flat_map(|r| &r.cells) {
+        let end = (at + usize::from(cell.span.0)).min(count);
+        if end - at < 2 || !cell.look.width.is_share() {
+            continue;
+        }
+        let taken: i32 = asked[*at..end].iter().flatten().sum();
+        let left = cell.look.width.part(room) - taken;
+        let open = |t: &usize| asked[*t].is_none();
+        let those: Vec<usize> = (*at..end).filter(open).collect();
+        if left > 0 {
+            let parts = part_out(left, those.iter().map(|&t| columns[t].1));
+            for (t, part) in those.into_iter().zip(parts) {
+                asked[t] = Some(part.max(columns[t].0));
+            }
+        }
+    }
     let low: i32 = columns.iter().map(|c| c.0).sum();
     let high: i32 = columns.iter().map(|c| c.1).sum();
     let mut wide: Vec<i32> = if room <= low {
