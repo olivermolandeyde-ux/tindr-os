@@ -46,7 +46,7 @@ impl Face {
         Ok(Face::new(Rc::new(Font::read(file)?), weight, false))
     }
 
-    pub fn tall(&self) -> Option<[f32; 3]> {
+    pub fn tall(&self) -> Option<[f32; 4]> {
         self.font.tall()
     }
 

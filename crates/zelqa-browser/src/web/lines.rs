@@ -242,6 +242,11 @@ impl<'b> Lines<'b> {
         self.edges.0 + self.used()
     }
 
+    /// Where the line being filled begins.
+    pub fn start(&self) -> i32 {
+        self.edges.0
+    }
+
     /// About how high the line being filled is.
     pub fn high(&self) -> i32 {
         let each = self.row.iter().map(|p| match p {
@@ -550,7 +555,7 @@ impl<'b> Lines<'b> {
         let first = self.marks.len();
         let (mut up, mut down) = (0, 0);
         let mut seen = false;
-        let middle = |look: &Look| in_parts(look.px * 0.27);
+        let middle = |look: &Look| in_parts(look.middle());
         // What stands at the top or the bottom of the line only makes it high enough.
         let mut tall = 0;
         for put in &row {
@@ -592,7 +597,7 @@ impl<'b> Lines<'b> {
             }
         }
         down = down.max(tall - up);
-        let base = self.y + up;
+        let base = self.y + if seen { up } else { halves(&self.look).0 };
         if seen {
             self.base = self.base.or(Some(base));
             self.last = Some(base);
@@ -846,6 +851,8 @@ pub struct Wants {
     /// Of the piece that cannot be broken, and of the line, so far.
     piece: i32,
     line: i32,
+    /// Something stands on the line.
+    begun: bool,
     /// How wide the space after what came last is.
     pending: Option<i32>,
     /// The room after the last word, before parts of a line that hold nothing.
@@ -891,7 +898,7 @@ impl Wants {
                         } else {
                             gap
                         };
-                        let gap = if self.line > 0 { gap } else { 0 };
+                        let gap = if self.begun { gap } else { 0 };
                         let holds = kid.look.spaces.holds();
                         let cut = word.glued && kid.look.breaks;
                         if word.may || cut || (pending.is_some() && !holds) {
@@ -901,6 +908,7 @@ impl Wants {
                             self.piece = self.piece.saturating_add(gap + word.wide);
                         }
                         self.line = self.line.saturating_add(gap + word.wide);
+                        self.begun = true;
                     }
                     if *after {
                         self.pending = Some(space);
@@ -912,10 +920,11 @@ impl Wants {
                     self.most = self.most.max(line.saturating_add(parts(self.beside)));
                     self.tail = 0;
                     (self.line, self.beside, self.pending) = (0, 0, None);
+                    self.begun = false;
                 }
                 Kind::Box if kid.look.display == Display::Inline => {
                     // The space before it is that of what it stands in.
-                    if let Some(gap) = self.pending.take_if(|_| self.line > 0) {
+                    if let Some(gap) = self.pending.take_if(|_| self.begun) {
                         if !kid.look.spaces.holds() {
                             self.part();
                         }
@@ -939,7 +948,7 @@ impl Wants {
                 Kind::Box => {
                     let (least, most) = flow.wants(kid);
                     let m = margins(&kid.look, 1) + margins(&kid.look, 3);
-                    let gap = core::mem::take(&mut self.pending).filter(|_| self.line > 0);
+                    let gap = core::mem::take(&mut self.pending).filter(|_| self.begun);
                     let gap = gap.unwrap_or(0);
                     let gap = if core::mem::take(&mut self.tail) > 0 {
                         0
@@ -949,6 +958,7 @@ impl Wants {
                     self.part();
                     self.least = self.least.max(parts(least + m));
                     self.line = self.line.saturating_add(gap + parts(most + m));
+                    self.begun = true;
                 }
             }
         }

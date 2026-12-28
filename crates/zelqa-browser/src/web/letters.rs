@@ -434,7 +434,7 @@ impl Lettering {
 
     /// How high its lines are, by the font that is for the space, whether it has one or
     /// not: see [`Font::tall`](zelqa_woff::Font::tall).
-    pub fn tall(&self) -> Option<[f32; 3]> {
+    pub fn tall(&self) -> Option<[f32; 4]> {
         if self.0.world.is_some() {
             return None;
         }

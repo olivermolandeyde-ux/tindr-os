@@ -1018,6 +1018,8 @@ impl<'a> Painter<'a> {
             self.depth -= 1;
             return;
         }
+        let clear = frag.look.as_ref().is_some_and(|l| l.opacity <= 0.0);
+        let clear = clear.then_some(self.layout.paints.len());
         let stuck = self.begin_stuck(frag, &inside);
         let turned = self.begin_turn(frag, &inside);
         let mut inside = inside;
@@ -1054,6 +1056,9 @@ impl<'a> Painter<'a> {
         }
         if let Some(stuck) = stuck {
             self.end_stuck(stuck);
+        }
+        if let Some(at) = clear {
+            self.unpaint(at);
         }
         self.depth -= 1;
     }
@@ -1475,6 +1480,55 @@ impl<'a> Painter<'a> {
         self.cut = after;
     }
 
+    /// Notes where what is in a box stands, when none of it is seen: scripts still ask.
+    fn unseen(&mut self, frag: &Frag<'_>, (x, y): (i32, i32), depth: usize) {
+        if depth > super::flow::DEEPEST {
+            return;
+        }
+        for mark in &frag.marks {
+            if let Mark::Place {
+                at,
+                x: left,
+                y: top,
+                w,
+                h,
+            } = mark
+            {
+                let key = self.dom.nodes[*at].el.key;
+                if key != 0 {
+                    let rect = PxRect::new(x + left, y + top, *w, *h);
+                    self.layout.places.push((key, rect));
+                }
+            }
+        }
+        for kid in &frag.kids {
+            let (x, y) = (x + kid.x + kid.moved.0, y + kid.y + kid.moved.1);
+            if let Some(key) = kid
+                .at
+                .map(|at| self.dom.nodes[at].el.key)
+                .filter(|&k| k != 0)
+            {
+                self.layout
+                    .places
+                    .push((key, PxRect::new(x, y, kid.w, kid.h)));
+            }
+            self.unseen(kid, (x, y), depth + 1);
+        }
+    }
+
+    /// Takes away what has been painted since `at`: it is as clear as glass, though it can
+    /// still be pressed.
+    fn unpaint(&mut self, at: usize) {
+        let l = &mut self.layout;
+        l.paints.truncate(at);
+        for s in &mut l.stuck {
+            s.paints = (s.paints.0.min(at), s.paints.1.min(at));
+        }
+        for a in &mut l.areas {
+            a.paint = a.paint.min(at);
+        }
+    }
+
     fn own<'f, 'b>(
         &mut self,
         frag: &'f Frag<'b>,
@@ -1523,10 +1577,7 @@ impl<'a> Painter<'a> {
         }
         let hidden = frag.look.as_ref().is_some_and(|l| l.hidden);
         if let Some(look) = &frag.look {
-            if look.opacity <= 0.0 {
-                return;
-            }
-            let seen = look.opacity * look.faint;
+            let seen = look.opacity.max(0.0) * look.faint;
             if seen < 1.0 {
                 if inside.fade >= 1.0 {
                     inside.through = inside.behind;
@@ -1584,6 +1635,9 @@ impl<'a> Painter<'a> {
         }
         // So small that nothing in it is meant to be seen, only read aloud.
         if inside.cut.w <= 1 || inside.cut.h <= 1 {
+            if part != Part::Grounds {
+                self.unseen(frag, (inside.x, inside.y), 0);
+            }
             return;
         }
         let seen = cross(rect, around.cut);

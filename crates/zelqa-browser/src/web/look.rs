@@ -208,9 +208,9 @@ pub enum LineHeight {
 }
 
 /// How far the lines of the system's fonts go over and under, and the room between them.
-pub(super) const INTER: [f32; 3] = [0.969, 0.241, 0.0];
-pub(super) const SERIF: [f32; 3] = [1.036, 0.335, 0.0];
-pub(super) const EVEN: [f32; 3] = [1.02, 0.3, 0.0];
+pub(super) const INTER: [f32; 4] = [0.969, 0.241, 0.0, 0.546];
+pub(super) const SERIF: [f32; 4] = [1.036, 0.335, 0.0, 0.47];
+pub(super) const EVEN: [f32; 4] = [1.02, 0.3, 0.0, 0.55];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sign {
@@ -395,6 +395,8 @@ pub struct Look {
     pub closed: bool,
     /// Stands over a table.
     pub caption: bool,
+    /// It would have stood in a line, had it not been taken out of it.
+    pub was_inline: bool,
     /// The cells of this table share the lines between them.
     pub joins: bool,
     /// A part of a table that is before all the others, or after them.
@@ -456,7 +458,7 @@ pub struct Look {
     pub counts: Vec<(Counts, String, i32)>,
     pub names: Rc<Names>,
     /// Of its letters: see [`tall`](Look::tall).
-    pub tall: [f32; 3],
+    pub tall: [f32; 4],
     /// What the page has said of names themselves.
     pub registered: Rc<super::sheet::Registered>,
 }
@@ -552,6 +554,7 @@ impl Look {
             scrolls: [false; 2],
             closed: false,
             caption: false,
+            was_inline: false,
             joins: false,
             stands: Stands::Among,
             control: false,
@@ -683,9 +686,16 @@ impl Look {
     /// How far a line of its letters goes over and under where they stand, in whole pixels
     /// each, and the room it wants to the next.
     pub fn tall(&self) -> (i32, i32, i32) {
-        let [over, under, between] = self.tall;
+        let [over, under, between, _] = self.tall;
         let px = self.px.min(1000.0);
         (round(px * over), round(px * under), round(px * between))
+    }
+
+    /// How far over the line the letters stand on their middle is: half way up the small
+    /// ones.
+    pub fn middle(&self) -> f32 {
+        let small = self.tall[3];
+        self.px * if small > 0.1 { small / 2.0 } else { 0.25 }
     }
 
     /// The size to the 256th of a pixel, or 0 where it is a whole number of them.
@@ -900,6 +910,7 @@ pub fn looked(
         Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
     );
     if look.is_free() || look.float.is_some() || laid {
+        look.was_inline = !look.is_block();
         look.display = as_block(look.display);
     }
     // Part of a line is no box that is moved or faded: its words are.

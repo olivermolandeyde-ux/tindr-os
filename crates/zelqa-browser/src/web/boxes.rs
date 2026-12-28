@@ -123,7 +123,7 @@ impl Bx {
         own + inner.map(|k| k.letters(depth + 1)).sum::<usize>()
     }
 
-    fn is_blank(&self) -> bool {
+    pub fn is_blank(&self) -> bool {
         match &self.kind {
             Kind::Words(words, _) => words.iter().all(|w| w.text.trim().is_empty()),
             Kind::Break => false,
@@ -327,7 +327,7 @@ impl Maker<'_> {
             let (over, under, _) = look.tall();
             let high = look.line_height();
             let middle = over + (high - over - under).div_euclid(2) - high / 2;
-            look.raised = parent.raised + super::value::round(parent.px * 0.27) - middle;
+            look.raised = parent.raised + super::value::round(parent.middle()) - middle;
         }
         (self.shared(look), more)
     }
@@ -549,8 +549,9 @@ impl Maker<'_> {
         if el.tag != "img" {
             // As large as it says, or as they are; its shape is its own.
             let said = |name: &str, or: f32| {
-                let v = el.attr(name).and_then(|v| v.trim().parse::<f32>().ok());
-                v.filter(|v| *v >= 0.0).unwrap_or(or)
+                // Whatever stands after the number says nothing.
+                let v = el.attr(name).and_then(|v| super::value::number(v.trim()));
+                v.map(|v| v.0).filter(|v| *v >= 0.0).unwrap_or(or)
             };
             let (w, h) = (said("width", 300.0), said("height", 150.0));
             let mut own = own.clone();
@@ -760,7 +761,11 @@ impl Maker<'_> {
                             Some("datetime-local") => 14.12,
                             Some("month") => 10.45,
                             Some("week") => 9.77,
-                            _ => said("size", 20.0) * 0.634,
+                            // One for numbers has room for the longest there may be.
+                            Some("number") if numbers(el).is_some() => {
+                                numbers(el).unwrap_or(0) as f32 * 0.6 + 1.8
+                            }
+                            _ => said("size", 20.0) * 0.6 + 0.675,
                         }),
                         Control::Plain if is_file => Some(21.45),
                         // With the room a bar to scroll it by takes.
@@ -1620,6 +1625,23 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         return (out, false);
     }
     (out, spaces > 0)
+}
+
+/// How many signs the longest number a field may hold has, when it says both ends.
+fn numbers(el: &crate::html::Element) -> Option<usize> {
+    let said = |name: &str| {
+        let text = el.attr(name)?.trim();
+        text.parse::<f32>().ok().map(|_| text)
+    };
+    let parts = |text: &str| {
+        let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+        (whole.len(), part.len())
+    };
+    let (low, high) = (parts(said("min")?), parts(said("max")?));
+    let step = said("step").map_or((0, 0), parts);
+    let whole = low.0.max(high.0).max(step.0);
+    let part = low.1.max(high.1).max(step.1);
+    Some((whole + part + usize::from(part > 0)).min(40))
 }
 
 /// Takes the first letter out of the words in `kids`, with the marks that stand at it, and

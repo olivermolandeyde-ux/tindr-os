@@ -241,6 +241,36 @@ fn opens(look: &Look, n: usize, wide: i32) -> bool {
     look.border[n] == 0 && !some && look.padding[n].part(wide) <= 0
 }
 
+/// Whether a block has nothing at all in it, so that the margins over and under it meet.
+fn holds_nothing(b: &Bx, wide: i32, depth: usize) -> bool {
+    let look = &b.look;
+    let empty = |len: &Len| len.is_auto() || *len == Len::ZERO;
+    if depth > 0 && b.is_blank() && !look.spaces.kept() {
+        return true;
+    }
+    let part = matches!(b.kind, Kind::Box) && depth < 8;
+    let block =
+        look.display == Display::Block && !Flow::is_closed(look) && look.clear == [false; 2];
+    let shut = opens(look, 0, wide) && opens(look, 2, wide);
+    let line =
+        look.display == Display::Inline && edges_and_margins(look, wide) == 0 && b.at.is_some();
+    part && (block && shut || line && depth > 0)
+        && b.sign.is_none()
+        && empty(&look.height)
+        && empty(&look.least[1])
+        && look.ratio.is_none()
+        && b.kids
+            .iter()
+            .all(|k| k.look.is_free() || holds_nothing(k, wide, depth + 1))
+}
+
+/// All there is at the sides of a part of a line.
+fn edges_and_margins(look: &Look, wide: i32) -> i32 {
+    Edges::of(look, wide).across()
+        + side(&look.margin, 1, wide).abs()
+        + side(&look.margin, 3, wide).abs()
+}
+
 /// Puts boxes in a room `w` wide as far from the right as they were from the left. The
 /// margin of each stays on the side it is on.
 #[inline(never)]
@@ -404,7 +434,7 @@ impl Flow {
         };
         let mut floats = Floats::default();
         let mut page = self.block(root, room, &mut floats, (0, 0));
-        page.y = page.margin.0.max(0);
+        page.y = page.margin.0;
         let mut free = core::mem::take(&mut page.free);
         let window = self.window;
         // The window begins above the margin at the top of the page. What is fixed in
@@ -583,11 +613,19 @@ impl Flow {
         // One that must go below what floats before it has its margin beside that.
         let floats = b.kids.iter().take_while(|k| k.is_aside());
         let floats = floats.into_iter().any(|k| k.look.float.is_some());
-        match b.kids.iter().find(|k| !k.is_aside()) {
-            Some(first) if floats && first.look.clear != [false; 2] => own,
-            Some(first) => meet(own, self.over(first, wide, depth + 1)),
-            None => own,
+        let mut own = own;
+        for (n, kid) in b.kids.iter().filter(|k| !k.is_aside()).enumerate() {
+            if n == 0 && floats && kid.look.clear != [false; 2] {
+                break;
+            }
+            own = meet(own, self.over(kid, wide, depth + 1));
+            // Through one with nothing in it those of the next meet too.
+            if !holds_nothing(kid, wide, 0) {
+                break;
+            }
+            own = meet(own, side(&kid.look.margin, 2, wide));
         }
+        own
     }
 
     /// Lays out a box whose border begins at `at`, counted from the corner of the box all
@@ -718,7 +756,9 @@ impl Flow {
         frag.kids = inside.kids;
         frag.marks = inside.marks;
         frag.free = inside.free;
-        frag.base = inside.base;
+        // A button with nothing in it stands on the foot of its inside.
+        let foot = (look.control && b.kids.is_empty()).then_some(frag.h - edges.all[2] - corner.1);
+        frag.base = inside.base.or(foot);
         frag.last = inside.last;
         frag.filled = inside.h + edges.down();
         frag.above = inside.above;
@@ -875,7 +915,8 @@ impl Flow {
                 continue;
             }
             let over = self.over(kid, w, 0);
-            let first_here = core::mem::replace(&mut first, false);
+            let first_here = first;
+            first &= holds_nothing(kid, w, 0);
             let mut top = y + if first_here { 0 } else { meet(under, over) };
             let below = floats.cleared(kid.look.clear) - at.1;
             let cleared = below > top;
@@ -929,10 +970,23 @@ impl Flow {
             frag.x = from;
             frag.y = top;
             // The margins of a box with nothing in it meet through it.
-            let nothing = frag.h == 0 && frag.base.is_none() && !Self::is_closed(&kid.look);
+            // One that holds a box by itself, as a table, keeps them apart.
+            let whole = |k: &Frag<'_>| {
+                let look = k.look.as_ref();
+                look.is_some_and(|l| Self::is_closed(l) && l.float.is_none() && !l.is_free())
+            };
+            let nothing = frag.h == 0
+                && frag.base.is_none()
+                && !Self::is_closed(&kid.look)
+                && !frag.kids.iter().any(whole);
             if nothing && cleared {
                 // It is there only to bring what follows below what floats.
                 (y, under) = (top, frag.margin.1.max(0));
+                out.take(frag);
+                continue;
+            }
+            if nothing && kid.look.border == [0; 4] && first_here && first {
+                frag.y = y;
                 out.take(frag);
                 continue;
             }
@@ -1050,7 +1104,13 @@ impl Flow {
             (x0 - at.0, x1 - at.0)
         };
         if kid.look.is_free() {
-            lines.free.push((kid, lines.next_x(), lines.y));
+            // A block would have begun a line of its own under this one.
+            let place = match (kid.look.was_inline, lines.is_begun()) {
+                (true, _) => (lines.next_x(), lines.y),
+                (false, true) => (lines.start(), lines.y + lines.high()),
+                (false, false) => (lines.start(), lines.y),
+            };
+            lines.free.push((kid, place.0, place.1));
             return;
         }
         if let Some(side) = kid.look.float {
