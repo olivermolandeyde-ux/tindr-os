@@ -3364,3 +3364,22 @@ seg hele regelen, som standarden sier.
 (`margin` → `marginTop`). De offisielle prøvene: tegnede 1267 av 2410 (før 1229), deltester 2558 av
 5704 (før 2259).
 **Testkjøreren** sletter startbildene etter en grønn prøve; hele settet fylte disken (128 MB hver).
+
+## 2026-12-28 (natt) – Sidene står der andre nettlesere har dem
+**Måling:** 421 sidemaler fra npm (AdminLTE, Bulma, Semantic UI, Spectre, UIkit, Gentelella og flere)
+legges ut både her og i Chromium, og hvert element sammenliknes. Et element er rett når det er
+høyst 2,5 punkter unna. Et utvalg på 70 sider gikk fra 48 % til 99 %.
+**Oppsett i 1/64 punkt** (`flow.rs`, `lines.rs`, `table.rs`, `grid.rs`): før var alt hele punkter, så
+linjer brøt feil sted og alt lenger ned forskjøv seg. Kantene rundes av helt til slutt.
+**Tabeller** med `border-collapse` (`joined.rs`): hvilken av to linjer som vises, hvor mye av den som
+står i hver celle, og én tegning av hver linje. Hode først og fot sist, uansett rekkefølge i siden.
+**Ellers:** det som er gjennomsiktig eller klippet bort, har fortsatt en plass skript kan spørre om, og
+kan trykkes på. Tomme bokser lar margene møtes. Filfelt ser ut som filfelt.
+**HTML-leseren** (`html5/`) er ny og følger reglene i standarden for hvordan en side skal leses,
+også når den er skrevet feil. html5lib-samlingen ligger i repoet og kjøres hver gang: 1830 av 1831.
+`innerHTML` leses nå ut fra elementet det settes i. Sider uten `<!doctype>` vises på gammel måte.
+**Tegnsett** (`encodings.rs`): 35 eldre tegnsett, og `TextDecoder` som tåler at en bokstav er delt
+mellom to pakker (viktig for svar som strømmer inn).
+**Offisielle prøver:** tegnede 1363 av 2410 (før 1267), deltester 2603 av 5721 (før 2558).
+**Svakheter:** ruby, `<audio>` med kontroller og listebokser (`<select multiple>`) mangler. Skript når
+ikke inn i rammer. Av de gamle måtene er bare de vanligste med.

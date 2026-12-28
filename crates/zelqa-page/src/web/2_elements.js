@@ -121,10 +121,10 @@
     get innerHTML() { return N.markup(this); },
     set innerHTML(v) { N.setMarkup(this, v); },
     get outerHTML() { return N.whole(this); },
-    set outerHTML(v) { this.replaceWith(N.read(String(v))); },
+    set outerHTML(v) { this.replaceWith(N.read(String(v), this.parentElement)); },
     getHTML() { return this.innerHTML; },
     setHTMLUnsafe(v) { this.innerHTML = v; },
-    insertAdjacentHTML(where, v) { this.insertAdjacentElement(where, N.read(String(v), this instanceof SVGElement)); },
+    insertAdjacentHTML(where, v) { this.insertAdjacentElement(where, N.read(String(v), /^(beforebegin|afterend)$/i.test(where) ? this.parentElement : this)); },
     insertAdjacentText(where, v) { this.insertAdjacentElement(where, N.make(3, String(v))); },
     insertAdjacentElement(where, el) {
       switch (String(where).toLowerCase()) {

@@ -119,12 +119,8 @@ impl<'a> Dom<'a> {
         }
         let mut last = None;
         let mut inside: Vec<usize> = Vec::new();
-        for (n, child) in el.children.iter().enumerate() {
+        for child in &el.children {
             let child = match child {
-                // The line break right after `<pre>` is not part of the text.
-                Node::Text(text) if n == 0 && el.tag == "pre" => {
-                    Child::Text(text.strip_prefix('\n').unwrap_or(text))
-                }
                 Node::Text(text) => Child::Text(text),
                 Node::Element(inner) => {
                     let inner = self.take(inner, Some(at), last);

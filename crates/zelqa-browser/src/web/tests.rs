@@ -29,7 +29,7 @@ fn sized(css: &str, body: &str, wide: i32) -> Shown {
     let mut sheets = Sheets::default();
     sheets.add("body { margin: 0 }");
     sheets.add(css);
-    let html = format!("<html><body>{body}</body></html>");
+    let html = format!("<!doctype html><html><body>{body}</body></html>");
     let mut doc = parse_page(&html);
     numbered(&mut doc.root, &mut 0);
     show(&doc.root, &sheets, wide, 600)
@@ -1150,7 +1150,7 @@ fn what_is_placed_from_outside_a_scrolled_box_is_not_scrolled() {
     assert_eq!(seen(&layout, (5, 35)), (0, 0xfe, 0));
     assert_eq!(seen(&layout, (5, 95)), (0, 0, 0xfe));
     // How far it has gone is kept when the page is laid out anew.
-    let doc = parse_page(&format!("<html><body>{body}</body></html>"));
+    let doc = parse_page(&format!("<!doctype html><html><body>{body}</body></html>"));
     let mut sheets = Sheets::default();
     sheets.add(css);
     let dom = super::dom::Dom::new(&doc.root);
@@ -2762,7 +2762,7 @@ fn pictured(css: &str, body: &str, pictures: &Pictures) -> Shown {
     let mut sheets = Sheets::default();
     sheets.add("body { margin: 0 }");
     sheets.add(css);
-    let html = format!("<html><body>{body}</body></html>");
+    let html = format!("<!doctype html><html><body>{body}</body></html>");
     let fonts = Rc::default();
     show_with(
         &parse_page(&html).root,
@@ -3691,7 +3691,7 @@ fn drawings_fade_with_what_they_stand_in_and_flat_gradients_have_their_other_col
 
 /// The page of `body` with what has been done to its fields.
 fn typed(body: &str, do_to: impl FnOnce(&Dom<'_>, &mut Fields)) -> (Shown, Vec<u32>) {
-    let html = format!("<html><body>{body}</body></html>");
+    let html = format!("<!doctype html><html><body>{body}</body></html>");
     let root = parse_page(&html).root;
     let mut fields = Fields::default();
     do_to(&Dom::new(&root), &mut fields);
@@ -3765,7 +3765,7 @@ fn what_is_sent_is_as_the_form_says() {
         <textarea name=t>\nfirst\nsecond</textarea><button name=go value=1>Go</button>\
         <button name=other value=2 formaction=/b formmethod=post>Other</button></form>\
         <input name=outside form=f value=o><input name=lost value=l>";
-    let root = parse_page(&format!("<html><body>{body}</body></html>")).root;
+    let root = parse_page(&format!("<!doctype html><html><body>{body}</body></html>")).root;
     let dom = Dom::new(&root);
     let fields = Fields::default();
     let sent = fields.send(&dom, called(&dom, "yes")).expect("sent");
@@ -3781,7 +3781,7 @@ fn what_is_sent_is_as_the_form_says() {
 }
 
 fn dom_of(body: &str) -> crate::html::Document {
-    parse_page(&format!("<html><body>{body}</body></html>"))
+    parse_page(&format!("<!doctype html><html><body>{body}</body></html>"))
 }
 
 #[test]
@@ -4198,7 +4198,7 @@ fn the_pages_own_marks_follow_what_the_user_has_ticked_and_chosen() {
         input:placeholder-shown+i{background:#00fe01}\
         input:not([type]):not(:placeholder-shown)+i{background:#fefe00}";
     let inks = |do_to: &dyn Fn(&Dom<'_>, &mut Fields)| {
-        let root = parse_page(&format!("<html><body>{body}</body></html>")).root;
+        let root = parse_page(&format!("<!doctype html><html><body>{body}</body></html>")).root;
         let mut fields = Fields::default();
         do_to(&Dom::new(&root), &mut fields);
         let mut sheets = Sheets::default();
@@ -4262,7 +4262,7 @@ fn what_has_the_keyboard_is_ringed_unless_the_page_says_no() {
     let ring =
         |css: &str, field: &str| {
             let body = format!("<div style='padding:8px'>{field}</div>");
-            let root = parse_page(&format!("<html><body>{body}</body></html>")).root;
+            let root = parse_page(&format!("<!doctype html><html><body>{body}</body></html>")).root;
             let dom = Dom::new(&root);
             let at = (0..dom.nodes.len())
                 .find(|&n| fields::control(dom.nodes[n].el).is_some())

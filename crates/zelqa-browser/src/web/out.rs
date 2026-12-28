@@ -2102,7 +2102,8 @@ fn pass(
             .collect(),
     };
     // The size of the letters of `<html>` is what `rem` counts by.
-    let around = Look::of_page(&sheets.registered);
+    let mut around = Look::of_page(&sheets.registered);
+    around.old = dom.nodes[top].el.attr(crate::html::OLD_WAYS).is_some();
     maker.window.rem = maker.look(top, &around, None).px.max(1.0);
     let mut made = Vec::new();
     maker.make(top, &around, None, &mut made);
@@ -2159,6 +2160,22 @@ fn pass(
         for kid in &mut body.kids {
             if kid.at == from {
                 kid.look = bare(&kid.look);
+            }
+        }
+    }
+    // In the old days the body went down to the foot of the window.
+    if around.old {
+        for kid in body
+            .kids
+            .iter_mut()
+            .filter(|k| k.at.is_some_and(|at| dom.nodes[at].el.tag == "body"))
+        {
+            let own = Rc::make_mut(&mut kid.look);
+            if own.height.is_auto() && own.least[1].size(None).unwrap_or(0) == 0 {
+                let room = |n: usize| own.margin[n].of(wide);
+                let edge = |n: usize| own.border[n] + own.padding[n].of(wide);
+                let edges = if own.border_box { 0 } else { edge(0) + edge(2) };
+                own.least[1] = Len::px((high.max(200) - room(0) - room(2) - edges).max(0) as f32);
             }
         }
     }

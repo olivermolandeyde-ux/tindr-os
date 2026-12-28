@@ -7808,7 +7808,7 @@ fn a_list_stays_at_its_field_when_the_page_is_laid_out_again_under_it() {
     let mut b = nett();
     {
         let mut disk = b.machine.0.borrow_mut();
-        let page = "<img src='r.png'><br><select><option>a</option></select>";
+        let page = "<!doctype html><img src='r.png'><br><select><option>a</option></select>";
         disk.pages.insert(SKJEMA.into(), (200, page.into()));
         disk.pages
             .insert("http://fjell.no/r.png".into(), (200, "bilde".into()));
@@ -8066,7 +8066,7 @@ fn empty_stand_ins_for_what_scripts_would_bring_are_said_once() {
         .repeat(30);
     let words = |script: &str| {
         let body = std::format!(
-            "<style>div{{height:100px}}</style>{script}<p>Øverst</p>{boxes}\
+            "<!doctype html><style>div{{height:100px}}</style>{script}<p>Øverst</p>{boxes}\
              <div class=skeleton>Har ord</div><p>Nederst</p>"
         );
         let page = crate::web::Page::new(&body, "https://s.no/");
@@ -8093,7 +8093,7 @@ fn empty_stand_ins_for_what_scripts_would_bring_are_said_once() {
 fn what_only_sounds_like_a_stand_in_is_left_and_a_hidden_one_says_nothing() {
     let painted = |body: &str| {
         let body = std::format!(
-            "<style>.skeleton{{display:none}}.tall{{height:400px}}\
+            "<!doctype html><style>.skeleton{{display:none}}.tall{{height:400px}}\
              div{{background:#123456}}</style><script></script>{body}"
         );
         let page = crate::web::Page::new(&body, "https://s.no/");

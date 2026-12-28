@@ -47,8 +47,9 @@
   hide(known('ProcessingInstruction', CharacterData).prototype, { target: '', sheet: null });
   const DocumentType = known('DocumentType', Node);
   const doctype = Object.create(DocumentType.prototype);
-  hide(doctype, { name: 'html', nodeName: 'html', nodeType: 10, publicId: '', systemId: '', parentNode: document, ownerDocument: document, childNodes: none, firstChild: null, nextSibling: null, remove() { } });
-  hide(Document.prototype, { get doctype() { return this === document ? doctype : null; } });
+  const [typeName, publicId, systemId] = (N.doctype() ?? 'html\n\n').split('\n');
+  hide(doctype, { name: typeName, nodeName: typeName, nodeType: 10, publicId, systemId, parentNode: document, ownerDocument: document, childNodes: none, firstChild: null, nextSibling: null, remove() { } });
+  hide(Document.prototype, { get doctype() { return this === document && N.doctype() !== null ? doctype : null; } });
   hide(DocumentType.prototype, { name: '', publicId: '', systemId: '' });
   const Attr = known('Attr', Node);
   hide(Attr.prototype, {

@@ -7,7 +7,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use zelqa_browser::html::Element;
+use zelqa_browser::html::{Doctype, Element};
 use zelqa_browser::web::canvas::Board;
 use zelqa_browser::web::letters::Fonts;
 use zelqa_browser::web::pictures::Pix;
@@ -104,6 +104,9 @@ pub enum Wish {
 
 pub struct Page {
     pub doc: Id,
+    /// What it says it is, and whether it is to be shown as in the old days.
+    pub doctype: Option<Doctype>,
+    pub old_ways: bool,
     /// The functions of the machine's own scripts that it is to call.
     pub hooks: Id,
     /// What nodes are made after, by tag; and the rest.
@@ -204,6 +207,8 @@ impl Page {
     pub fn new(now: f64) -> Self {
         Page {
             doc: NONE,
+            doctype: None,
+            old_ways: false,
             hooks: NONE,
             protos: BTreeMap::new(),
             list_proto: NONE,

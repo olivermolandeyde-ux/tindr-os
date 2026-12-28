@@ -184,7 +184,7 @@
     },
     get domain() { return location.hostname; },
     set domain(v) { },
-    referrer: '', characterSet: 'UTF-8', charset: 'UTF-8', inputEncoding: 'UTF-8', contentType: 'text/html', compatMode: 'CSS1Compat',
+    referrer: '', characterSet: 'UTF-8', charset: 'UTF-8', inputEncoding: 'UTF-8', contentType: 'text/html', get compatMode() { return this === document && N.isOld() ? 'BackCompat' : 'CSS1Compat'; },
     doctype: { name: 'html', nodeType: 10, publicId: '', systemId: '' }, hidden: false, visibilityState: 'visible', designMode: 'off',
     fullscreenElement: null, fullscreenEnabled: false, pictureInPictureEnabled: false, prerendering: false,
     hasFocus() { return true; },
@@ -194,7 +194,7 @@
     get cookie() { const kept = N.cookies(); if (kept !== null) return kept; return [...jar].map(([k, v]) => k ? k + '=' + v : v).join('; '); },
     set cookie(v) { if (!N.takeCookie(String(v))) takeCookie(v); },
     write(...all) {
-      const made = N.read(all.join('')), scripts = made.querySelectorAll('script');
+      const made = N.read(all.join(''), current?.isConnected ? current.parentNode : this.body), scripts = made.querySelectorAll('script');
       if (current && current.isConnected) current.parentNode.insertBefore(made, current.nextSibling);
       else if (this.body) this.body.appendChild(made);
       // Those written this way run in their turn, unlike what `innerHTML` brings.
@@ -225,20 +225,7 @@
   const apart = {};
   // A page of its own, that is not shown: a fragment that does what a document does.
   const detached = markup => {
-    const doc = N.read(markup);
-    let top = doc.querySelector('html');
-    if (!top) {
-      top = N.make(1, 'html');
-      const head = N.make(1, 'head'), body = N.make(1, 'body');
-      for (const n of [...doc.childNodes]) {
-        if (n.localName === 'body') body.append(...n.childNodes);
-        else (/^(title|meta|link|base|style)$/.test(n.localName) && !body.firstChild ? head : body).appendChild(n);
-      }
-      top.append(head, body);
-      doc.replaceChildren(top);
-    }
-    if (!top.querySelector('head')) top.prepend(N.make(1, 'head'));
-    if (!top.querySelector('body')) top.append(N.make(1, 'body'));
+    const doc = N.readPage(markup), top = doc.querySelector('html');
     const all = {};
     for (const name of ['createElement', 'createElementNS', 'createTextNode', 'createComment', 'createDocumentFragment', 'createRange', 'createTreeWalker', 'createNodeIterator', 'importNode', 'adoptNode']) all[name] = (...a) => document[name](...a);
     return hide(doc, {
@@ -310,7 +297,7 @@
     selectNodeContents(n) { this.setStart(n, 0); this.setEnd(n, n.childNodes.length); }
     collapse(start) { if (start) this.setEnd(this.startContainer, this.startOffset); else this.setStart(this.endContainer, this.endOffset); }
     cloneRange() { return Object.assign(new Range(), this); }
-    createContextualFragment(s) { return N.read(String(s)); }
+    createContextualFragment(s) { const n = this.startContainer, el = n.nodeType === 1 ? n : n.parentElement; return N.read(String(s), el?.localName === 'html' ? null : el); }
     #inside() { return this.startContainer === this.endContainer && this.startContainer.nodeType !== 3 ? [...this.startContainer.childNodes].slice(this.startOffset, this.endOffset) : []; }
     deleteContents() {
       const n = this.startContainer;

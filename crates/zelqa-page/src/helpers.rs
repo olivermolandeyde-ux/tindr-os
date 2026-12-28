@@ -6,6 +6,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use zelqa_browser::encodings::{self, Encoding};
 use zelqa_js::{Args, Fault, Id, Kind, NONE, Native, Res, Text, Value, Vm};
 
 use crate::hook;
@@ -413,9 +414,26 @@ const ALL: &[(&str, u32, Native)] = &[
     }),
     ("fromBytes", 1, |vm, a| {
         let all = bytes_of(vm, &vm.arg(a, 0));
-        let all = all.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&all);
-        let text = String::from_utf8_lossy(all);
+        let text = match vm.arg(a, 1) {
+            Value::Str(name) => {
+                let of = encodings::named(&name.read()).unwrap_or(Encoding::Utf8);
+                // What is no letter is not to be read at all, when the page wants that.
+                let strict = vm.truthy(&vm.arg(a, 2)) && of == Encoding::Utf8;
+                if strict && core::str::from_utf8(&all).is_err() {
+                    return Ok(Value::Null);
+                }
+                encodings::read(&all, of)
+            }
+            _ => encodings::read(&all, Encoding::Utf8),
+        };
         Ok(vm.text(&text))
+    }),
+    ("encodingOf", 1, |vm, a| {
+        let name = string_arg(vm, a, 0)?;
+        Ok(match encodings::first_name(&name) {
+            Some(name) => vm.text(name),
+            None => Value::Null,
+        })
     }),
     ("digest", 2, |vm, a| {
         use sha2::Digest;

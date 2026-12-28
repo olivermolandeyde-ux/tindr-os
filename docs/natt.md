@@ -249,3 +249,11 @@ kommandokøen, så vi kan snakke tilbake.
 - Raskere henting: forbindelser brukes om igjen, og sider hentes pakket.
 - TLS 1.2 for eldre tjenere.
 - Det nettsteder lagrer, går ikke tapt når disken er full.
+- CSS: motoren vet hva som er gyldig, og svarer sant på `@supports`.
+- Linjehøyder og linjebryting følger skriftens egne mål. Ikoner fra ikonfonter vises.
+- Oppsettet regner i 1/64 punkt. På 70 ekte sidemaler sto 48 % av elementene der Chromium har
+  dem; nå 99 %. På alle 421 malene: 91 % før den nye HTML-leseren.
+- Tabeller med felles kantlinjer etter standarden.
+- Ny HTML-leser etter standarden: 1830 av 1831 offisielle prøver.
+- Eldre sider i japanske, kinesiske, koreanske, russiske og andre tegnsett kan leses.
+- Hele testsettet (133 på Intel, 135 på ARM) grønt på det som var klart ved midnatt.

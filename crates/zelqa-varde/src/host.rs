@@ -15,6 +15,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use varde_wasm::{Host, Memory, Trap, Value};
+use zelqa_browser::encodings;
 use zelqa_browser::web::letters::SYSTEM;
 use zelqa_fetch::Url;
 use zelqa_fetch::cookies::{Asker, Cookies, With};
@@ -68,32 +69,14 @@ impl WebAnswer {
         found.map_or("", |h| h.1.as_str())
     }
 
-    /// The body as text: UTF-8, or the older Western letters when the answer or the page
-    /// says so, or when it is no UTF-8 and nobody said it was.
+    /// The body as text, in the letters the answer says it is written in, or else the page
+    /// itself. When nobody says it is UTF-8 if it can be, and else the older Western ones.
     pub(crate) fn text(&self) -> String {
         let kind = self.header("content-type").to_ascii_lowercase();
-        let start = &self.body[..self.body.len().min(2048)];
-        let start = String::from_utf8_lossy(start).to_ascii_lowercase();
-        // In the page it counts only where it names its letters, not in a form's list.
-        let says = |name: &str| {
-            let meta = [format!("charset={name}"), format!("charset=\"{name}")];
-            let in_page = !start.contains("accept-charset")
-                && meta.iter().any(|said| start.contains(said.as_str()));
-            kind.contains(name) || (!kind.contains("charset") && in_page)
-        };
-        let old = says("iso-8859-1") || says("windows-1252");
-        match core::str::from_utf8(&self.body) {
-            Ok(text) if !old => String::from(text),
-            Err(_) if old || !says("utf-8") => self
-                .body
-                .iter()
-                .map(|&b| {
-                    let letter = zelqa_browser::html::windows_1252(u32::from(b));
-                    letter.unwrap_or_else(|| char::from(b))
-                })
-                .collect(),
-            Ok(_) => self.body.iter().map(|&b| char::from(b)).collect(),
-            Err(_) => String::from_utf8_lossy(&self.body).into_owned(),
+        let text = encodings::text_of(&kind, &self.body);
+        match kind.contains("application/xhtml+xml") {
+            true => zelqa_browser::html5::as_html(&text),
+            false => text,
         }
     }
 }

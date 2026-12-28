@@ -8,7 +8,7 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use zelqa_browser::html::{self, COMMENT, parse_whole};
+use zelqa_browser::html::{self, COMMENT, OLD_WAYS, Of, parse_inside, parse_whole};
 use zelqa_browser::web::pictures::{self, BOARD};
 use zelqa_browser::web::sheet::{Live, MODAL, POPPED, Selector, live_fits, read_selectors};
 use zelqa_js::{Args, Id, Kind, Marker, NONE, Native, Res, Text, Thing, Value, Vm};
@@ -579,11 +579,24 @@ fn set_text(vm: &mut Vm, id: Id, text: Text) -> Res<()> {
     refill(vm, id, new)
 }
 
-/// What markup stands for, in a fragment of its own.
-fn read_markup(vm: &mut Vm, text: &str, drawn: bool) -> Id {
+/// What markup stands for in the element `inside`, in a fragment of its own.
+fn read_markup(vm: &mut Vm, text: &str, inside: Id) -> Id {
     let made = make(vm, Node::new(FRAGMENT, Rc::from("#document-fragment")));
-    let read = parse_whole(text);
-    plant(vm, made, read.root.children, drawn);
+    let (name, of) = match node(vm, inside) {
+        Some(n) if n.kind == ELEMENT => {
+            let of = match (n.drawn, &*n.tag) {
+                (true, _) => Of::Svg,
+                (_, "math") => Of::Math,
+                _ => Of::Html,
+            };
+            (n.tag.to_ascii_lowercase(), of)
+        }
+        _ => (String::from("body"), Of::Html),
+    };
+    // What stands in these is HTML again.
+    let drawn = of == Of::Svg && !matches!(&*name, "foreignobject" | "desc" | "title");
+    let read = parse_inside(text, &name, of);
+    plant(vm, made, read, drawn);
     // Scripts that come this way are not run.
     let mut left = children(vm, made);
     while let Some(at) = left.pop() {
@@ -1217,12 +1230,16 @@ const HELPERS: &[Do] = &[
             set_text(vm, id, Text::from(text))?;
             return Ok(Value::Undef);
         }
-        let (drawn, inner) = match node(vm, id) {
-            Some(n) if &*n.tag == "template" => (false, n.inner),
-            Some(n) => (n.drawn, NONE),
-            None => (false, NONE),
+        let inner = match node(vm, id) {
+            Some(n) if &*n.tag == "template" => n.inner,
+            _ => NONE,
         };
-        let read = read_markup(vm, &text, drawn);
+        // A shadow is read as what it is the shadow of.
+        let inside = match node(vm, id) {
+            Some(n) if n.kind != ELEMENT => n.parent,
+            _ => id,
+        };
+        let read = read_markup(vm, &text, inside);
         vm.keep(&Value::Obj(read));
         let to = if inner == NONE { id } else { inner };
         let new = children(vm, read);
@@ -1235,9 +1252,28 @@ const HELPERS: &[Do] = &[
     }),
     ("read", 2, |vm, a| {
         let text = string_arg(vm, a, 0)?;
-        let drawn = vm.truthy(&vm.arg(a, 1));
-        Ok(Value::Obj(read_markup(vm, &text, drawn)))
+        let inside = match vm.arg(a, 1) {
+            Value::Obj(inside) => inside,
+            _ => NONE,
+        };
+        Ok(Value::Obj(read_markup(vm, &text, inside)))
     }),
+    // A whole page, in a fragment.
+    ("readPage", 1, |vm, a| {
+        let text = string_arg(vm, a, 0)?;
+        let made = make(vm, Node::new(FRAGMENT, Rc::from("#document-fragment")));
+        plant(vm, made, parse_whole(&text).root.children, false);
+        Ok(Value::Obj(made))
+    }),
+    // What the page says it is, and whether it is shown as in the old days.
+    ("doctype", 0, |vm, _| {
+        let Some(said) = page(vm).doctype.clone() else {
+            return Ok(Value::Null);
+        };
+        let all = [said.name, said.public, said.system].join("\n");
+        Ok(Value::Str(Text::from(all)))
+    }),
+    ("isOld", 0, |vm, _| Ok(Value::Bool(page(vm).old_ways))),
     ("inner", 2, |vm, a| {
         let id = node_arg(vm, a, 0)?;
         if let Value::Obj(new) = vm.arg(a, 1) {
@@ -1357,7 +1393,10 @@ pub fn picture_of(vm: &Vm, id: Id, depth: u32) -> Option<html::Node> {
     }
     match &*n.tag {
         // Nothing of these is drawn, but that they are there may count.
-        "script" | "template" => return Some(html::Node::Element(el)),
+        "script" | "template" | "noscript" => return Some(html::Node::Element(el)),
+        "html" if page_of(vm).old_ways => {
+            el.attrs.push((OLD_WAYS.to_string(), String::new()));
+        }
         "style" if !n.rules.is_empty() => {
             el.children.push(html::Node::Text(n.rules.clone()));
             return Some(html::Node::Element(el));

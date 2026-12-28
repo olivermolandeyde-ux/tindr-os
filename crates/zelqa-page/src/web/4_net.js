@@ -326,8 +326,44 @@
   }
   const bytes = b => b instanceof Uint8Array ? b : b instanceof ArrayBuffer ? new Uint8Array(b) : new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
   class TextDecoder {
-    constructor(name = 'utf-8') { this.encoding = String(name).toLowerCase().replace(/^utf8$/, 'utf-8'); this.fatal = this.ignoreBOM = false; }
-    decode(b) { return b ? N.fromBytes(bytes(b)) : ''; }
+    #left = null; #begun = false; #name; #fatal; #keeps;
+    constructor(name = 'utf-8', o) {
+      this.#name = N.encodingOf(String(name));
+      if (!this.#name) throw new RangeError(`Failed to construct 'TextDecoder': The encoding label provided ('${name}') is invalid.`);
+      this.#fatal = !!o?.fatal; this.#keeps = !!o?.ignoreBOM;
+    }
+    get encoding() { return this.#name; }
+    get fatal() { return this.#fatal; }
+    get ignoreBOM() { return this.#keeps; }
+    decode(b, o) {
+      let all = b ? bytes(b) : new Uint8Array(0);
+      if (this.#left) { const both = new Uint8Array(this.#left.length + all.length); both.set(this.#left); both.set(all, this.#left.length); all = both; this.#left = null; }
+      const more = !!o?.stream;
+      if (more) {
+        // A letter that is only begun waits for the rest of it.
+        let n = 0;
+        if (this.#name === 'utf-8') {
+          for (let i = 1; i < 4 && i <= all.length; i++) {
+            const c = all[all.length - i];
+            if (c >= 0xc0) { if ((c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : 2) > i) n = i; break; }
+            if (c < 0x80) break;
+          }
+        } else if (/^utf-16/.test(this.#name)) n = all.length % 2;
+        else if (/^(shift|gb|big5|euc)/.test(this.#name)) {
+          let i = 0;
+          while (i < all.length) i += all[i] < 0x81 ? 1 : 2;
+          n = i > all.length ? 1 : 0;
+        }
+        if (n) { this.#left = all.slice(all.length - n); all = all.subarray(0, all.length - n); }
+      }
+      // The mark at the start says only what is known already.
+      const marked = this.#name === 'utf-8' && all[0] === 0xef && all[1] === 0xbb && all[2] === 0xbf;
+      const text = N.fromBytes(all, this.#name, this.#fatal);
+      if (text === null) { this.#begun = false; throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid."); }
+      const kept = marked && (this.#keeps || this.#begun) ? '\ufeff' : '';
+      this.#begun = more && (this.#begun || all.length > 0);
+      return kept + text;
+    }
   }
   const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const btoa = s => {
@@ -502,7 +538,12 @@
       this.writable = new WritableStream({ write: v => how.transform ? how.transform(v, c) : c.enqueue(v), close: async () => { if (how.flush) await how.flush(c); c.close(); } });
     }
   }
-  class TextDecoderStream extends TransformStream { constructor() { const d = new TextDecoder(); super({ transform: (v, c) => c.enqueue(d.decode(v)) }); } }
+  class TextDecoderStream extends TransformStream {
+    constructor(name, o) {
+      const d = new TextDecoder(name, o), put = (t, c) => { if (t) c.enqueue(t); };
+      super({ transform: (v, c) => put(d.decode(v, { stream: true }), c), flush: c => put(d.decode(), c) });
+    }
+  }
   class TextEncoderStream extends TransformStream { constructor() { const d = new TextEncoder(); super({ transform: (v, c) => c.enqueue(d.encode(v)) }); } }
 
   // ----- fetching -----

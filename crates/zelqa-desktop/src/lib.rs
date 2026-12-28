@@ -392,14 +392,12 @@ impl BrowserState {
             page: String::new(),
             history: Vec::new(),
             hist_pos: 0,
-            doc: zelqa_browser::html::Document {
-                root: zelqa_browser::html::Element {
-                    key: 0,
-                    tag: String::from("#document"),
-                    attrs: Vec::new(),
-                    children: Vec::new(),
-                },
-            },
+            doc: zelqa_browser::html::Document::of(zelqa_browser::html::Element {
+                key: 0,
+                tag: String::from("#document"),
+                attrs: Vec::new(),
+                children: Vec::new(),
+            }),
             sheet: zelqa_browser::css::Stylesheet::default(),
             form: zelqa_browser::layout::FormState::new(),
             js: None,
@@ -424,14 +422,12 @@ impl BrowserState {
         self.form = zelqa_browser::layout::FormState::new();
         self.js = None;
         let doc = zelqa_browser::html::parse(page.html).unwrap_or_else(|_| {
-            zelqa_browser::html::Document {
-                root: zelqa_browser::html::Element {
-                    key: 0,
-                    tag: String::from("#document"),
-                    attrs: Vec::new(),
-                    children: Vec::new(),
-                },
-            }
+            zelqa_browser::html::Document::of(zelqa_browser::html::Element {
+                key: 0,
+                tag: String::from("#document"),
+                attrs: Vec::new(),
+                children: Vec::new(),
+            })
         });
         self.sheet = zelqa_browser::css::Stylesheet::parse(page.css).unwrap_or_default();
         self.js = zelqa_browser::js::Js::load(&doc, &mut self.form).ok();

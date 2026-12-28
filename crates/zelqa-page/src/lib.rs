@@ -21,7 +21,7 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use zelqa_browser::html::{Element, Node as Read, parse_whole};
+use zelqa_browser::html::{Element, Node as Read, Quirks, parse_whole};
 use zelqa_browser::web::pictures::Pix;
 pub use zelqa_js::Value;
 use zelqa_js::{Fault, Id, NONE, Res, Text, Vm};
@@ -97,7 +97,10 @@ impl Scripts {
         };
         let vm = &mut scripts.vm;
         let doc = page(vm).doc;
-        nodes::plant(vm, doc, parse_whole(markup).root.children, false);
+        let read = parse_whole(markup);
+        page(vm).old_ways = read.quirks == Quirks::Yes;
+        page(vm).doctype = read.doctype;
+        nodes::plant(vm, doc, read.root.children, false);
         complete(vm, doc);
         if inside {
             hook(vm, "framed", &[]).ok()?;

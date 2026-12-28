@@ -175,16 +175,16 @@ impl Joined {
         if rows == 0 || lefts.len() <= columns || tops.len() <= rows {
             return;
         }
-        for c in 0..=columns {
+        for (c, left) in lefts.iter().enumerate().take(columns + 1) {
             let line = |r: usize| self.down[r * (columns + 1) + c];
             for (from, to) in runs(rows, line) {
                 let (line, y) = (line(from), tops[from]);
                 let wide = line.wide * PARTS;
-                let at = (lefts[c] - wide / 2, y, wide, tops[to] - y);
+                let at = (left - wide / 2, y, wide, tops[to] - y);
                 out.push(stroke(line, 3, at));
             }
         }
-        for r in 0..=rows {
+        for (r, top) in tops.iter().enumerate().take(rows + 1) {
             let line = |c: usize| self.over[r * columns + c];
             for (from, to) in runs(columns, line) {
                 let line = line(from);
@@ -197,7 +197,7 @@ impl Joined {
                 };
                 let (left, right) = (lefts[from] - beside(from), lefts[to] + beside(to));
                 let wide = line.wide * PARTS;
-                let at = (left, tops[r] - wide / 2, right - left, wide);
+                let at = (left, top - wide / 2, right - left, wide);
                 out.push(stroke(line, 0, at));
             }
         }

@@ -173,6 +173,13 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 |---|---|---|---|
 | `assets/fonts/noto-color-emoji/NotoColorEmoji.ttf` | Noto Color Emoji by Google, from the npm package `@fontsource/noto-color-emoji` 6.0.1. Unpacked and with only the tables ZELQA reads, contents unchanged; made by `build.py` beside it (`fonttools` and `brotli` on the host). `OFL.txt` sits next to it | SIL Open Font License 1.1 | faces, flags and other coloured signs on web pages |
 
+## html5lib tests
+
+| Path | What | License | Use |
+|---|---|---|---|
+| `crates/zelqa-browser/html5lib/*.dat` | The official collection of pages and the trees they come to, copied unchanged from `html/syntax/parsing/resources` of https://github.com/web-platform-tests/wpt (commit 4ad746aa). `LICENSE.md` sits next to them | 3-Clause BSD | tests of the HTML reader on the host; nothing of it is in the system |
+| `crates/zelqa-browser/src/html5/names.rs` | The names of letters and what they stand for, from the table in § 13.5 of the HTML standard | data of the standard | `&name;` on web pages |
+
 ## Noto for all languages
 
 | Path | What | License | Use |

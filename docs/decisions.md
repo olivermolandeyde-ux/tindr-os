@@ -2905,3 +2905,18 @@ sendes én gang, siden man ikke lenger må vente på en treg side først.
 Hjemmemappa er 4 MB og deles med brukerens egne filer. Hvert nettsted får høyst 1 MB på disken
 og alle til sammen 1,5 MB; de som ikke har skrevet på lengst, går først. I minnet er grensen 5 MB
 som i andre nettlesere.
+
+## 2026-12-28: Oppsettet regner i 1/64 punkt
+Alternativer: (a) beholde hele punkter og bære resten videre fra linje til linje, (b) desimaltall,
+(c) 1/64 punkt i heltall. Valgt (c): like svar på begge maskintyper, og samme steg som andre
+nettlesere, så summer og linjebrudd blir like.
+Endrede prøver, alle kontrollert mot Chromium: størrelsen på felt (177×22), plassen til et bilde på
+en linje (nye linjemål), og `a_table_has_one_frame_and_room_for_the_lines_of_its_rows` (46, ikke 45).
+
+## 2026-12-28: En egen HTML-leser etter standarden
+Den gamle gjettet på manglende slutt-tagger. Alternativer: (a) rette den for hvert funn, (b) skrive
+trebyggingen i standarden helt. Valgt (b), prøvd mot html5lib. Den gamle er igjen bare for de
+innebygde sidene, der feil skal stoppe bygget.
+Prøvesider uten `<!doctype html>` vises nå på gammel måte, som i andre nettlesere. Hjelperne i prøvene
+skriver derfor doctype; ingen krav er senket. Det `<?` begynner, og `<selectedcontent>`, er ikke avgjort
+i standarden ennå og er utenfor.

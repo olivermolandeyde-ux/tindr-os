@@ -556,6 +556,12 @@ impl<'b> Lines<'b> {
         let (mut up, mut down) = (0, 0);
         let mut seen = false;
         let middle = |look: &Look| in_parts(look.middle());
+        // In the old days a line with nothing but pictures was no higher than they are.
+        let words = row.iter().any(|p| matches!(p, Put::Word { .. }));
+        let least = |look: &Look| match look.old && !words {
+            true => (0, 0),
+            false => halves(look),
+        };
         // What stands at the top or the bottom of the line only makes it high enough.
         let mut tall = 0;
         for put in &row {
@@ -569,7 +575,7 @@ impl<'b> Lines<'b> {
                     if hangs(frag) != Hang::Line && hangs(frag) != Hang::Middle {
                         tall = tall.max(whole);
                         if !core::mem::replace(&mut seen, true) {
-                            (up, down) = halves(&self.look);
+                            (up, down) = least(&self.look);
                         }
                         continue;
                     }
@@ -579,7 +585,7 @@ impl<'b> Lines<'b> {
                 _ => continue,
             };
             if !core::mem::replace(&mut seen, true) {
-                (up, down) = halves(&self.look);
+                (up, down) = least(&self.look);
             }
             up = up.max(over);
             down = down.max(under);
@@ -591,7 +597,7 @@ impl<'b> Lines<'b> {
                 _ => None,
             });
             for b in opened.chain(self.spans.iter().map(|s| s.0)) {
-                let (over, under) = halves(&b.look);
+                let (over, under) = least(&b.look);
                 up = up.max(over + b.look.raised * PARTS);
                 down = down.max(under - b.look.raised * PARTS);
             }

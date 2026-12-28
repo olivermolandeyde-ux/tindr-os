@@ -178,8 +178,7 @@ impl Fields {
         }
         let el = dom.nodes[at].el;
         if el.tag == "textarea" {
-            let said = el.text();
-            said.strip_prefix('\n').unwrap_or(&said).to_string()
+            el.text()
         } else {
             // One the page gives no value has that a browser would start it with.
             let start = match kind_of(el).as_str() {

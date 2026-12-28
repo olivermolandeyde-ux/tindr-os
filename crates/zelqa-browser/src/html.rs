@@ -7,8 +7,12 @@
 //! are bounded, and truncated or broken markup yields an error instead of a
 //! panic.
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
+
+pub use crate::html5::{Doctype, Of, Quirks};
+use crate::html5::{Limits, Way, read, read_inside};
 
 /// Maximum element nesting depth.
 pub const MAX_DEPTH: usize = 64;
@@ -20,15 +24,13 @@ pub const MAX_ATTRS: usize = 32;
 pub const MAX_NAME: usize = 32;
 /// Maximum length of an attribute value or text chunk.
 pub const MAX_TEXT: usize = 16_384;
-/// Maximum length of one `<style>` of a page.
-const MAX_STYLE: usize = 1 << 20;
 /// How deep [`parse_page`] nests. The layout takes two steps for each level, so this is
 /// less than half of what it follows, and nothing is lost.
 const MAX_PAGE_DEPTH: usize = 100;
 /// The most nodes [`parse_page`] keeps of a page.
 pub const MAX_PAGE_NODES: usize = 50_000;
-/// The longest outline of a drawing that is kept.
-const MAX_OUTLINE: usize = 1 << 20;
+/// The most of one that scripts have hold of.
+const MAX_WHOLE_NODES: usize = 400_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HtmlError {
@@ -178,9 +180,21 @@ impl Element {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Document {
     pub root: Element,
+    /// Whether the page is to be shown as in the old days.
+    pub quirks: Quirks,
+    pub doctype: Option<Doctype>,
 }
 
 impl Document {
+    /// With nothing said of how it is to be read.
+    pub fn of(root: Element) -> Self {
+        Document {
+            root,
+            quirks: Quirks::No,
+            doctype: None,
+        }
+    }
+
     pub fn body(&self) -> Option<&Element> {
         self.root.find_tag("body")
     }
@@ -214,144 +228,85 @@ fn is_space(b: u8) -> bool {
 /// Parses an HTML document. Unknown tags are kept as elements; malformed
 /// nesting is closed at the end of its parent.
 pub fn parse(input: &str) -> Result<Document, HtmlError> {
-    build(input, false, false)
+    build(input)
 }
 
 /// What comments are kept as, for scripts to find: an element with this name, whose first
 /// attribute says what is in it.
 pub const COMMENT: &str = "!--";
 
+/// The attribute of an `<html>` whose page is to be shown as in the old days.
+pub const OLD_WAYS: &str = "!old";
+
 /// As [`parse_page`], with all that scripts ask of a page: themselves, comments, and what
 /// is too long to be drawn.
 pub fn parse_whole(input: &str) -> Document {
-    let input = input.replace("\r\n", "\n").replace('\r', "\n");
-    let mut doc = build(&input, true, true).unwrap_or_else(|_| Document {
+    page(input, true, MAX_WHOLE_NODES, MAX_PAGE_DEPTH)
+}
+
+/// As [`parse_whole`], for a part of a page that is to stand in an element `name`.
+pub fn parse_inside(input: &str, name: &str, of: Of) -> Vec<Node> {
+    let way = Way {
+        scripts: true,
+        limits: Limits {
+            nodes: MAX_WHOLE_NODES,
+            depth: MAX_PAGE_DEPTH,
+        },
+    };
+    read_inside(&one_way(input), name, of, way)
+}
+
+/// Lines end in one way, however they were written (the input stream of HTML).
+fn one_way(input: &str) -> Cow<'_, str> {
+    match input.contains('\r') {
+        true => Cow::Owned(input.replace("\r\n", "\n").replace('\r', "\n")),
+        false => Cow::Borrowed(input),
+    }
+}
+
+fn page(input: &str, scripts: bool, nodes: usize, depth: usize) -> Document {
+    let limits = Limits { nodes, depth };
+    let read = read(&one_way(input), Way { scripts, limits });
+    Document {
         root: Element {
             key: 0,
             tag: String::from("#document"),
             attrs: Vec::new(),
-            children: Vec::new(),
+            children: read.nodes,
         },
-    });
-    group_rows(&mut doc.root);
-    doc
-}
-
-/// Rows written right in a table stand in a `<tbody>`, which scripts look for, and a line
-/// that ends right where the words of a field begin is not one of them.
-fn group_rows(el: &mut Element) {
-    if el.tag == "textarea"
-        && let Some(Node::Text(text)) = el.children.first_mut()
-        && text.starts_with('\n')
-    {
-        text.remove(0);
-    }
-    let is = |n: &Node, tag: &str| matches!(n, Node::Element(e) if e.tag == tag);
-    if el.tag == "table" && el.children.iter().any(|n| is(n, "tr")) {
-        let mut out: Vec<Node> = Vec::new();
-        let mut open = false;
-        for n in core::mem::take(&mut el.children) {
-            let row = is(&n, "tr");
-            if row && !open {
-                out.push(Node::Element(Element {
-                    key: 0,
-                    tag: String::from("tbody"),
-                    attrs: Vec::new(),
-                    children: Vec::new(),
-                }));
-            }
-            // What is no element stays with the rows before it.
-            open = row || (open && !matches!(n, Node::Element(_)));
-            match out.last_mut() {
-                Some(Node::Element(body)) if open => body.children.push(n),
-                _ => out.push(n),
-            }
-        }
-        el.children = out;
-    }
-    for n in &mut el.children {
-        if let Node::Element(e) = n {
-            group_rows(e);
-        }
+        quirks: read.quirks,
+        doctype: read.doctype,
     }
 }
 
 /// Parses a page as it is found out in the world. It never gives up: what is too big is
 /// cut or left out, scripts are dropped, and what is broken is read as well as it can be.
 pub fn parse_page(input: &str) -> Document {
-    // Lines end in one way, however they were written (the input stream of HTML).
-    let lines;
-    let input = match input.contains('\r') {
-        true => {
-            lines = input.replace("\r\n", "\n").replace('\r', "\n");
-            lines.as_str()
-        }
-        false => input,
-    };
-    build(input, true, false).unwrap_or_else(|_| Document {
-        root: Element {
-            key: 0,
-            tag: String::from("#document"),
-            attrs: Vec::new(),
-            children: Vec::new(),
-        },
-    })
+    let mut doc = page(input, false, MAX_PAGE_NODES, MAX_PAGE_DEPTH);
+    bare(&mut doc.root);
+    // Rules reach it by this, as nothing else of the document does.
+    if doc.quirks == Quirks::Yes
+        && let Some(html) = doc.root.find_tag_mut("html")
+    {
+        html.attrs.push((String::from(OLD_WAYS), String::new()));
+    }
+    doc
 }
 
-/// The longest value of an attribute that is kept: outlines of drawings, and pictures
-/// written out in the page, are long.
-fn longest(key: &str, lenient: bool, value: &str) -> usize {
-    // Pictures written out in the page are long as well.
-    let written = key == "src" && value.starts_with("data:");
-    if lenient && (matches!(key, "d" | "points" | "value" | "style") || written) {
-        MAX_OUTLINE
-    } else {
-        MAX_TEXT
+/// Takes away what is only for scripts.
+fn bare(el: &mut Element) {
+    el.children
+        .retain(|n| !matches!(n, Node::Element(e) if e.tag == COMMENT));
+    for child in &mut el.children {
+        if let Node::Element(inner) = child {
+            match &*inner.tag {
+                // They are never run here, but that there are some counts.
+                "script" => inner.children.clear(),
+                _ => bare(inner),
+            }
+        }
     }
 }
-
-/// Elements that cannot stand inside a paragraph, and so end one.
-const ENDS_P: &[&str] = &[
-    "address",
-    "article",
-    "aside",
-    "blockquote",
-    "div",
-    "dl",
-    "fieldset",
-    "figure",
-    "footer",
-    "form",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "header",
-    "hr",
-    "main",
-    "nav",
-    "ol",
-    "p",
-    "pre",
-    "section",
-    "table",
-    "ul",
-    "li",
-    "dt",
-    "dd",
-];
-
-/// Elements that only mark words, which pages often end in another order than they began.
-const MARKS: &[&str] = &[
-    "a", "b", "big", "code", "em", "font", "i", "s", "small", "strike", "strong", "tt", "u",
-];
-
-/// What may stand in `<head>`; anything else ends it, whether it was said or not.
-const HEAD: &[&str] = &[
-    "base", "link", "meta", "noscript", "script", "style", "template", "title",
-];
 
 /// The letter a number from 128 to 159 stands for in the old Western set, which is what
 /// pages mean by it.
@@ -360,648 +315,236 @@ pub fn windows_1252(code: u32) -> Option<char> {
     HIGH.chars().nth(code.checked_sub(128)? as usize)
 }
 
-/// Ends what a new `tag` ends without saying so: a paragraph before a block, a list item,
-/// row or cell before the next one.
-fn close_implied(stack: &mut Vec<Element>, root: &mut Element, tag: &str) {
-    let (ends, within): (&[&str], &[&str]) = match tag {
-        "li" => (&["li"], &["ul", "ol"]),
-        "dt" | "dd" => (&["dt", "dd"], &["dl"]),
-        "tr" => (&["tr"], &["table", "thead", "tbody", "tfoot"]),
-        "td" | "th" => (&["td", "th"], &["tr", "table"]),
-        "thead" | "tbody" | "tfoot" => (&["thead", "tbody", "tfoot", "tr"], &["table"]),
-        "option" => (&["option"], &["select"]),
-        _ => (&[], &[]),
-    };
-    let mut from = stack.len();
-    for (at, el) in stack.iter().enumerate().rev() {
-        if within.contains(&el.tag.as_str()) {
-            break;
-        }
-        if ends.contains(&el.tag.as_str()) {
-            from = at;
-            // A row may be open in a part of the table.
-            if el.tag != "tr" || tag == "tr" {
-                break;
-            }
-        }
-    }
-    // An open paragraph above that, with only words and inline elements in between.
-    if ENDS_P.contains(&tag) {
-        let block = |el: &Element| ENDS_P.contains(&el.tag.as_str()) || el.tag == "td";
-        if let Some(at) = stack.iter().rposition(block)
-            && stack[at].tag == "p"
-        {
-            from = from.min(at);
-        }
-    }
-    if !HEAD.contains(&tag)
-        && tag != "head"
-        && let Some(at) = stack.iter().position(|el| el.tag == "head")
-    {
-        from = from.min(at);
-    }
-    while stack.len() > from {
-        let Some(el) = stack.pop() else {
-            break;
-        };
-        match stack.last_mut() {
-            Some(parent) => parent.children.push(Node::Element(el)),
-            None => root.children.push(Node::Element(el)),
-        }
-    }
-}
-
-/// The longest beginning of `text` that is at most `max` bytes of whole letters.
-fn cut(text: &str, max: usize) -> &str {
-    let mut end = text.len().min(max);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 /// Where `close` begins in `rest`, however its letters are written.
 fn find_close(rest: &str, close: &str) -> Option<usize> {
     let (r, c) = (rest.as_bytes(), close.as_bytes());
     r.windows(c.len()).position(|w| w.eq_ignore_ascii_case(c))
 }
 
-fn build(input: &str, lenient: bool, whole: bool) -> Result<Document, HtmlError> {
-    let (most_attrs, most_name, most_text) = match whole {
-        true => (512, 256, usize::MAX),
-        false => (MAX_ATTRS, MAX_NAME, MAX_TEXT),
-    };
-    let longest = |key: &str, lenient: bool, value: &str| match whole {
-        true => MAX_STYLE * 4,
-        false => longest(key, lenient, value),
-    };
-    let most_nodes = if lenient { MAX_PAGE_NODES } else { MAX_NODES };
-    let bytes = input.as_bytes();
-    let mut i = 0usize;
-    let mut root = Element {
-        key: 0,
-        tag: String::from("#document"),
-        attrs: Vec::new(),
-        children: Vec::new(),
-    };
-    // Stack of open elements; root is the bottom entry.
-    let mut stack: Vec<Element> = Vec::new();
-    let mut nodes = 1usize;
+/// The tree as it is being made: what is open, the innermost last.
+struct Open {
+    root: Element,
+    stack: Vec<Element>,
+    nodes: usize,
+}
 
-    let push_child = |stack: &mut Vec<Element>,
-                      root: &mut Element,
-                      node: Node,
-                      nodes: &mut usize|
-     -> Result<(), HtmlError> {
-        *nodes += 1;
-        if *nodes > most_nodes {
+impl Open {
+    fn push(&mut self, node: Node) -> Result<(), HtmlError> {
+        self.nodes += 1;
+        if self.nodes > MAX_NODES {
             return Err(HtmlError::TooManyNodes);
         }
-        if let Some(top) = stack.last_mut() {
-            top.children.push(node);
-        } else {
-            root.children.push(node);
-        }
+        self.stack
+            .last_mut()
+            .unwrap_or(&mut self.root)
+            .children
+            .push(node);
         Ok(())
-    };
+    }
 
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            if input[i..].starts_with("<!--") {
-                // From the second letter on: `<!-->` is a whole comment.
-                let Some(end) = input[i + 2..].find("-->") else {
-                    if lenient {
-                        break;
-                    }
-                    return Err(HtmlError::Truncated);
-                };
-                if whole {
-                    let said = input[i + 2..i + 2 + end].strip_prefix("--").unwrap_or("");
-                    let comment = Element {
-                        key: 0,
-                        tag: String::from(COMMENT),
-                        attrs: Vec::from([(String::new(), String::from(said))]),
-                        children: Vec::new(),
-                    };
-                    let node = Node::Element(comment);
-                    if push_child(&mut stack, &mut root, node, &mut nodes).is_err() {
-                        break;
-                    }
-                }
-                i += 2 + end + 3;
-                continue;
-            }
-            let next = bytes.get(i + 1).copied();
-            if next == Some(b'!') || next == Some(b'?') {
-                let Some(end) = input[i..].find('>') else {
-                    if lenient {
-                        break;
-                    }
-                    return Err(HtmlError::Truncated);
-                };
-                i += end + 1;
-                continue;
-            }
-            if next == Some(b'/') {
-                let Some(end) = input[i..].find('>') else {
-                    if lenient {
-                        break;
-                    }
-                    return Err(HtmlError::Truncated);
-                };
-                let name = input[i + 2..i + end].trim().to_ascii_lowercase();
-                if (name.is_empty() || name.len() > MAX_NAME) && !lenient {
-                    return Err(HtmlError::BadName);
-                }
-                i += end + 1;
-                // Close the nearest matching open element, if any.
-                if let Some(pos) = stack.iter().rposition(|el| el.tag == name) {
-                    // What marks words goes on after the end of another it was begun in.
-                    let marks = |el: &Element| MARKS.contains(&el.tag.as_str());
-                    let mut again = Vec::new();
-                    if lenient && stack[pos..].iter().all(marks) {
-                        again.extend(stack[pos + 1..].iter().map(|el| Element {
-                            key: 0,
-                            tag: el.tag.clone(),
-                            attrs: el.attrs.clone(),
-                            children: Vec::new(),
-                        }));
-                    }
-                    while stack.len() > pos {
-                        let el = stack.pop().unwrap();
-                        if let Some(parent) = stack.last_mut() {
-                            parent.children.push(Node::Element(el));
-                        } else {
-                            root.children.push(Node::Element(el));
-                        }
-                    }
-                    nodes += again.len();
-                    stack.append(&mut again);
-                } else if name == "p" && lenient {
-                    // The end of one that is not open is an empty one.
-                    let empty = Element {
-                        key: 0,
-                        tag: name,
-                        attrs: Vec::new(),
-                        children: Vec::new(),
-                    };
-                    let done = push_child(&mut stack, &mut root, Node::Element(empty), &mut nodes);
-                    if done.is_err() {
-                        break;
-                    }
-                }
-                continue;
-            }
-            // Opening tag.
-            let name_start = i + 1;
-            let mut j = name_start;
-            while j < bytes.len() && is_name_char(bytes[j]) {
-                j += 1;
-            }
-            if j == name_start || j - name_start > most_name {
-                if !lenient {
-                    return Err(HtmlError::BadName);
-                }
-                // A `<` that begins nothing is a letter like any other.
-                push_child(
-                    &mut stack,
-                    &mut root,
-                    Node::Text(String::from("<")),
-                    &mut nodes,
-                )
-                .ok();
-                i += 1;
-                continue;
-            }
-            let tag = input[name_start..j].to_ascii_lowercase();
-            i = j;
-            let mut attrs: Vec<(String, String)> = Vec::new();
-            let mut self_close = false;
-            loop {
-                while i < bytes.len() && is_space(bytes[i]) {
-                    i += 1;
-                }
-                if i >= bytes.len() {
-                    if lenient {
-                        break;
-                    }
-                    return Err(HtmlError::Truncated);
-                }
-                if bytes[i] == b'>' {
-                    i += 1;
-                    break;
-                }
-                if bytes[i] == b'/' {
-                    if bytes.get(i + 1) == Some(&b'>') {
-                        self_close = true;
-                        i += 2;
-                        break;
-                    }
-                    i += 1;
-                    continue;
-                }
-                let start = i;
-                // Out in the world a name goes on to what ends it: `@click`, `:class`, `[x]`
-                // and `hidden$` are names that pages find their own meaning in.
-                let ends = |b: u8| is_space(b) || matches!(b, b'/' | b'>' | b'=');
-                while i < bytes.len()
-                    && if lenient {
-                        !ends(bytes[i])
-                    } else {
-                        is_name_char(bytes[i])
-                    }
-                {
-                    i += 1;
-                }
-                if i == start || i - start > most_name {
-                    if !lenient {
-                        return Err(HtmlError::BadName);
-                    }
-                    // Past what is no name: at least one byte, so that it ends.
-                    i = i.max(start + 1);
-                    while i < bytes.len() && !is_space(bytes[i]) && bytes[i] != b'>' {
-                        i += 1;
-                    }
-                    continue;
-                }
-                let key = input[start..i].to_ascii_lowercase();
-                while i < bytes.len() && is_space(bytes[i]) {
-                    i += 1;
-                }
-                let mut value = String::new();
-                if i < bytes.len() && bytes[i] == b'=' {
-                    i += 1;
-                    while i < bytes.len() && is_space(bytes[i]) {
-                        i += 1;
-                    }
-                    if i >= bytes.len() {
-                        if lenient {
-                            break;
-                        }
-                        return Err(HtmlError::Truncated);
-                    }
-                    if bytes[i] == b'"' || bytes[i] == b'\'' {
-                        let quote = bytes[i];
-                        i += 1;
-                        let vstart = i;
-                        while i < bytes.len() && bytes[i] != quote {
-                            i += 1;
-                        }
-                        if i >= bytes.len() {
-                            if lenient {
-                                break;
-                            }
-                            return Err(HtmlError::UnterminatedQuote);
-                        }
-                        if i - vstart <= longest(&key, lenient, &input[vstart..i]) {
-                            value = decode_at_most(
-                                &input[vstart..i],
-                                longest(&key, lenient, &input[vstart..i]) * 2,
-                            )?;
-                        } else if !lenient {
-                            return Err(HtmlError::TooLong);
-                        }
-                        i += 1;
-                    } else {
-                        let vstart = i;
-                        // A `/` belongs to the value: `href=/a` and `http://`.
-                        while i < bytes.len() && !is_space(bytes[i]) && bytes[i] != b'>' {
-                            i += 1;
-                        }
-                        if i - vstart <= longest(&key, lenient, &input[vstart..i]) {
-                            value = decode_at_most(
-                                &input[vstart..i],
-                                longest(&key, lenient, &input[vstart..i]) * 2,
-                            )?;
-                        } else if !lenient {
-                            return Err(HtmlError::TooLong);
-                        }
-                    }
-                }
-                if attrs.len() >= most_attrs {
-                    if lenient {
-                        continue;
-                    }
-                    return Err(HtmlError::TooLong);
-                }
-                if !attrs.iter().any(|(k, _)| *k == key) {
-                    attrs.push((key, value));
-                }
-            }
-            close_implied(&mut stack, &mut root, &tag);
-            // All that follows is text, as it stands: there is no end tag.
-            if tag == "plaintext" {
-                let mut pre = Element {
-                    key: 0,
-                    tag: String::from("pre"),
-                    attrs: Vec::new(),
-                    children: Vec::new(),
-                };
-                let mut rest = &input[i..];
-                while !rest.is_empty() && nodes < most_nodes {
-                    let piece = cut(rest, MAX_TEXT);
-                    rest = &rest[piece.len()..];
-                    pre.children.push(Node::Text(String::from(piece)));
-                    nodes += 1;
-                }
-                match push_child(&mut stack, &mut root, Node::Element(pre), &mut nodes) {
-                    Err(_) if lenient => break,
-                    done => done?,
-                }
+    /// Ends all from `at` on.
+    fn close(&mut self, at: usize) {
+        while self.stack.len() > at {
+            let Some(el) = self.stack.pop() else {
                 break;
-            }
-            // What is in a text area is text, tags and all.
-            let area = lenient && tag == "textarea";
-            let raw = is_raw(&tag) || area;
-            let void = is_void(&tag);
-            let element = Element {
-                key: 0,
-                tag: tag.clone(),
-                attrs,
-                children: Vec::new(),
             };
-            if void || self_close {
-                match push_child(&mut stack, &mut root, Node::Element(element), &mut nodes) {
-                    Err(_) if lenient => break,
-                    done => done?,
-                }
-                continue;
-            }
-            if raw {
-                // Raw text runs until the matching closing tag.
-                let close = {
-                    let mut pat = String::from("</");
-                    pat.push_str(&tag);
-                    pat
-                };
-                let end = match find_close(&input[i..], &close) {
-                    Some(end) => end,
-                    None if lenient => input.len() - i,
-                    None => return Err(HtmlError::Truncated),
-                };
-                let mut text = &input[i..i + end];
-                if whole {
-                } else if lenient {
-                    // Scripts are never run here, so there is no reason to keep them.
-                    text = if tag == "script" {
-                        ""
-                    } else {
-                        cut(text, MAX_STYLE)
-                    };
-                } else if text.len() > MAX_TEXT {
-                    return Err(HtmlError::TooLong);
-                }
-                let mut element = element;
-                if !text.is_empty() {
-                    // Unlike that of scripts, the text of an area may name signs.
-                    let read = area.then(|| decode_at_most(text, 2 * MAX_STYLE).ok());
-                    let text = read.flatten().unwrap_or_else(|| String::from(text));
-                    element.children.push(Node::Text(text));
-                }
-                i = (i + end + close.len()).min(input.len());
-                if bytes.get(i) == Some(&b'>') {
-                    i += 1;
-                }
-                match push_child(&mut stack, &mut root, Node::Element(element), &mut nodes) {
-                    Err(_) if lenient => break,
-                    done => done?,
-                }
-                continue;
-            }
-            let deepest = if lenient { MAX_PAGE_DEPTH } else { MAX_DEPTH };
-            if stack.len() + 1 > deepest {
-                if !lenient {
-                    return Err(HtmlError::TooDeep);
-                }
-                // Deeper than we follow: what is inside stands beside it instead.
-                match push_child(&mut stack, &mut root, Node::Element(element), &mut nodes) {
-                    Err(_) => break,
-                    Ok(()) => continue,
-                }
-            }
-            // A page's elements count towards its limit too, not only its words.
-            if lenient {
-                nodes += 1;
-                if nodes > most_nodes {
-                    break;
-                }
-            }
-            stack.push(element);
-        } else {
-            // Text until the next '<'.
-            let start = i;
+            let parent = self.stack.last_mut().unwrap_or(&mut self.root);
+            parent.children.push(Node::Element(el));
+        }
+    }
+}
+
+/// Ends what a new `tag` ends without saying so: a list item, row or cell before the next
+/// one, and a paragraph before a block.
+fn close_implied(tree: &mut Open, tag: &str) {
+    let (ends, within): (&[&str], &[&str]) = match tag {
+        "li" => (&["li"], &["ul", "ol"]),
+        "dt" | "dd" => (&["dt", "dd"], &["dl"]),
+        "tr" => (&["tr"], &["table"]),
+        "td" | "th" => (&["td", "th"], &["tr", "table"]),
+        "option" => (&["option"], &["select"]),
+        "p" | "div" | "ul" | "ol" | "table" | "h1" | "h2" | "h3" | "pre" | "form" => {
+            (&["p"], &["div", "td", "li", "form", "section"])
+        }
+        _ => return,
+    };
+    let is = |all: &[&str], el: &Element| all.contains(&el.tag.as_str());
+    let from = tree.stack.iter().rposition(|el| is(within, el));
+    let from = from.map_or(0, |n| n + 1);
+    if let Some(at) = tree.stack[from..].iter().position(|el| is(ends, el)) {
+        tree.close(from + at);
+    }
+}
+
+type Attributes = Vec<(String, String)>;
+
+/// The attributes of a tag from `i` on, whether it ends in `/>`, and where that is.
+fn attributes(input: &str, mut i: usize) -> Result<(Attributes, bool, usize), HtmlError> {
+    let bytes = input.as_bytes();
+    let mut attrs = Attributes::new();
+    loop {
+        while i < bytes.len() && is_space(bytes[i]) {
             i += 1;
-            while i < bytes.len() && bytes[i] != b'<' {
+        }
+        match bytes.get(i) {
+            None => return Err(HtmlError::Truncated),
+            Some(b'>') => return Ok((attrs, false, i + 1)),
+            Some(b'/') if bytes.get(i + 1) == Some(&b'>') => return Ok((attrs, true, i + 2)),
+            Some(b'/') => {
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let start = i;
+        while i < bytes.len() && is_name_char(bytes[i]) {
+            i += 1;
+        }
+        if i == start || i - start > MAX_NAME {
+            return Err(HtmlError::BadName);
+        }
+        let key = input[start..i].to_ascii_lowercase();
+        while i < bytes.len() && is_space(bytes[i]) {
+            i += 1;
+        }
+        let mut value = "";
+        if bytes.get(i) == Some(&b'=') {
+            i += 1;
+            while i < bytes.len() && is_space(bytes[i]) {
                 i += 1;
             }
-            let mut rest = &input[start..i];
-            if rest.len() > MAX_TEXT && !lenient {
-                return Err(HtmlError::TooLong);
-            }
-            // Words straight in an unclosed `<head>` end it too.
-            if stack.last().is_some_and(|el| el.tag == "head") && !rest.trim().is_empty() {
-                close_implied(&mut stack, &mut root, "p");
-            }
-            // A very long text is kept as several pieces, divided between words.
-            while !rest.is_empty() {
-                let mut piece = cut(rest, most_text);
-                if piece.len() < rest.len()
-                    && let Some(space) = piece.rfind(char::is_whitespace)
-                    && space > 0
-                {
-                    piece = &piece[..space];
-                }
-                rest = &rest[piece.len()..];
-                let text = decode_entities(piece)?;
-                if !text.is_empty() {
-                    match push_child(&mut stack, &mut root, Node::Text(text), &mut nodes) {
-                        Err(_) if lenient => break,
-                        done => done?,
-                    }
-                }
-            }
-        }
-    }
-    // Close any elements left open at the end.
-    while let Some(el) = stack.pop() {
-        if let Some(parent) = stack.last_mut() {
-            parent.children.push(Node::Element(el));
-        } else {
-            root.children.push(Node::Element(el));
-        }
-    }
-    Ok(Document { root })
-}
-
-/// Decodes the HTML entities the browser supports. Unknown entities are kept
-/// verbatim; stray ampersands are literal.
-pub fn decode_entities(text: &str) -> Result<String, HtmlError> {
-    decode_at_most(text, MAX_TEXT * 2)
-}
-
-/// As [`decode_entities`], to at most `most` bytes.
-fn decode_at_most(text: &str, most: usize) -> Result<String, HtmlError> {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(pos) = rest.find('&') {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + 1..];
-        let semi = after.find(';').filter(|&semi| semi <= 12);
-        // The oldest names are read without their `;` too, when no letter follows.
-        let bare = [
-            ("nbsp", "\u{a0}"),
-            ("amp", "&"),
-            ("copy", "©"),
-            ("quot", "\""),
-        ]
-        .into_iter()
-        .find(|(name, _)| {
-            after.strip_prefix(name).is_some_and(|next| {
-                !next.starts_with(|c: char| c.is_ascii_alphanumeric() || c == ';' || c == '=')
-            })
-        });
-        if let Some((name, ch)) = bare {
-            out.push_str(ch);
-            rest = &after[name.len()..];
-            continue;
-        }
-        let Some(semi) = semi else {
-            out.push('&');
-            rest = after;
-            continue;
-        };
-        let name = &after[..semi];
-        let replacement = match name {
-            "amp" => Some("&"),
-            "lt" => Some("<"),
-            "gt" => Some(">"),
-            "quot" => Some("\""),
-            "apos" => Some("'"),
-            // Stays a space that neither breaks nor runs together with others.
-            "nbsp" => Some("\u{a0}"),
-            // Where a word may be divided: seen only when it is.
-            "shy" => Some("\u{ad}"),
-            "times" => Some("×"),
-            "divide" => Some("÷"),
-            "rarr" => Some("→"),
-            "larr" => Some("←"),
-            "euro" => Some("€"),
-            "pound" => Some("£"),
-            "trade" => Some("™"),
-            "reg" => Some("®"),
-            "deg" => Some("°"),
-            "plusmn" => Some("±"),
-            "sect" => Some("§"),
-            "frac12" => Some("½"),
-            "ouml" => Some("ö"),
-            "Ouml" => Some("Ö"),
-            "auml" => Some("ä"),
-            "Auml" => Some("Ä"),
-            "uuml" => Some("ü"),
-            "Uuml" => Some("Ü"),
-            "egrave" => Some("è"),
-            "agrave" => Some("à"),
-            "ccedil" => Some("ç"),
-            "aacute" => Some("á"),
-            "iacute" => Some("í"),
-            "oacute" => Some("ó"),
-            "uacute" => Some("ú"),
-            "Eacute" => Some("É"),
-            "acirc" => Some("â"),
-            "ecirc" => Some("ê"),
-            "icirc" => Some("î"),
-            "ocirc" => Some("ô"),
-            "ucirc" => Some("û"),
-            "ntilde" => Some("ñ"),
-            "szlig" => Some("ß"),
-            "thinsp" | "ensp" | "emsp" => Some(" "),
-            "hearts" => Some("♥"),
-            "lsaquo" => Some("‹"),
-            "rsaquo" => Some("›"),
-            "uarr" => Some("↑"),
-            "darr" => Some("↓"),
-            "sbquo" => Some("‚"),
-            "bdquo" => Some("„"),
-            "prime" => Some("′"),
-            "cent" => Some("¢"),
-            "yen" => Some("¥"),
-            "frac14" => Some("¼"),
-            "frac34" => Some("¾"),
-            "sup2" => Some("²"),
-            "sup3" => Some("³"),
-            "micro" => Some("µ"),
-            "iquest" => Some("¿"),
-            "ordm" => Some("º"),
-            "frasl" => Some("⁄"),
-            "sup1" => Some("¹"),
-            "igrave" => Some("ì"),
-            "ograve" => Some("ò"),
-            "ugrave" => Some("ù"),
-            "atilde" => Some("ã"),
-            "otilde" => Some("õ"),
-            "iuml" => Some("ï"),
-            "euml" => Some("ë"),
-            "aring" => Some("å"),
-            "Aring" => Some("Å"),
-            "oslash" => Some("ø"),
-            "Oslash" => Some("Ø"),
-            "aelig" => Some("æ"),
-            "AElig" => Some("Æ"),
-            "mdash" => Some("—"),
-            "ndash" => Some("–"),
-            "hellip" => Some("…"),
-            "copy" => Some("©"),
-            "laquo" => Some("«"),
-            "raquo" => Some("»"),
-            "ldquo" => Some("“"),
-            "rdquo" => Some("”"),
-            "lsquo" => Some("‘"),
-            "rsquo" => Some("’"),
-            "middot" => Some("·"),
-            "bull" => Some("•"),
-            "eacute" => Some("é"),
-            _ => None,
-        };
-        if let Some(ch) = replacement {
-            out.push_str(ch);
-            rest = &after[semi + 1..];
-        } else if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
-            if let Ok(code) = u32::from_str_radix(hex, 16)
-                && let Some(ch) = windows_1252(code).or_else(|| char::from_u32(code))
-            {
-                out.push(ch);
-                rest = &after[semi + 1..];
+            let Some(&first) = bytes.get(i) else {
+                return Err(HtmlError::Truncated);
+            };
+            if matches!(first, b'"' | b'\'') {
+                let inner = &input[i + 1..];
+                let end = inner.find(first as char);
+                let end = end.ok_or(HtmlError::UnterminatedQuote)?;
+                value = &inner[..end];
+                i += end + 2;
             } else {
-                out.push('&');
-                rest = after;
+                let start = i;
+                // A `/` belongs to the value: `href=/a` and `http://`.
+                while i < bytes.len() && !is_space(bytes[i]) && bytes[i] != b'>' {
+                    i += 1;
+                }
+                value = &input[start..i];
             }
-        } else if let Some(dec) = name.strip_prefix('#') {
-            if let Ok(code) = dec.parse::<u32>()
-                && let Some(ch) = windows_1252(code).or_else(|| char::from_u32(code))
-            {
-                out.push(ch);
-                rest = &after[semi + 1..];
-            } else {
-                out.push('&');
-                rest = after;
-            }
-        } else {
-            out.push('&');
-            rest = after;
         }
-        if out.len() > most {
+        if value.len() > MAX_TEXT || attrs.len() >= MAX_ATTRS {
             return Err(HtmlError::TooLong);
         }
+        if !attrs.iter().any(|(own, _)| *own == key) {
+            attrs.push((key, decode_entities(value)?));
+        }
     }
-    out.push_str(rest);
-    finish(out, most)
 }
 
-fn finish(out: String, most: usize) -> Result<String, HtmlError> {
-    if out.len() > most {
-        Err(HtmlError::TooLong)
-    } else {
-        Ok(out)
+fn build(input: &str) -> Result<Document, HtmlError> {
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    let mut tree = Open {
+        root: Element {
+            key: 0,
+            tag: String::from("#document"),
+            attrs: Vec::new(),
+            children: Vec::new(),
+        },
+        stack: Vec::new(),
+        nodes: 1,
+    };
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            // Text until the next '<'.
+            let end = input[i..].find('<').map_or(input.len(), |e| i + e);
+            let text = &input[i..end];
+            if text.len() > MAX_TEXT {
+                return Err(HtmlError::TooLong);
+            }
+            tree.push(Node::Text(decode_entities(text)?))?;
+            i = end;
+            continue;
+        }
+        if input[i..].starts_with("<!--") {
+            // From the second letter on: `<!-->` is a whole comment.
+            let end = input[i + 2..].find("-->").ok_or(HtmlError::Truncated)?;
+            i += 2 + end + 3;
+            continue;
+        }
+        let next = bytes.get(i + 1).copied();
+        if matches!(next, Some(b'!' | b'?' | b'/')) {
+            let end = i + input[i..].find('>').ok_or(HtmlError::Truncated)?;
+            if next == Some(b'/') {
+                let name = input[i + 2..end].trim().to_ascii_lowercase();
+                if name.is_empty() || name.len() > MAX_NAME {
+                    return Err(HtmlError::BadName);
+                }
+                // Close the nearest matching open element, if any.
+                if let Some(at) = tree.stack.iter().rposition(|el| el.tag == name) {
+                    tree.close(at);
+                }
+            }
+            i = end + 1;
+            continue;
+        }
+        // Opening tag.
+        let name_start = i + 1;
+        let mut j = name_start;
+        while j < bytes.len() && is_name_char(bytes[j]) {
+            j += 1;
+        }
+        if j == name_start || j - name_start > MAX_NAME {
+            return Err(HtmlError::BadName);
+        }
+        let tag = input[name_start..j].to_ascii_lowercase();
+        let (attrs, self_close, after) = attributes(input, j)?;
+        i = after;
+        close_implied(&mut tree, &tag);
+        let mut element = Element {
+            key: 0,
+            tag,
+            attrs,
+            children: Vec::new(),
+        };
+        if is_void(&element.tag) || self_close {
+            tree.push(Node::Element(element))?;
+            continue;
+        }
+        if is_raw(&element.tag) {
+            // Raw text runs until the matching closing tag.
+            let close = alloc::format!("</{}", element.tag);
+            let end = find_close(&input[i..], &close).ok_or(HtmlError::Truncated)?;
+            let text = &input[i..i + end];
+            if text.len() > MAX_TEXT {
+                return Err(HtmlError::TooLong);
+            }
+            if !text.is_empty() {
+                element.children.push(Node::Text(String::from(text)));
+            }
+            i += end + close.len();
+            if bytes.get(i) == Some(&b'>') {
+                i += 1;
+            }
+            tree.push(Node::Element(element))?;
+            continue;
+        }
+        if tree.stack.len() + 1 > MAX_DEPTH {
+            return Err(HtmlError::TooDeep);
+        }
+        tree.stack.push(element);
+    }
+    // Close any elements left open at the end.
+    tree.close(0);
+    Ok(Document::of(tree.root))
+}
+
+/// `text` with the letters its `&name;` stand for. Names that are not known are kept as they
+/// are, and so is a `&` that begins none.
+pub fn decode_entities(text: &str) -> Result<String, HtmlError> {
+    let out = crate::html5::read_references(text, false);
+    match out.len() > MAX_TEXT * 2 {
+        true => Err(HtmlError::TooLong),
+        false => Ok(out),
     }
 }
 

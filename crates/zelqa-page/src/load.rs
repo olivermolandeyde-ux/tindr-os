@@ -374,8 +374,9 @@ impl Loader {
         let what = self.waiting.remove(&number);
         let good = answer.as_ref().filter(|a| (200..300).contains(&a.status));
         let text = good.map(|a| {
-            let all = a.body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&a.body);
-            String::from_utf8_lossy(all).into_owned()
+            let is = |h: &&(String, String)| h.0.eq_ignore_ascii_case("content-type");
+            let kind = a.headers.iter().find(is).map_or("", |h| h.1.as_str());
+            zelqa_browser::encodings::text_of(&kind.to_ascii_lowercase(), &a.body)
         });
         match what {
             Some(For::Script(at)) => {

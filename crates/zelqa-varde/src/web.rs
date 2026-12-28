@@ -321,7 +321,6 @@ impl Page {
         let title = title_of(&doc.root);
         let mut said = Vec::new();
         take_styles(&doc.root, &base, &mut said);
-        arrange(&mut doc.root);
         let count = nodes_of(&doc.root);
         let onward = sent_on(&doc.root);
         give_a_body(&mut doc.root);
@@ -488,11 +487,10 @@ impl Page {
         *self.base.borrow_mut() = base;
         self.find_frames(&root);
         drop_what_is_not_shown(&mut root);
-        arrange(&mut root);
         self.say_when_bare(&mut root);
         self.take_sheets(new);
         let old = self.doc();
-        let doc = Rc::new(Document { root });
+        let doc = Rc::new(Document::of(root));
         {
             let (before, now) = (Dom::new(&old.root), Dom::new(&doc.root));
             let places = now.nodes.iter().enumerate();
@@ -1956,7 +1954,6 @@ pub(crate) fn sends_on(content: &str, address: &str) -> Option<String> {
     if waits_long(&doc.root) || SEEN.iter().any(|tag| doc.root.find_tag(tag).is_some()) {
         return None;
     }
-    arrange(&mut doc.root);
     give_a_body(&mut doc.root);
     let body = doc.root.find_tag("body");
     if body.is_some_and(|b| !words(&b.text_shown()).is_empty()) {
@@ -2145,22 +2142,6 @@ fn element(tag: &str, children: Vec<Node>) -> Node {
 
 fn paragraph(text: &str) -> Node {
     element("p", alloc::vec![Node::Text(text.to_string())])
-}
-
-/// The line break right after `<pre>` is not part of the text. That of a `<textarea>`
-/// is left to what reads its value.
-fn arrange(el: &mut Element) {
-    if el.tag == "pre"
-        && let Some(Node::Text(first)) = el.children.first_mut()
-        && let Some(rest) = first.strip_prefix('\n').map(str::to_string)
-    {
-        *first = rest;
-    }
-    for child in &mut el.children {
-        if let Node::Element(inner) = child {
-            arrange(inner);
-        }
-    }
 }
 
 fn nodes_of(el: &Element) -> usize {

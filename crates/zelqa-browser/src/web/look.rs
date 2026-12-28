@@ -395,6 +395,8 @@ pub struct Look {
     pub closed: bool,
     /// Stands over a table.
     pub caption: bool,
+    /// The page is shown as in the old days.
+    pub old: bool,
     /// It would have stood in a line, had it not been taken out of it.
     pub was_inline: bool,
     /// The cells of this table share the lines between them.
@@ -554,6 +556,7 @@ impl Look {
             scrolls: [false; 2],
             closed: false,
             caption: false,
+            old: false,
             was_inline: false,
             joins: false,
             stands: Stands::Among,
@@ -627,6 +630,7 @@ impl Look {
             sized: self.sized,
             own: self.own.clone(),
             leftward: self.leftward,
+            old: self.old,
             line: self.line,
             ink: self.ink,
             // Drawn under all that is inside, though strictly not handed down.

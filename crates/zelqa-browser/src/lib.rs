@@ -14,7 +14,10 @@ extern crate alloc;
 extern crate std;
 
 pub mod css;
+#[rustfmt::skip]
+pub mod encodings;
 pub mod html;
+pub mod html5;
 pub mod js;
 pub mod layout;
 pub mod pages;
