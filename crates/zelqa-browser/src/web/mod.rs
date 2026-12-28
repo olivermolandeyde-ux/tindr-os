@@ -12,6 +12,7 @@ pub mod finish;
 pub mod flow;
 pub mod grammar;
 mod grid;
+mod joined;
 pub mod letters;
 mod lines;
 pub mod look;

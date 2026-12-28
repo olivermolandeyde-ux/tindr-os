@@ -186,6 +186,9 @@ pub struct Lines<'b> {
     /// The parts of a line that are open, and where they begin on this one.
     spans: Vec<(&'b Bx, i32, bool)>,
     space: Option<(*const Look, i32)>,
+    /// The break the line ends in: its element, how high its letters go, and from where in
+    /// a line of its own.
+    broken: Option<(usize, (i32, i32), i32)>,
     pub marks: Vec<Mark>,
     pub frags: Vec<Frag<'b>>,
     pub free: Vec<(&'b Bx, i32, i32)>,
@@ -209,6 +212,7 @@ impl<'b> Lines<'b> {
             pending: None,
             spans: Vec::new(),
             space: None,
+            broken: None,
             marks: Vec::new(),
             frags: Vec::new(),
             free: Vec::new(),
@@ -505,15 +509,7 @@ impl<'b> Lines<'b> {
 
     /// The break at `at` is where the line has come to, with no width.
     pub fn stand(&mut self, at: usize, look: &Look) {
-        let (over, under) = letters(look);
-        let y = self.y + (look.line_parts() - over - under).div_euclid(2 * PARTS) * PARTS;
-        self.marks.push(Mark::Place {
-            at,
-            x: self.next_x(),
-            y,
-            w: 0,
-            h: over + under,
-        });
+        self.broken = Some((at, letters(look), halves(look).0));
     }
 
     /// The line is over: by a break of `look`, or because there is no more.
@@ -609,6 +605,16 @@ impl<'b> Lines<'b> {
                 Across::Middle => left / 2,
                 Across::End => left,
             };
+        if let Some((at, (over, under), up)) = self.broken.take() {
+            let base = if seen { base } else { self.y + up };
+            self.marks.push(Mark::Place {
+                at,
+                x: x.saturating_add(used) / FINER,
+                y: base - over,
+                w: 0,
+                h: over + under,
+            });
+        }
         for span in &mut self.spans {
             (span.1, span.2) = (x / FINER, false);
         }
@@ -842,6 +848,8 @@ pub struct Wants {
     line: i32,
     /// How wide the space after what came last is.
     pending: Option<i32>,
+    /// The room after the last word, before parts of a line that hold nothing.
+    tail: i32,
     beside: i32,
 }
 
@@ -853,7 +861,8 @@ impl Wants {
 
     pub fn end(mut self) -> (i32, i32) {
         self.part();
-        let most = self.most.max(self.line.saturating_add(parts(self.beside)));
+        let line = self.line - self.tail;
+        let most = self.most.max(line.saturating_add(parts(self.beside)));
         (whole(self.least), whole(most))
     }
 
@@ -877,6 +886,11 @@ impl Wants {
                         let pending = core::mem::take(&mut self.pending);
                         let own = i32::from(word.spaces) * space;
                         let gap = own.max(pending.map_or(0, |p| p.max(space)));
+                        let gap = if core::mem::take(&mut self.tail) > 0 {
+                            0
+                        } else {
+                            gap
+                        };
                         let gap = if self.line > 0 { gap } else { 0 };
                         let holds = kid.look.spaces.holds();
                         let cut = word.glued && kid.look.breaks;
@@ -894,7 +908,9 @@ impl Wants {
                 }
                 Kind::Break => {
                     self.part();
-                    self.most = self.most.max(self.line.saturating_add(parts(self.beside)));
+                    let line = self.line - self.tail;
+                    self.most = self.most.max(line.saturating_add(parts(self.beside)));
+                    self.tail = 0;
                     (self.line, self.beside, self.pending) = (0, 0, None);
                 }
                 Kind::Box if kid.look.display == Display::Inline => {
@@ -903,7 +919,11 @@ impl Wants {
                         if !kid.look.spaces.holds() {
                             self.part();
                         }
-                        self.line = self.line.saturating_add(gap);
+                        // Of more in a row only one is seen.
+                        if self.tail == 0 {
+                            self.line = self.line.saturating_add(gap);
+                            self.tail = gap;
+                        }
                     }
                     let e = edges(&kid.look, 0);
                     let (left, right) = (
@@ -921,6 +941,11 @@ impl Wants {
                     let m = margins(&kid.look, 1) + margins(&kid.look, 3);
                     let gap = core::mem::take(&mut self.pending).filter(|_| self.line > 0);
                     let gap = gap.unwrap_or(0);
+                    let gap = if core::mem::take(&mut self.tail) > 0 {
+                        0
+                    } else {
+                        gap
+                    };
                     self.part();
                     self.least = self.least.max(parts(least + m));
                     self.line = self.line.saturating_add(gap + parts(most + m));

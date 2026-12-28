@@ -10,6 +10,7 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use super::boxes::{Bx, Kind};
+use super::joined::Joined;
 use super::look::{Align, Display, Framed, Look, Position, Side};
 use super::value::{Len, PARTS, in_parts, nearest, round};
 
@@ -126,6 +127,8 @@ pub(super) struct Free<'b> {
     b: &'b Bx,
     x: i32,
     y: i32,
+    /// In a row or a grid, the room it has there, and where in that it would stand.
+    within: Option<((i32, i32), (Align, Align))>,
 }
 
 /// The room a box is given.
@@ -139,6 +142,8 @@ pub struct Room {
     pub h: Option<i32>,
     /// No wider than its content wants.
     pub fits: bool,
+    /// How much of the lines it shares with others is inside it, for a cell that does.
+    pub lines: Option<[i32; 4]>,
 }
 
 /// What floats, by the corner of the box they all stand in: from where and to where down,
@@ -199,6 +204,25 @@ impl Edges {
             *sum += pad.part(wide).clamp(0, FAR);
         }
         Edges { all, line }
+    }
+
+    /// As [`Self::of`], for one that may share its lines with others.
+    fn of_shared(b: &Bx, wide: i32, lines: Option<[i32; 4]>) -> Self {
+        // A table whose cells do has no room of its own inside them.
+        if let Some(joined) = Joined::of(b) {
+            return Edges {
+                all: joined.edges,
+                line: joined.edges,
+            };
+        }
+        let mut own = Self::of(&b.look, wide);
+        if let Some(lines) = lines {
+            for (n, line) in lines.into_iter().enumerate() {
+                own.all[n] += line - own.line[n];
+            }
+            own.line = lines;
+        }
+        own
     }
 
     fn across(&self) -> i32 {
@@ -299,6 +323,11 @@ fn mark_item<'b>(b: &'b Bx, sign: &str, corner: (i32, i32), frag: &mut Frag<'b>)
 /// The padding and the lines at the left and the right together.
 pub fn across(look: &Look) -> i32 {
     Edges::of(look, 0).across()
+}
+
+/// Its padding and lines at each side.
+pub fn around(look: &Look, wide: i32) -> [i32; 4] {
+    Edges::of(look, wide).all
 }
 
 /// What the inside of a box came to.
@@ -406,7 +435,7 @@ impl Flow {
 
     fn wanted(&mut self, b: &Bx) -> (i32, i32) {
         let look = &b.look;
-        let edges = Edges::of(look, 0).across();
+        let edges = Edges::of_shared(b, 0, None).across();
         let own = |len: &Len| len.parts(None).map(|w| outer(look, w, edges));
         let (mut least, mut most) = match own(&look.width) {
             None if b.natural_wide > 0 => {
@@ -482,17 +511,23 @@ impl Flow {
             Display::Grid | Display::InlineGrid => sum = super::grid::wants(self, b),
             Display::Table | Display::Group => {
                 let rows = super::table::rows_of(b);
+                let joined = Joined::of(b);
+                let between = match &joined {
+                    Some(_) => 0,
+                    None => look.gap[1].part(0),
+                };
                 let columns =
-                    super::table::columns_of(self, &rows, &b.columns, look.gap[1].part(0));
-                let between = look.gap[1].part(0);
+                    super::table::columns_of(self, &rows, &b.columns, between, joined.as_deref());
                 let between = 2 * between.max(0) + between * (columns.len() as i32 - 1).max(0);
                 sum = columns
                     .iter()
                     .fold((between, between), |s, c| (s.0 + c.0, s.1 + c.1));
                 sum = (sum.0.max(0), sum.1.max(0));
-                // Never narrower than the longest word over it.
+                // Never narrower than the longest word over it, which stands outside its lines.
+                let edges = Edges::of_shared(b, 0, None).across();
                 for kid in b.kids.iter().filter(|k| k.look.display == Display::Block) {
-                    let (least, _) = self.wants_outside(kid);
+                    let least = self.wants_outside(kid).0;
+                    let least = least - if kid.look.caption { edges } else { 0 };
                     sum = (sum.0.max(least), sum.1.max(least));
                 }
             }
@@ -565,7 +600,10 @@ impl Flow {
         at: (i32, i32),
     ) -> Frag<'b> {
         let mut frag = Frag {
-            look: Some(b.look.clone()),
+            look: Some(match room.lines.is_some() || b.look.joins {
+                true => super::joined::bare(&b.look),
+                false => b.look.clone(),
+            }),
             at: b.at,
             link: b
                 .link
@@ -577,7 +615,7 @@ impl Flow {
         }
         self.depth += 1;
         let look: &Look = &b.look;
-        let edges = Edges::of(look, room.wide);
+        let edges = Edges::of_shared(b, room.wide, room.lines);
         let margins = side(&look.margin, 1, room.wide) + side(&look.margin, 3, room.wide);
         let avail = (room.wide - margins).max(0);
         // Its width.
@@ -664,6 +702,11 @@ impl Flow {
             floats,
             (at.0 + corner.0, at.1 + corner.1),
         );
+        let mut inside = inside;
+        // An item with nothing in it still has the line its mark stands on.
+        if inside.h == 0 && b.sign.is_some() {
+            inside.h = look.line_parts();
+        }
         let mut h = said_h.unwrap_or_else(|| within(inside.h + edges.down()));
         // A cell or a table is never lower than what is in it.
         let grows = shaped.is_some() && !look.cut;
@@ -821,6 +864,7 @@ impl Flow {
                     b: kid,
                     x: 0,
                     y: y + under,
+                    within: None,
                 });
                 continue;
             }
@@ -885,7 +929,7 @@ impl Flow {
             frag.x = from;
             frag.y = top;
             // The margins of a box with nothing in it meet through it.
-            let nothing = frag.h == 0 && !Self::is_closed(&kid.look);
+            let nothing = frag.h == 0 && frag.base.is_none() && !Self::is_closed(&kid.look);
             if nothing && cleared {
                 // It is there only to bring what follows below what floats.
                 (y, under) = (top, frag.margin.1.max(0));
@@ -893,7 +937,11 @@ impl Flow {
                 continue;
             }
             if nothing && kid.look.border == [0; 4] {
-                frag.y = y + under.max(0);
+                frag.y = y + if first_here {
+                    0
+                } else {
+                    meet(under, over).max(0)
+                };
                 under = meet(under, meet(over, frag.margin.1));
                 out.take(frag);
                 continue;
@@ -1096,7 +1144,12 @@ impl Flow {
             ..Inside::default()
         };
         for (b, x, y) in core::mem::take(&mut lines.free) {
-            out.free.push(Free { b, x, y });
+            out.free.push(Free {
+                b,
+                x,
+                y,
+                within: None,
+            });
         }
         for frag in core::mem::take(&mut lines.frags) {
             out.take(frag);
@@ -1147,13 +1200,23 @@ impl Flow {
         let x = place(left, right, frag.w, size.0, [margin[3], margin[1]]);
         let y = place(top, bottom, frag.h, size.1, [margin[0], margin[2]]);
         // With no numbers it stands where it would have stood.
+        let (mut still, mut down) = (one.x, one.y);
+        if let Some((room, how)) = one.within {
+            let place = |how: Align, room: i32, own: i32| match how {
+                Align::Middle | Align::Around | Align::Evenly => (room - own) / 2,
+                Align::End => room - own,
+                _ => 0,
+            };
+            still += place(how.0, room.0, frag.w + margin[1] + margin[3]);
+            down += place(how.1, room.1, frag.h + margin[0] + margin[2]);
+        }
         frag.x = if x == FAR {
-            one.x + margin[3]
+            still + margin[3]
         } else {
             from.0 + x
         };
         frag.y = if y == FAR {
-            one.y + margin[0]
+            down + margin[0]
         } else {
             from.1 + y
         };
@@ -1224,6 +1287,7 @@ impl Flow {
             w: fills.then_some(inner),
             fits: true,
             h: None,
+            lines: None,
         };
         let frag = self.alone(b, room);
         Cell {
@@ -1290,7 +1354,7 @@ impl Flow {
         let mut members = Vec::new();
         for kid in &b.kids {
             match kid.look.is_free() {
-                true => out.free.push(Free { b: kid, x: 0, y: 0 }),
+                true => out.leave_free(kid),
                 false => members.push(kid),
             }
         }
@@ -1492,6 +1556,8 @@ impl Flow {
             }
             y += high + row_gap + between;
         }
+        let along = turned(look.justify, look.backwards);
+        out.stand_free((w, whole), |k| (along, own_align(k, look.align)));
         out.h = whole;
         out.finish();
         out
@@ -1602,6 +1668,8 @@ impl Flow {
             self.settle(cell, (across, Align::Start), (0, y, w, high), &mut out.kids);
             y += high + gap + between + if auto[2] { each } else { 0 };
         }
+        let along = turned(look.justify, look.backwards);
+        out.stand_free((w, whole), |k| (own_align(k, look.align), along));
         out.h = whole;
         out.finish();
         out
@@ -1855,8 +1923,21 @@ impl<'b> Inside<'b> {
         out
     }
 
+    /// What stands free of a row or a grid with this much room stands where it would have
+    /// stood there alone, when it says nothing else.
+    fn stand_free(&mut self, room: (i32, i32), how: impl Fn(&Bx) -> (Align, Align)) {
+        for free in &mut self.free {
+            free.within = Some((room, how(free.b)));
+        }
+    }
+
     pub fn leave_free(&mut self, b: &'b Bx) {
-        self.free.push(Free { b, x: 0, y: 0 });
+        self.free.push(Free {
+            b,
+            x: 0,
+            y: 0,
+            within: None,
+        });
     }
 }
 
@@ -1873,6 +1954,15 @@ impl InsideOf<'_> {
 }
 
 impl<'b> InsideOf<'b> {
+    /// How those that stand free of it would stand in a grid this large.
+    pub fn free_in(mut self, room: (i32, i32), how: impl Fn(&Bx) -> (Align, Align)) -> Self {
+        let own = self.0.free.iter_mut().filter(|f| f.within.is_none());
+        for free in own {
+            free.within = Some((room, how(free.b)));
+        }
+        self
+    }
+
     pub fn new(kids: Vec<Frag<'b>>, h: i32, free: &[&'b Bx]) -> Self {
         let mut inside = Inside::of(kids, h);
         for b in free {

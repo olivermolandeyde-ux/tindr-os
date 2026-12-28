@@ -249,6 +249,14 @@ pub enum Track {
     Repeat(Vec<Track>, bool),
 }
 
+/// Where a part of a table is among the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stands {
+    First,
+    Among,
+    Last,
+}
+
 /// Where in a grid: a line, counted from the end when below 0, or how many to cover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Line {
@@ -387,6 +395,10 @@ pub struct Look {
     pub closed: bool,
     /// Stands over a table.
     pub caption: bool,
+    /// The cells of this table share the lines between them.
+    pub joins: bool,
+    /// A part of a table that is before all the others, or after them.
+    pub stands: Stands,
     /// A field of a form: it stands in a line by its words, though it cuts what is in it.
     pub control: bool,
     /// `appearance: none`: a field that the page draws by itself.
@@ -540,6 +552,8 @@ impl Look {
             scrolls: [false; 2],
             closed: false,
             caption: false,
+            joins: false,
+            stands: Stands::Among,
             control: false,
             bare: false,
             caret: false,
@@ -996,6 +1010,24 @@ fn hints(el: &Element, look: &mut Look) {
         }
         if let Some(h) = pixels("height") {
             look.height = h;
+        }
+    }
+    if el.tag == "hr" {
+        // Its lines are of its height too, and one pixel is the upper alone.
+        if let Some(Len::Sum(size, _)) = pixels("size") {
+            look.height = Len::px((size - 2.0).max(0.0));
+            if size <= 1.0 {
+                look.border[2] = 0;
+            }
+        }
+        if let Some(color) = el.attr("color").and_then(|c| ink(c, look.ink)) {
+            (look.ink, look.border_ink) = (color, [color; 4]);
+            look.paper = color;
+        }
+        match el.attr("align").map(str::to_ascii_lowercase).as_deref() {
+            Some("left") => look.margin[3] = Len::ZERO,
+            Some("right") => look.margin[1] = Len::ZERO,
+            _ => {}
         }
     }
     match el.attr("dir").map(str::to_ascii_lowercase).as_deref() {
@@ -2009,6 +2041,11 @@ fn set(
             look.item = value.contains("list-item");
             look.closed = value == "flow-root";
             look.caption = value == "table-caption";
+            look.stands = match value {
+                "table-header-group" => Stands::First,
+                "table-footer-group" => Stands::Last,
+                _ => Stands::Among,
+            };
             look.display = match value {
                 "none" => Display::None,
                 "contents" => Display::Contents,
@@ -2586,9 +2623,7 @@ fn set(
             look.gap[1] = part(0).unwrap_or(Len::ZERO);
             look.gap[0] = part(1).unwrap_or(look.gap[1].clone());
         }
-        "border-collapse" if value == "collapse" => {
-            look.gap = [Len::px(-1.0), Len::px(-1.0)];
-        }
+        "border-collapse" => look.joins = value == "collapse",
         "row-gap" | "grid-row-gap" => look.gap[0] = len(value).unwrap_or(Len::ZERO),
         "column-gap" | "grid-column-gap" => look.gap[1] = len(value).unwrap_or(Len::ZERO),
         "grid-template-columns" => {

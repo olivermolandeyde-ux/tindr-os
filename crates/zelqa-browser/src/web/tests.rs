@@ -2252,7 +2252,7 @@ fn a_table_has_one_frame_and_room_for_the_lines_of_its_rows() {
     let css = "table { border-collapse: collapse } td { padding: 0; height: 20px; line-height: 20px } tr { border-bottom: 3px solid }";
     assert_eq!(
         page(css, "<table><tr><td>x<tr><td>y</table>").layout.height,
-        45
+        46
     );
     // What fills a cell over two columns fills it all.
     let css =

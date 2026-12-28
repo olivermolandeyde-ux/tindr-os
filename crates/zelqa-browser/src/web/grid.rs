@@ -542,5 +542,5 @@ pub fn lay<'b>(
         let how = (across(cell.b), own_align(cell.b, look.align));
         flow.settle(cell, how, (x, tops[row.0], own, tall), &mut kids);
     }
-    InsideOf::new(kids, whole, &free)
+    InsideOf::new(kids, whole, &free).free_in((w, whole), |k| (across(k), own_align(k, look.align)))
 }

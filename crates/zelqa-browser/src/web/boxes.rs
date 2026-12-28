@@ -78,6 +78,8 @@ pub struct Bx {
     pub sizeless: bool,
     /// The least and the most width it could want, once found out.
     pub wants: Cell<Option<(i32, i32)>>,
+    /// The lines of a table whose cells share them, once found out.
+    pub joined: RefCell<Option<Rc<super::joined::Joined>>>,
 }
 
 impl Bx {
@@ -97,6 +99,7 @@ impl Bx {
             natural_wide: 0,
             sizeless: false,
             wants: Cell::new(None),
+            joined: RefCell::new(None),
         }
     }
 
@@ -142,7 +145,7 @@ impl Bx {
 pub const PLAIN: &str = "
 html, body, div, section, article, header, footer, nav, main, aside, form, p, h1, h2, h3, h4, h5,
 h6, blockquote, pre, ul, ol, dl, dt, dd, figure, figcaption, hr, details, summary, address,
-center, fieldset, legend, menu, hgroup, search, dialog, optgroup, option { display: block }
+center, fieldset, legend, menu, dir, xmp, listing, plaintext, hgroup, search, dialog, optgroup, option { display: block }
 head, script, style, meta, link, title, template, noembed, noframes, param, source, track,
 datalist, area, base, dialog:not([open]) { display: none }
 body { margin: 8px }
@@ -153,9 +156,9 @@ tr { display: table-row } td, th { display: table-cell; padding: 1px; vertical-a
 td[valign=top], th[valign=top] { vertical-align: top } td[valign=bottom], th[valign=bottom] { vertical-align: bottom }
 th { font-weight: bold }
 col, colgroup { display: none }
-p, blockquote, ul, ol, dl, figure, pre, menu { margin: 1em 0 }
+p, blockquote, ul, ol, dl, figure, pre, menu, dir, xmp, listing { margin: 1em 0 }
 blockquote, figure { margin-left: 40px; margin-right: 40px }
-ul, ol, menu { padding-inline-start: 40px } ul { list-style: disc } ol { list-style: decimal }
+ul, ol, menu, dir { padding-inline-start: 40px } ul, menu, dir { list-style: disc } ol { list-style: decimal }
 ol[type=a] { list-style: lower-alpha } ol[type=A] { list-style: upper-alpha }
 ol[type=i] { list-style: lower-roman } ol[type=I] { list-style: upper-roman }
 ul ul, ul ol, ol ul, ol ol { margin: 0 } ul ul, ol ul { list-style: circle } ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style: square }
@@ -164,14 +167,15 @@ dd { margin-inline-start: 40px }
 h1 { font-size: 2em; margin: .67em 0; font-weight: bold } h2 { font-size: 1.5em; margin: .83em 0; font-weight: bold }
 h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold } h4 { margin: 1.33em 0; font-weight: bold }
 h5 { font-size: .83em; margin: 1.67em 0; font-weight: bold } h6 { font-size: .67em; margin: 2.33em 0; font-weight: bold }
-hr { border-top: 1px solid #bbb; margin: .5em auto }
+hr { border: 1px inset #808080; margin: .5em auto; color: #808080 } hr[noshade] { border-style: solid }
+marquee { display: inline-block; width: 100%; overflow: hidden }
 b, strong { font-weight: bold } i, em, cite, dfn, var, address { font-style: italic }
 u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }
 a[href] { color: #1a56c4; text-decoration: underline }
-code, kbd, samp, tt, pre { font-family: monospace }
-pre { white-space: pre }
+code, kbd, samp, tt, pre, xmp, listing, plaintext { font-family: monospace }
+pre, xmp, listing, plaintext { white-space: pre }
 small { font-size: .83em } big { font-size: 1.2em }
-sub { vertical-align: sub; font-size: .75em } sup { vertical-align: super; font-size: .75em }
+sub { vertical-align: sub; font-size: .8333em } sup { vertical-align: super; font-size: .8333em }
 center { text-align: center } center table, div[align=center] table, td[align=center] table { text-align: start }
 center > table, center > div, div[align=center] > table, div[align=center] > div,
 td[align=center] > table { margin-left: auto; margin-right: auto } mark { background: #ffef7a; color: #000 }
@@ -200,9 +204,12 @@ input, textarea, select { display: inline-block; border-radius: 3px;
   background: #fff; color: #000; font-size: 13.333px; font-weight: normal; text-align: start; text-indent: 0;
   line-height: normal; padding: 1px 2px; overflow: hidden; white-space: nowrap }
 textarea { padding: 2px; white-space: pre-wrap; font-family: monospace }
-select { box-sizing: border-box; padding: 1px 18px 1px 4px }
-input[type=submit], input[type=button], input[type=reset], input[type=file], input[type=image] { padding: 1px 6px;
+select { box-sizing: border-box; padding: 1px 17px 1px 3px }
+input[type=file] { border: 0; padding: 0; background: transparent }
+input[type=submit], input[type=button], input[type=reset], input[type=image], input::file-selector-button { padding: 1px 6px;
   box-sizing: border-box; background: #efefef; text-align: center }
+input::file-selector-button { display: inline-block; border: 2px outset #767676; border-radius: 3px; color: #000;
+  margin-right: 4px }
 input[type=checkbox], input[type=radio] { border: 0; background: transparent; box-sizing: border-box; padding: 0; margin: 3px 3px 3px 4px }
 input[type=radio] { border-radius: 50% } input[type=search] { box-sizing: border-box }
 input[type=range] { border: 0; background: transparent; padding: 0; margin: 2px; width: 129px; height: 16px }
@@ -507,9 +514,6 @@ impl Maker<'_> {
         }
         made.sign = sign;
         made.span = span;
-        if made.look.display == Display::Table && made.look.gap[1] == Len::px(-1.0) {
-            share_frame(&mut made);
-        }
         if el.tag == "table" {
             made.columns = self.columns(at, &made.look);
         }
@@ -703,6 +707,7 @@ impl Maker<'_> {
         // else be placed by words that are not.
         own.control = !matches!(kind, Control::Tick | Control::Radio | Control::Area);
         let edge = |own: &Look, n: usize| own.padding[n].size(None).unwrap_or(0) + own.border[n];
+        let is_file = el.tag == "input" && fields::kind_of(el) == "file";
         let down = if own.border_box {
             edge(own, 0) + edge(own, 2)
         } else {
@@ -748,7 +753,16 @@ impl Maker<'_> {
                 };
                 if own.width.is_auto() {
                     let letters = match kind {
-                        Control::Line(_) => Some(said("size", 20.0) * 0.634),
+                        // One for a day or a time is as wide as what is written in it.
+                        Control::Line(_) => Some(match el.attr("type") {
+                            Some("date") => 8.87,
+                            Some("time") => 6.6,
+                            Some("datetime-local") => 14.12,
+                            Some("month") => 10.45,
+                            Some("week") => 9.77,
+                            _ => said("size", 20.0) * 0.634,
+                        }),
+                        Control::Plain if is_file => Some(21.45),
                         // With the room a bar to scroll it by takes.
                         Control::Area => Some(said("cols", 20.0) * 0.6 + 15.0 / px.max(1.0)),
                         _ => None,
@@ -812,10 +826,15 @@ impl Maker<'_> {
                 }
                 kids.push(self.words(&unbroken(&label), &Rc::new(text), None));
             }
+            Control::Plain if is_file => {
+                let look = self.look(at, own, Some(Beside::Button));
+                let words = self.words("Velg fil", &child_of(&look), None);
+                kids.push(finished(look, Vec::from([words]), None));
+                kids.push(self.words("Ingen fil valgt", &Rc::new(text), None));
+            }
             Control::Submit | Control::Reset | Control::Plain => {
                 let otherwise = match (kind, el.attr("type")) {
                     (Control::Reset, _) => "Nullstill",
-                    (_, Some("file")) => "Velg fil",
                     (Control::Plain, _) => "",
                     _ => "Send inn",
                 };
@@ -1601,29 +1620,6 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         return (out, false);
     }
     (out, spaces > 0)
-}
-
-/// A table whose cells share their lines shares its own with them too.
-fn share_frame(table: &mut Bx) {
-    fn first(b: &Bx, depth: usize) -> Option<&Bx> {
-        let mut parts = b.kids.iter().filter(|_| depth < 4);
-        parts.find_map(|k| match k.look.display {
-            Display::Cell => Some(k),
-            Display::Row | Display::Group => first(k, depth + 1),
-            _ => None,
-        })
-    }
-    let cell = first(table, 0).map_or([0; 4], |c| c.look.border);
-    let frame = table.look.border;
-    let shared = (0..4).all(|n| cell[n] > 0 && cell[n] >= frame[n]) && frame != [0; 4];
-    let padded = table.look.padding.iter().any(|p| *p != Len::ZERO);
-    if shared || padded {
-        let own = Rc::make_mut(&mut table.look);
-        own.padding = [const { Len::ZERO }; 4];
-        if shared {
-            own.border = [0; 4];
-        }
-    }
 }
 
 /// Takes the first letter out of the words in `kids`, with the marks that stand at it, and

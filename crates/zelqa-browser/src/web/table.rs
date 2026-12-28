@@ -7,20 +7,21 @@ use alloc::vec::Vec;
 
 use super::boxes::Bx;
 use super::flow::{Flow, Frag, InsideOf, Room};
-use super::look::{Display, Hang};
+use super::joined::{Joined, bare};
+use super::look::{Display, Hang, Stands};
 use super::value::{Ink, Len, PARTS};
 use crate::html::MAX_PAGE_NODES;
 
 /// The most columns and rows followed.
-const MOST: usize = 400;
+pub const MOST: usize = 400;
 
 /// A row, and the cells in it with the column each begins in.
 #[derive(Debug)]
 pub struct Row<'b> {
-    row: Option<&'b Bx>,
+    pub row: Option<&'b Bx>,
     /// The part of the table it is in.
-    group: Option<&'b Bx>,
-    cells: Vec<(&'b Bx, usize)>,
+    pub group: Option<&'b Bx>,
+    pub cells: Vec<(&'b Bx, usize)>,
 }
 
 /// The rows of a table or a part of one, in order.
@@ -32,9 +33,26 @@ pub fn rows_of(b: &Bx) -> Vec<Row<'_>> {
     out
 }
 
+/// What is in a table: its first head before all else, and its first foot after it,
+/// wherever they are written.
+fn in_order(b: &Bx, depth: usize) -> Vec<&Bx> {
+    let mut all: Vec<&Bx> = b.kids.iter().collect();
+    if depth == 0 {
+        let is =
+            |how: Stands| move |k: &&Bx| k.look.display == Display::Group && k.look.stands == how;
+        if let Some(at) = all.iter().position(is(Stands::First)) {
+            all[..=at].rotate_right(1);
+        }
+        if let Some(at) = all.iter().position(is(Stands::Last)) {
+            all[at..].rotate_left(1);
+        }
+    }
+    all
+}
+
 fn gather<'b>(b: &'b Bx, out: &mut Vec<Row<'b>>, covered: &mut Vec<u16>, depth: usize) {
     let mut cells_before = false;
-    for kid in &b.kids {
+    for kid in in_order(b, depth) {
         if out.len() >= MAX_PAGE_NODES {
             return;
         }
@@ -42,7 +60,12 @@ fn gather<'b>(b: &'b Bx, out: &mut Vec<Row<'b>>, covered: &mut Vec<u16>, depth: 
             cells_before = false;
         }
         match kid.look.display {
-            Display::Group if depth < 4 => gather(kid, out, covered, depth + 1),
+            Display::Group if depth < 4 => {
+                // No cell goes on into another part.
+                covered.clear();
+                gather(kid, out, covered, depth + 1);
+                covered.clear();
+            }
             Display::Row => {
                 let mut cells = Vec::new();
                 let mut column = 0;
@@ -113,16 +136,24 @@ pub fn columns_of(
     rows: &[Row<'_>],
     said: &[Len],
     between: i32,
+    joined: Option<&Joined>,
 ) -> Vec<(i32, i32)> {
     let mut columns: Vec<(i32, i32)> = Vec::new();
     let mut across: Vec<(usize, usize, (i32, i32))> = Vec::new();
-    for row in rows {
+    for (n, row) in rows.iter().enumerate() {
         for (cell, at) in &row.cells {
             let end = (at + usize::from(cell.span.0)).min(MOST);
             if columns.len() < end {
                 columns.resize(end, (0, 0));
             }
-            let wants = flow.wants(cell);
+            let mut wants = flow.wants(cell);
+            if let Some(joined) = joined {
+                // Of the lines it shares only its part counts.
+                let shared = joined.cell(cell, n, *at);
+                let own = (cell.look.border[1] + cell.look.border[3]) * PARTS;
+                let more = shared[1] + shared[3] - own;
+                wants = ((wants.0 + more).max(0), (wants.1 + more).max(0));
+            }
             if end - at <= 1 {
                 let column = &mut columns[*at];
                 *column = (column.0.max(wants.0), column.1.max(wants.1));
@@ -198,13 +229,17 @@ fn fixed(rows: &[Row<'_>], said: &[Len], count: usize, room: i32) -> Vec<i32> {
 
 #[inline(never)]
 pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'b> {
-    let between = b.look.gap[1].part(0);
+    let joined = Joined::of(b);
+    let gap = |n: usize| match &joined {
+        Some(_) => 0,
+        None => b.look.gap[n].part(0).max(0),
+    };
+    let between = gap(1);
     let rows = rows_of(b);
-    let columns = columns_of(flow, &rows, &b.columns, between);
+    let columns = columns_of(flow, &rows, &b.columns, between, joined.as_deref());
     let count = columns.len();
-    // Cells that share their lines still begin at the table's own edge.
-    let edge = between.max(0);
-    let apart = b.look.gap[0].part(0);
+    let edge = between;
+    let apart = gap(0);
     let room = (w - 2 * edge - between * (count as i32 - 1).max(0)).max(0);
     // Shares of the table's width that cells ask for.
     let mut asked: Vec<Option<i32>> = alloc::vec![None; count];
@@ -289,7 +324,18 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     starts.push(x);
     let mut kids: Vec<Frag<'b>> = Vec::new();
     let mut y = 0;
+    // What stands over and under it is as wide as its outside, and outside its lines.
+    let sides = match &joined {
+        Some(joined) => joined.edges,
+        None => super::flow::around(&b.look, w),
+    };
     let block = |flow: &mut Flow, kid: &'b Bx, y: &mut i32, kids: &mut Vec<Frag<'b>>| {
+        let out = match (kid.look.caption, kid.look.below) {
+            (false, _) => [0; 3],
+            (_, false) => [sides[3], sides[1], -sides[0]],
+            (_, true) => [sides[3], sides[1], sides[2]],
+        };
+        let w = w + out[0] + out[1];
         let room = Room {
             wide: w,
             ..Room::default()
@@ -297,6 +343,7 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
         let mut frag = flow.alone(kid, room);
         frag.y = *y + kid.look.margin[0].part(w);
         *y = frag.y + frag.h + kid.look.margin[2].part(w);
+        (frag.x, frag.y) = (frag.x - out[0], frag.y + out[2]);
         kids.push(frag);
     };
     let over = |k: &&Bx| k.look.display == Display::Block && !k.look.below;
@@ -305,18 +352,9 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     }
     let above = y;
     if !rows.is_empty() {
-        y += apart.max(0);
+        y += apart;
     }
     // Every cell as wide as its columns, and then the rows by the highest in each.
-    // The line under a row, where cells share theirs, is under what is in it.
-    let lines: Vec<i32> = rows
-        .iter()
-        .map(|r| {
-            r.row
-                .filter(|_| between < 0)
-                .map_or(0, |r| r.look.border[2] * PARTS)
-        })
-        .collect();
     let mut laid: Vec<Vec<(Frag<'b>, usize, usize)>> = Vec::with_capacity(rows.len());
     let mut highs: Vec<i32> = Vec::with_capacity(rows.len());
     for (n, row) in rows.iter().enumerate() {
@@ -335,6 +373,7 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
             let room = Room {
                 wide: own,
                 w: Some(own.max(0)),
+                lines: joined.as_ref().map(|j| j.cell(cell, n, *at)),
                 ..Room::default()
             };
             let mut frag = flow.alone(cell, room);
@@ -345,17 +384,29 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
             }
             cells.push((frag, n, last));
         }
-        highs.push(high + lines[n]);
+        highs.push(high);
         laid.push(cells);
     }
     for cells in &laid {
         for (frag, from, to) in cells.iter().filter(|c| c.2 > c.1) {
             let has: i32 = highs[*from..=*to].iter().sum::<i32>() + apart * (*to - *from) as i32;
-            highs[*to] += (frag.h - has).max(0);
+            // What they lack is shared out by how high each is.
+            let (more, mut given) = ((frag.h - has).max(0), 0);
+            let sum: i64 = highs[*from..=*to].iter().map(|&h| i64::from(h)).sum();
+            let count = (*to - *from + 1) as i32;
+            for (n, high) in highs[*from..=*to].iter_mut().enumerate() {
+                let own = match (n as i32 + 1 == count, sum) {
+                    (true, _) => more - given,
+                    (_, 0) => more / count,
+                    _ => (i64::from(more) * i64::from(*high) / sum) as i32,
+                };
+                *high += own;
+                given += own;
+            }
         }
     }
     // Higher than what is in it: the rows share out the rest.
-    let used = y + highs.iter().sum::<i32>() + apart * (rows.len() as i32 - 1) + apart.max(0);
+    let used = y + highs.iter().sum::<i32>() + apart * (rows.len() as i32 - 1) + apart;
     let rest = h.map_or(0, |h| h - used);
     if rest > 0 && !highs.is_empty() {
         let count = highs.len() as i32;
@@ -434,13 +485,8 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
                 own.paper = Ink::NONE;
                 own.blends.clear();
             }
-            // Lines of a part or a row are drawn where its cells have none.
-            if b.look.border != [0; 4] && between < 0 {
-                let own = Rc::make_mut(&mut look);
-                if n > 0 {
-                    own.border[0] = 0;
-                }
-            }
+            // Lines round a row are only seen where cells share theirs, and drawn with those.
+            look = bare(&look);
             kids.push(Frag {
                 x: edge,
                 y: tops[n],
@@ -456,7 +502,7 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     }
     for cells in laid {
         for (mut frag, from, to) in cells {
-            let high = tops[to] + highs[to] - tops[from] - lines[to];
+            let high = tops[to] + highs[to] - tops[from];
             let left = (high - frag.filled).max(0);
             match frag.look.as_ref().map(|l| l.hang) {
                 Some(Hang::Middle) => frag.inwards(0, left / 2),
@@ -465,41 +511,17 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
             }
             frag.y = tops[from];
             frag.h = high;
-            // A line between two cells is one, that of the first of them.
-            if between < 0
-                && let Some(look) = &frag.look
-            {
-                let mut shared = look.clone();
-                let own = Rc::make_mut(&mut shared);
-                // The thinnest is painted over the other's; the ground here would hide it.
-                let thin = |n: usize| own.border[n] == 1 && own.border_ink[n].a == 255;
-                let (left, top) = (thin(3), thin(0));
-                if frag.x > edge && own.border[1] > 0 && !left {
-                    own.border[3] = 0;
-                }
-                if from > 0 && own.border[2] > 0 && !top {
-                    own.border[0] = 0;
-                }
-                // Where it has no line of its own, that of the one beside it is seen.
-                let (bare_left, bare_top) = (own.border[3] == 0, own.border[0] == 0);
-                frag.look = Some(shared);
-                if frag.x > edge && bare_left {
-                    (frag.x, frag.w) = (frag.x + PARTS, frag.w - PARTS);
-                    frag.inwards(-PARTS, 0);
-                }
-                if from > 0 && bare_top {
-                    (frag.y, frag.h) = (frag.y + PARTS, frag.h - PARTS);
-                    frag.inwards(0, -PARTS);
-                }
-            }
             kids.push(frag);
         }
+    }
+    if let Some(joined) = &joined {
+        joined.drawn(&starts, &tops, &mut kids);
     }
     let free: Vec<&'b Bx> = b.kids.iter().filter(|k| k.look.is_free()).collect();
     let mut low = if rows.is_empty() {
         y
     } else {
-        y - apart + apart.max(0)
+        y - apart + apart
     };
     let under = low;
     for kid in b.kids.iter().filter(|k| k.look.caption && k.look.below) {

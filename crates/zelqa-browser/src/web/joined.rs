@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The lines of a table whose cells share them: which of those that meet is seen, how much
+//! of each stands in the cells beside it, and where they are drawn.
+
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+
+use super::boxes::Bx;
+use super::flow::Frag;
+use super::look::{Display, Look};
+use super::table::Row;
+use super::value::{Ink, PARTS};
+use crate::layout::Stroke;
+
+/// One line, and how wide it is in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Line {
+    wide: i32,
+    ink: Ink,
+    stroke: Stroke,
+}
+
+const NONE: Line = Line {
+    wide: 0,
+    ink: Ink::NONE,
+    stroke: Stroke::Solid,
+};
+
+/// The lines between the cells of a table, those at its edges with them.
+#[derive(Debug)]
+pub struct Joined {
+    rows: usize,
+    columns: usize,
+    /// Those to the left of each cell, row by row, with the one at the far right last.
+    down: Vec<Line>,
+    /// Those over each cell, with the ones under the last row last.
+    over: Vec<Line>,
+    /// How much of its outermost lines is inside the table, in parts of a pixel.
+    pub edges: [i32; 4],
+}
+
+/// The side `n` of a box, as a line.
+fn side(look: &Look, n: usize) -> Line {
+    Line {
+        wide: look.border[n].max(0),
+        ink: look.border_ink[n],
+        stroke: look.strokes[n],
+    }
+}
+
+/// Of two that meet the wider is seen, and else the one that came first.
+fn meet(own: &mut Line, other: Line) {
+    if other.wide > own.wide {
+        *own = other;
+    }
+}
+
+impl Joined {
+    /// The lines of the table `b`, when its cells share them.
+    pub fn of(b: &Bx) -> Option<Rc<Self>> {
+        if !b.look.joins || b.look.display != Display::Table {
+            return None;
+        }
+        if let Some(found) = b.joined.borrow().as_ref() {
+            return Some(found.clone());
+        }
+        let found = Rc::new(Self::new(b));
+        *b.joined.borrow_mut() = Some(found.clone());
+        Some(found)
+    }
+
+    fn new(b: &Bx) -> Self {
+        let table = super::table::rows_of(b);
+        let ends = table.iter().flat_map(|r| &r.cells);
+        let ends = ends.map(|(c, at)| at + usize::from(c.span.0).max(1));
+        let (rows, columns) = (table.len(), ends.max().unwrap_or(0).min(super::table::MOST));
+        let mut own = Joined {
+            rows,
+            columns,
+            down: alloc::vec![NONE; rows * (columns + 1)],
+            over: alloc::vec![NONE; (rows + 1) * columns],
+            edges: [0; 4],
+        };
+        if rows == 0 || columns == 0 {
+            own.edges = b.look.border.map(|w| w * PARTS / 2);
+            return own;
+        }
+        // Where a cell covers several there is no line within it, whatever a row says.
+        let mut within: Vec<(usize, usize)> = Vec::new();
+        for (r, row) in table.iter().enumerate() {
+            for (cell, c) in &row.cells {
+                let right = (c + usize::from(cell.span.0).max(1)).min(columns);
+                let foot = (r + usize::from(cell.span.1).max(1)).min(rows);
+                own.around(&cell.look, (r, foot), (*c, right));
+                for r in r + 1..foot {
+                    within.extend((*c..right).map(|c| (r, c)));
+                }
+            }
+        }
+        for (r, row) in table.iter().enumerate() {
+            if let Some(b) = row.row {
+                own.around(&b.look, (r, r + 1), (0, columns));
+            }
+        }
+        let mut from = 0;
+        while from < rows {
+            let group = table[from].group;
+            let same = |r: &Row<'_>| match (r.group, group) {
+                (Some(a), Some(b)) => core::ptr::eq(a, b),
+                _ => false,
+            };
+            let more = table[from + 1..].iter().take_while(|r| same(r)).count();
+            if let Some(b) = group {
+                own.around(&b.look, (from, from + more + 1), (0, columns));
+            }
+            from += more + 1;
+        }
+        own.around(&b.look, (0, rows), (0, columns));
+        for (r, c) in within {
+            own.over[r * columns + c] = NONE;
+        }
+        let half = |lines: &mut dyn Iterator<Item = &Line>| {
+            lines.map(|l| l.wide).max().unwrap_or(0) * PARTS / 2
+        };
+        own.edges = [
+            half(&mut own.over[..columns].iter()),
+            half(&mut own.down.iter().skip(columns).step_by(columns + 1)),
+            half(&mut own.over[rows * columns..].iter()),
+            half(&mut own.down.iter().step_by(columns + 1)),
+        ];
+        own
+    }
+
+    /// Takes in the four lines of what stands in these rows and columns.
+    fn around(&mut self, look: &Look, (top, foot): (usize, usize), (left, right): (usize, usize)) {
+        if look.border == [0; 4] {
+            return;
+        }
+        for r in top..foot {
+            meet(&mut self.down[r * (self.columns + 1) + left], side(look, 3));
+            meet(
+                &mut self.down[r * (self.columns + 1) + right],
+                side(look, 1),
+            );
+        }
+        for c in left..right {
+            meet(&mut self.over[top * self.columns + c], side(look, 0));
+            meet(&mut self.over[foot * self.columns + c], side(look, 2));
+        }
+    }
+
+    /// How much of the lines around it is inside the cell in these rows and columns, in
+    /// parts of a pixel.
+    pub fn cell(&self, cell: &Bx, r: usize, c: usize) -> [i32; 4] {
+        let right = (c + usize::from(cell.span.0).max(1)).min(self.columns);
+        let foot = (r + usize::from(cell.span.1).max(1)).min(self.rows);
+        if self.rows == 0 || c >= right {
+            return [0; 4];
+        }
+        let half = |line: Option<i32>| line.unwrap_or(0) * PARTS / 2;
+        let down = |c: usize| (r..foot).map(move |r| self.down[r * (self.columns + 1) + c].wide);
+        let over = |r: usize| (c..right).map(move |c| self.over[r * self.columns + c].wide);
+        [
+            half(over(r).max()),
+            half(down(right).max()),
+            half(over(foot).max()),
+            half(down(c).max()),
+        ]
+    }
+
+    /// The lines, drawn where the rows and columns begin. Both lists end with where the
+    /// last of them ends.
+    pub fn drawn<'b>(&self, lefts: &[i32], tops: &[i32], out: &mut Vec<Frag<'b>>) {
+        let (rows, columns) = (self.rows, self.columns);
+        if rows == 0 || lefts.len() <= columns || tops.len() <= rows {
+            return;
+        }
+        for c in 0..=columns {
+            let line = |r: usize| self.down[r * (columns + 1) + c];
+            for (from, to) in runs(rows, line) {
+                let (line, y) = (line(from), tops[from]);
+                let wide = line.wide * PARTS;
+                let at = (lefts[c] - wide / 2, y, wide, tops[to] - y);
+                out.push(stroke(line, 3, at));
+            }
+        }
+        for r in 0..=rows {
+            let line = |c: usize| self.over[r * columns + c];
+            for (from, to) in runs(columns, line) {
+                let line = line(from);
+                // Out over the lines it meets, so that the corners are filled.
+                let beside = |c: usize| {
+                    let near = [r.checked_sub(1), (r < rows).then_some(r)];
+                    let near = near.into_iter().flatten();
+                    let wide = near.map(|r| self.down[r * (columns + 1) + c].wide).max();
+                    wide.unwrap_or(0) * PARTS / 2
+                };
+                let (left, right) = (lefts[from] - beside(from), lefts[to] + beside(to));
+                let wide = line.wide * PARTS;
+                let at = (left, tops[r] - wide / 2, right - left, wide);
+                out.push(stroke(line, 0, at));
+            }
+        }
+    }
+}
+
+/// From where to where the same line goes on.
+fn runs(count: usize, line: impl Fn(usize) -> Line) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for n in 0..count {
+        let own = line(n);
+        if own.wide == 0 || own.ink.a == 0 {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.1 == n && line(last.0) == own => last.1 = n + 1,
+            _ => out.push((n, n + 1)),
+        }
+    }
+    out
+}
+
+/// A line as a box with nothing but its side `n`.
+fn stroke<'b>(line: Line, n: usize, (x, y, w, h): (i32, i32, i32, i32)) -> Frag<'b> {
+    let mut look = Look::first();
+    look.border[n] = line.wide;
+    look.border_ink = [line.ink; 4];
+    look.strokes[n] = line.stroke;
+    Frag {
+        x,
+        y,
+        w,
+        h,
+        look: Some(Rc::new(look)),
+        ..Frag::default()
+    }
+}
+
+/// `look` with no lines of its own, where others draw them.
+pub fn bare(look: &Rc<Look>) -> Rc<Look> {
+    if look.border == [0; 4] {
+        return look.clone();
+    }
+    let mut bare = (**look).clone();
+    bare.border = [0; 4];
+    Rc::new(bare)
+}

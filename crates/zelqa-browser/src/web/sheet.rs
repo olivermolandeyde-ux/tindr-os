@@ -45,6 +45,8 @@ pub enum Beside {
     Marker,
     /// The words a field shows while nothing is written in it.
     Placeholder,
+    /// The button of a field for files.
+    Button,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1063,6 +1065,9 @@ fn compound(text: &str, depth: usize) -> Option<Compound<'_>> {
                     "after" => beside = Some(Beside::After),
                     "first-letter" => beside = Some(Beside::Letter),
                     "marker" => beside = Some(Beside::Marker),
+                    "file-selector-button" | "-webkit-file-upload-button" => {
+                        beside = Some(Beside::Button);
+                    }
                     "placeholder" | "-webkit-input-placeholder" => {
                         beside = Some(Beside::Placeholder);
                     }
@@ -1097,7 +1102,6 @@ const DRAWN_ELSEWHERE: &[&str] = &[
     "selection",
     "backdrop",
     "first-line",
-    "file-selector-button",
     "details-content",
     "cue",
     "cue-region",

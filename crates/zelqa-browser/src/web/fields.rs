@@ -61,7 +61,7 @@ pub fn fitting<'a>(el: &Element, held: &str, new: &'a str) -> &'a str {
     end.map_or(new, |(i, _)| &new[..i])
 }
 
-fn kind_of(el: &Element) -> String {
+pub fn kind_of(el: &Element) -> String {
     el.attr("type").unwrap_or("").to_ascii_lowercase()
 }
 

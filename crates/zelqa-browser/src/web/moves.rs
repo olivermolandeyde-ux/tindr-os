@@ -517,6 +517,7 @@ fn part_number(beside: Option<Beside>) -> (u8, &'static str) {
         Some(Beside::Letter) => (3, "::first-letter"),
         Some(Beside::Marker) => (4, "::marker"),
         Some(Beside::Placeholder) => (5, "::placeholder"),
+        Some(Beside::Button) => (6, "::file-selector-button"),
         None => (0, ""),
     }
 }
