@@ -982,6 +982,8 @@ fn type_keys(sock: &Path, keys: &str) -> Result<(), String> {
                 '\u{1b}' => "esc".to_string(),
                 ' ' => "spc".to_string(),
                 '^' => "pgup".to_string(),
+                '§' => "ctrl+t".to_string(),
+                '×' => "ctrl+w".to_string(),
                 '\t' => "tab".to_string(),
                 '.' => "dot".to_string(),
                 // As on the Norwegian keyboard.
@@ -1027,7 +1029,10 @@ fn drive_nett(
     type_keys(sock, crate::scenes::NETT_LIST)?;
     wait_screen(sock, png, &exact("desktop-nett-list.png"))
         .map_err(|e| format!("the open list: {e}"))?;
-    type_keys(sock, "\u{1b}")?;
+    // A new tab beside the page, and back to the page when it is closed.
+    type_keys(sock, "\u{1b}§")?;
+    wait_screen(sock, png, &exact("desktop-nett-tabs.png")).map_err(|e| format!("tabs: {e}"))?;
+    type_keys(sock, "×")?;
     let (x, y) = crate::scenes::dock_button(app, width, height);
     let (to_x, to_y) = crate::scenes::nett_home_button(width, height)?;
     send_events(

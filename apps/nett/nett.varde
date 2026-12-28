@@ -107,29 +107,88 @@ fn knappenavn(navn: String, tom: Bool) -> String {
 
 fn glemknapp(glemt: Bool) -> String {
     if glemt { return "Logget ut overalt" }
-    return "Logg ut av alle nettsider"
+    return "Logg ut av alle nettsider …"
 }
 
-/// How many pages visited are remembered.
+/// How many pages visited are remembered, how many tabs there can be, and how many of the
+/// pages left are kept whole, so that going back to them takes no time.
 const HUSKET = 8
+const MEST_FANER = 16
+const HELE = 5
+
+/// A page one can go back to. Without its content it is fetched again.
+struct Side {
+    var adresse: String
+    var tittel: String
+    var innhold: String
+}
+
+/// A tab. What the one shown is about lies in the app's own state, and is put away here
+/// when another is shown.
+struct Fane {
+    var nummer: Int
+    /// Which of its fetches is the last asked for; answers to the others are not wanted.
+    var runde: Int
+    var adresse: String
+    var her: String
+    var tittel: String
+    var innhold: String
+    var melding: String
+    var henter: Bool
+    var bak: [Side]
+    var frem: [Side]
+}
+
+fn tomFane(nummer: Int) -> Fane {
+    return Fane(nummer: nummer, runde: 0, adresse: "", her: "", tittel: "", innhold: "", melding: "", henter: false, bak: [], frem: [])
+}
+
+/// Those pages furthest away in a history lose their content.
+fn slanket(sider: [Side]) -> [Side] {
+    if sider.antall <= HELE { return sider }
+    var ut: [Side] = []
+    var nr = 0
+    for s in sider {
+        nr += 1
+        if nr + HELE <= sider.antall {
+            ut.leggTil(Side(adresse: s.adresse, tittel: s.tittel, innhold: ""))
+        } else {
+            ut.leggTil(s)
+        }
+    }
+    return ut
+}
+
+/// What a tab is called, with the signs of the one shown and of one that is waited for.
+fn faneTekst(f: Fane, vist: Bool) -> String {
+    var navn = kortnavn(f.tittel)
+    if navn.erTom && !f.her.erTom { navn = vert(f.her) }
+    if navn.erTom { navn = "Ny fane" }
+    if f.henter { navn = "~\(navn)" }
+    if vist { return "fane:*\(navn)" }
+    return "fane:\(navn)"
+}
+
+/// What the tab is called for one who cannot see it.
+fn faneNavn(f: Fane) -> String {
+    if !f.tittel.erTom { return "Fane: \(kortnavn(f.tittel))" }
+    if !f.her.erTom { return "Fane: \(vert(f.her))" }
+    return "Fane: Ny fane"
+}
 
 app Nettleser {
     uses nett: Net
     uses filer: Files
 
-    @tilstand var adresse = ""
-    /// The address of the page shown, and those gone from. Empty on the start page.
-    @tilstand var her = ""
-    @tilstand var bak: [String] = []
-    @tilstand var frem: [String] = []
-    @tilstand var tittel = ""
-    @tilstand var innhold = ""
-    @tilstand var melding = ""
-    @tilstand var henter = false
+    @tilstand var faner: [Fane] = [tomFane(1)]
+    /// The number of the tab shown, and the last number given to one.
+    @tilstand var vist = 1
+    @tilstand var sisteNummer = 1
     /// Shortcuts are being taken away: pressing one removes it.
     @tilstand var rydder = false
-    /// Sites have just been made to forget who is reading.
+    /// Sites have just been made to forget who is reading, or that is being asked about.
     @tilstand var glemt = false
+    @tilstand var spør = false
     @tilstand var merker: [Merke] = []
     @tilstand var sist: [Merke] = []
 
@@ -149,7 +208,7 @@ app Nettleser {
             do { fil = try await mappe.åpne(navn) } catch { fil = try await mappe.opprett(navn) }
             if let f = fil { try await f.erstatt(tekst) }
         } catch {
-            melding = "Fikk ikke lagret. Er disken full?"
+            si("Fikk ikke lagret. Er disken full?")
         }
     }
 
@@ -158,21 +217,50 @@ app Nettleser {
         sist = lest(await les("sist") ?? "")
     }
 
-    /// Puts the page shown first among those visited.
-    async fn besøkt() {
-        if her.erTom { return }
+    /// The tab with this number, and it as it is now put back in its place.
+    fn fane(nummer: Int) -> Fane {
+        for f in faner {
+            if f.nummer == nummer { return f }
+        }
+        return tomFane(nummer)
+    }
+
+    fn sett(ny: Fane) {
+        var ut: [Fane] = []
+        for f in faner {
+            if f.nummer == ny.nummer { ut.leggTil(ny) } else { ut.leggTil(f) }
+        }
+        faner = ut
+    }
+
+    fn si(tekst: String) {
+        var f = fane(vist)
+        f.melding = tekst
+        sett(f)
+    }
+
+    fn skriv(tekst: String) {
+        var f = fane(vist)
+        f.adresse = tekst
+        sett(f)
+    }
+
+    /// Puts a page first among those visited.
+    async fn besøkt(adresse: String, tittel: String) {
+        if adresse.erTom { return }
         var navn = tittel
         // A page without a title is called by its site.
-        if navn.erTom { navn = vert(her) }
-        var ny = [Merke(adresse: her, navn: navn.splitt("\t").sammen(" "))]
+        if navn.erTom { navn = vert(adresse) }
+        var ny = [Merke(adresse: adresse, navn: navn.splitt("\t").sammen(" "))]
         for m in sist {
-            if m.adresse != her && ny.antall < HUSKET { ny.leggTil(m) }
+            if m.adresse != adresse && ny.antall < HUSKET { ny.leggTil(m) }
         }
         sist = ny
         await lagre("sist", skrevet(sist))
     }
 
     fn erLagret() -> Bool {
+        let her = fane(vist).her
         for m in merker {
             if m.adresse == her { return true }
         }
@@ -181,15 +269,16 @@ app Nettleser {
 
     /// Keeps the page shown as a shortcut, or lets it go again.
     async fn merk() {
-        if her.erTom { return }
+        let f = fane(vist)
+        if f.her.erTom { return }
         var ny: [Merke] = []
         for m in merker {
-            if m.adresse != her { ny.leggTil(m) }
+            if m.adresse != f.her { ny.leggTil(m) }
         }
         if ny.antall == merker.antall {
-            var navn = tittel
-            if navn.erTom { navn = her }
-            ny.leggTil(Merke(adresse: her, navn: kortnavn(navn)))
+            var navn = f.tittel
+            if navn.erTom { navn = f.her }
+            ny.leggTil(Merke(adresse: f.her, navn: kortnavn(navn)))
         }
         merker = ny
         await lagre("merker", skrevet(merker))
@@ -207,6 +296,7 @@ app Nettleser {
 
     /// Has all sites forget who is reading. The system empties the rest when this file is.
     async fn glem() {
+        spør = false
         await lagre("kapsler", "")
         glemt = true
     }
@@ -216,22 +306,86 @@ app Nettleser {
         await lagre("sist", "")
     }
 
-    async fn start() {
+    /// Shows a page as the one the tab is at.
+    fn vis(nummer: Int, side: Side) {
+        var f = fane(nummer)
+        f.her = side.adresse
+        f.adresse = side.adresse
+        f.tittel = side.tittel
+        f.innhold = side.innhold
+        f.melding = ""
+        sett(f)
         rydder = false
         glemt = false
-        her = ""
-        adresse = ""
-        tittel = ""
-        innhold = ""
-        melding = ""
-        await husket()
+        spør = false
     }
 
-    async fn hjem() {
-        if henter || her.erTom { return }
-        bak.leggTil(her)
-        frem = []
-        await start()
+    fn nå(f: Fane) -> Side {
+        return Side(adresse: f.her, tittel: f.tittel, innhold: f.innhold)
+    }
+
+    fn hjem() {
+        var f = fane(vist)
+        if f.her.erTom { return }
+        f.runde += 1
+        f.henter = false
+        f.bak.leggTil(nå(f))
+        f.bak = slanket(f.bak)
+        f.frem = []
+        sett(f)
+        vis(nummer: vist, side: Side(adresse: "", tittel: "", innhold: ""))
+    }
+
+    fn nyFane() {
+        if faner.antall >= MEST_FANER {
+            si("Det er så mange faner det er plass til. Lukk en først.")
+            return
+        }
+        sisteNummer += 1
+        faner.leggTil(tomFane(sisteNummer))
+        vist = sisteNummer
+    }
+
+    fn velg(nummer: Int) {
+        vist = nummer
+        rydder = false
+        spør = false
+    }
+
+    /// Closes a tab, and shows the one beside it when it was the one shown. The last one
+    /// is made empty.
+    fn lukk(nummer: Int) {
+        var ut: [Fane] = []
+        var neste = 0
+        var forrige = 0
+        var forbi = false
+        for f in faner {
+            if f.nummer == nummer {
+                forbi = true
+            } else {
+                if forbi && neste == 0 { neste = f.nummer }
+                if !forbi { forrige = f.nummer }
+                ut.leggTil(f)
+            }
+        }
+        if ut.erTom {
+            sisteNummer += 1
+            ut.leggTil(tomFane(sisteNummer))
+            neste = sisteNummer
+        }
+        if vist == nummer {
+            if neste == 0 { neste = forrige }
+            vist = neste
+        }
+        faner = ut
+    }
+
+    /// Nothing more is waited for in the tab shown.
+    fn stopp() {
+        var f = fane(vist)
+        f.runde += 1
+        f.henter = false
+        sett(f)
     }
 
     /// Why the last fetch brought nothing, as the machine saw it.
@@ -244,18 +398,15 @@ app Nettleser {
         }
     }
 
-    /// True when a page came, whatever the server said about it.
-    async fn hent(hvor: String) -> Bool {
-        if henter { return false }
-        // The start page is the one with no address.
-        if hvor.erTom {
-            await start()
-            return true
-        }
-        var kom = false
-        let skrevet = adresse
-        henter = true
-        melding = ""
+    /// Fetches a page to a tab. True when one came, whatever the server said about it.
+    async fn hent(nummer: Int, hvor: String) -> Bool {
+        var f = fane(nummer)
+        f.runde += 1
+        let runde = f.runde
+        let skrevet = f.adresse
+        f.henter = true
+        f.melding = ""
+        sett(f)
         do {
             let svar = try await nett.hent(hvor)
             var tekst = try await svar.tekst()
@@ -265,118 +416,186 @@ app Nettleser {
             for navn in ["html", "json", "xml", "javascript"] {
                 if slag.inneholder(navn) { skrift = true }
             }
+            f = fane(nummer)
+            // Something else has been asked for in the meantime, or the tab is closed.
+            if f.runde != runde { return false }
+            f.henter = false
             if !skrift {
-                melding = "ZELQA kan ikke vise denne filtypen ennå: \(slag)"
-                henter = false
+                f.melding = "ZELQA kan ikke vise denne filtypen ennå: \(slag)"
+                sett(f)
                 return false
             }
             // The place in the page that was asked for goes with the address.
             let ledd = hvor.splitt("#")
             if ledd.antall > 1 && !fra.inneholder("#") { fra = "\(fra)#\(ledd[1])" }
             if !slag.erTom && !slag.inneholder("html") { tekst = somSide(tekst) }
-            let forrige = her
-            her = fra
             // What has been typed while the page was on its way stays.
-            if adresse == skrevet { adresse = fra }
+            if f.adresse == skrevet { f.adresse = fra }
             // A new page tells its own title; the same page again keeps it.
-            if tekst != innhold || fra != forrige { tittel = "" }
-            innhold = tekst
+            if tekst != f.innhold || fra != f.her { f.tittel = "" }
+            f.her = fra
+            f.innhold = tekst
             if svar.status >= 400 {
-                melding = "Tjeneren svarte \(svar.status)."
-            } else if innhold.erTom {
-                melding = "Siden er tom."
-            } else {
-                melding = ""
+                f.melding = "Tjeneren svarte \(svar.status)."
+            } else if tekst.erTom {
+                f.melding = "Siden er tom."
             }
-            kom = true
-            await besøkt()
+            let tittel = f.tittel
+            sett(f)
+            await besøkt(fra, tittel)
+            return true
         } catch {
             let grunn = await hvorfor()
+            f = fane(nummer)
+            if f.runde != runde { return false }
+            f.henter = false
             if grunn.erTom {
-                melding = "Fikk ikke hentet \(hvor). Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 8 MB."
-            } else {
-                melding = "Fikk ikke hentet \(hvor): \(grunn)."
+                f.melding = "Fikk ikke hentet \(hvor). Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 24 MB."
+            } else if grunn != "stoppet" {
+                f.melding = "Fikk ikke hentet \(hvor): \(grunn)."
             }
+            sett(f)
+            return false
         }
-        henter = false
-        return kom
     }
 
-    async fn gåTil(hvor: String) {
-        if henter { return }
+    async fn gåTil(ønsket: String) {
+        var hvor = ønsket
+        if hvor.erTom { return }
+        // Some links ask for a tab of their own.
+        if hvor.starterMed("ny-fane:") {
+            hvor = hvor.splitt("ny-fane:").sammen("")
+            let før = vist
+            nyFane()
+            if vist == før { return }
+        }
         let liten = hvor.små()
         if liten.starterMed("javascript:") {
-            melding = "Lenken gjør noe med skript som siden ikke har."
+            si("Lenken gjør noe med skript som siden ikke har.")
             return
         }
         if liten.starterMed("mailto:") || liten.starterMed("tel:") || liten.starterMed("data:") {
-            melding = "ZELQA kan ikke åpne denne slags lenke ennå: \(hvor)"
+            si("ZELQA kan ikke åpne denne slags lenke ennå: \(hvor)")
             return
         }
-        let før = her
-        let kom = await hent(hvor)
-        // The start page is a place to go back to too.
-        if kom && her != før {
-            bak.leggTil(før)
-            frem = []
+        let nummer = vist
+        let før = nå(fane(nummer))
+        let kom = await hent(nummer, hvor)
+        var f = fane(nummer)
+        // The start page is a place to go back to too, but not from a tab just opened.
+        if kom && f.her != før.adresse && !(før.adresse.erTom && f.bak.erTom && hvor != ønsket) {
+            f.bak.leggTil(før)
+            f.bak = slanket(f.bak)
+            f.frem = []
+            sett(f)
         }
     }
 
     async fn tilbake() {
-        if henter || bak.erTom { return }
-        let før = her
-        let til = bak.fjernSiste() ?? ""
+        let nummer = vist
+        var f = fane(nummer)
+        if f.bak.erTom { return }
+        let før = nå(f)
+        let til = f.bak.fjernSiste() ?? før
         // A page that did not come leaves the history as it was.
-        if await hent(til) { frem.leggTil(før) } else { bak.leggTil(til) }
+        if await kommerTil(nummer, til) {
+            var ny = fane(nummer)
+            ny.bak = f.bak
+            ny.frem.leggTil(før)
+            ny.frem = slanket(ny.frem)
+            sett(ny)
+        }
     }
 
     async fn videre() {
-        if henter || frem.erTom { return }
-        let før = her
-        let til = frem.fjernSiste() ?? ""
-        if await hent(til) { bak.leggTil(før) } else { frem.leggTil(til) }
+        let nummer = vist
+        var f = fane(nummer)
+        if f.frem.erTom { return }
+        let før = nå(f)
+        let til = f.frem.fjernSiste() ?? før
+        if await kommerTil(nummer, til) {
+            var ny = fane(nummer)
+            ny.frem = f.frem
+            ny.bak.leggTil(før)
+            ny.bak = slanket(ny.bak)
+            sett(ny)
+        }
+    }
+
+    /// Goes to a page one has been at: at once when all of it is still here.
+    async fn kommerTil(nummer: Int, side: Side) -> Bool {
+        if side.adresse.erTom || !side.innhold.erTom {
+            var f = fane(nummer)
+            f.runde += 1
+            f.henter = false
+            sett(f)
+            vis(nummer: nummer, side: side)
+            return true
+        }
+        return await hent(nummer, side.adresse)
+    }
+
+    /// The page in the tab shown has told its title.
+    async fn kalt(ny: String) {
+        var f = fane(vist)
+        f.tittel = ny
+        sett(f)
+        await besøkt(f.her, ny)
     }
 
     vis {
         Kolonne(avstand: .s, justering: .strekk) {
-            Rekke(avstand: .xs) {
-                Knapp("tegn:tilbake") { await tilbake() }.etikett(knappenavn(navn: "Tilbake", tom: bak.erTom))
-                Knapp("tegn:frem") { await videre() }.etikett(knappenavn(navn: "Frem", tom: frem.erTom))
-                if !her.erTom {
-                    Knapp("tegn:oppdater") { let _ = await hent(her) }.etikett("Oppdater")
-                    Knapp("tegn:hjem") { await hjem() }.etikett("Startsiden")
-                    Tekstfelt(adresse, hint: felthint(her: her, skrevet: adresse)) { ny in adresse = ny }.maksBredde(2000)
-                    Knapp("") { await gåTil(tolket(tekst: adresse, søk: egenSøk(merker))) }.snarvei("\n")
-                    if erLagret() {
-                        Knapp("tegn:stjerne-full") { await merk() }.etikett("Fjern snarveien")
-                    } else {
-                        Knapp("tegn:stjerne") { await merk() }.etikett("Lagre som snarvei")
+            Kolonne(avstand: .ingen, justering: .strekk) {
+                if faner.antall > 1 {
+                    Rekke(avstand: .ingen) {
+                        for f in faner {
+                            Knapp(faneTekst(f, vist: f.nummer == vist)) { velg(f.nummer) }.etikett(faneNavn(f))
+                            Knapp("lukkfane:") { lukk(f.nummer) }.etikett("Lukk \(faneNavn(f))")
+                        }
                     }
+                    .utfylling(.xs)
                 }
-            }
-            .utfylling(.s)
-            if !melding.erTom {
-                // Without a sign beside it, a long message is wrapped where it stands.
-                Kolonne { Tekst(melding) }
+                Rekke(avstand: .xs) {
+                    Knapp("tegn:tilbake") { await tilbake() }.etikett(knappenavn(navn: "Tilbake", tom: fane(vist).bak.erTom))
+                    Knapp("tegn:frem") { await videre() }.etikett(knappenavn(navn: "Frem", tom: fane(vist).frem.erTom))
+                    if fane(vist).henter {
+                        Knapp("tegn:stopp") { stopp() }.etikett("Stopp")
+                    } else if !fane(vist).her.erTom {
+                        Knapp("tegn:oppdater") { let _ = await hent(vist, fane(vist).her) }.etikett("Oppdater")
+                    }
+                    if !fane(vist).her.erTom {
+                        Knapp("tegn:hjem") { hjem() }.etikett("Startsiden")
+                        Tekstfelt(fane(vist).adresse, hint: felthint(her: fane(vist).her, skrevet: fane(vist).adresse)) { ny in skriv(ny) }.maksBredde(2000)
+                        Knapp("") { await gåTil(tolket(tekst: fane(vist).adresse, søk: egenSøk(merker))) }.snarvei("\n")
+                        if erLagret() {
+                            Knapp("tegn:stjerne-full") { await merk() }.etikett("Fjern snarveien")
+                        } else {
+                            Knapp("tegn:stjerne") { await merk() }.etikett("Lagre som snarvei")
+                        }
+                    }
+                    Knapp("tegn:pluss") { nyFane() }.etikett("Ny fane")
+                }
                 .utfylling(.s)
             }
-            if !her.erTom {
-                Nettside(innhold: innhold, adresse: her)
+            if !fane(vist).melding.erTom {
+                // Without a sign beside it, a long message is wrapped where it stands.
+                Kolonne { Tekst(fane(vist).melding) }
+                .utfylling(.s)
+            }
+            if !fane(vist).her.erTom {
+                Nettside(innhold: fane(vist).innhold, adresse: fane(vist).her)
                     .vedLenke { til in await gåTil(til) }
-                    .vedTittel { ny in
-                        tittel = ny
-                        await besøkt()
-                    }
+                    .vedTittel { ny in await kalt(ny) }
                     .etikett("Nettsiden")
             } else {
                 Rull {
                     Kolonne(avstand: .s, justering: .midt) {
                         Ikon("merke:nett").etikett("Nett")
                         Tekst("Surfy").stil(.stor)
-                        Tekstfelt(adresse, hint: "søk:Søk med Surfy eller skriv en adresse") { ny in adresse = ny }
+                        Tekstfelt(fane(vist).adresse, hint: "søk:Søk med Surfy eller skriv en adresse") { ny in skriv(ny) }
                             .maksBredde(520)
                             .minHøyde(48)
-                        Knapp("") { await gåTil(tolket(tekst: adresse, søk: egenSøk(merker))) }.snarvei("\n")
+                        Knapp("") { await gåTil(tolket(tekst: fane(vist).adresse, søk: egenSøk(merker))) }.snarvei("\n")
                         if !merker.erTom {
                             Rekke(avstand: .s, fordeling: .midt) {
                                 for m in merker {
@@ -409,7 +628,13 @@ app Nettleser {
                             if !merker.erTom {
                                 Knapp(ryddeknapp(rydder)) { rydder = !rydder }.stil(.dempet)
                             }
-                            Knapp(glemknapp(glemt)) { await glem() }.stil(.dempet)
+                            if spør {
+                                Tekst("Logge ut av alle nettsider?")
+                                Knapp("Logg ut") { await glem() }
+                                Knapp("Avbryt") { spør = false }.stil(.dempet)
+                            } else {
+                                Knapp(glemknapp(glemt)) { spør = !glemt }.stil(.dempet)
+                            }
                             Tekst(søkemerknad(merker)).stil(.dempet)
                         }
                     }

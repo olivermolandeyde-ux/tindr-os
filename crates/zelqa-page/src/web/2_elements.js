@@ -616,7 +616,14 @@
     else if (to.startsWith('#')) {
       location.hash = to;
       N.go(to, false);
-    } else N.go(a.href, false);
+    } else N.go(leadingOut(a) + a.href, false);
+  };
+  // What stands before the address of a link that is not to be opened where it stands.
+  const leadingOut = a => {
+    const base = document.querySelector('base[target]');
+    const where = (a.getAttribute('target') || (base && base.getAttribute('target')) || '').toLowerCase();
+    if (!/^https?:/.test(a.href)) return '';
+    return where === '_blank' ? 'ny-fane:' : (where === '_top' || where === '_parent') && G.parent !== G ? 'rundt:' : '';
   };
 
   // ----- drawings, shadows, fragments -----

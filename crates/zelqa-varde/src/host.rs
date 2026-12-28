@@ -126,6 +126,12 @@ enum Brought {
 /// The most style sheets fetched at once, and how long a page waits to be shown for
 /// want of them.
 const MAX_SHEETS: usize = 6;
+/// How many pages that have been left are held as they were, and how much their pictures
+/// may take together, in pixels.
+const MOST_ASLEEP: usize = 8;
+const MOST_ASLEEP_PIXELS: usize = 12 << 20;
+/// Why a fetch the reader stopped brought nothing.
+const STOPPED: &str = "stoppet";
 const STYLE_NS: i64 = 4_000_000_000;
 /// How long what has come waits for the rest, so that a page does not jump too often.
 const PUT_ON_NS: i64 = 700_000_000;
@@ -306,6 +312,10 @@ pub(crate) struct HostState {
     pub resettled: bool,
     /// Web pages that are new in the last picture, with their titles.
     pub new_pages: Vec<(i32, String)>,
+    /// Pages left lately, with all that is on them as it was, the last one left at the
+    /// end; and whether the reader is on the way back to one of them.
+    asleep: Vec<Rc<crate::web::Page>>,
+    pub(crate) waking: bool,
     /// Web pages that wait for style sheets, until when at the most.
     styling: Vec<(Rc<crate::web::Page>, i64)>,
     /// The sheets under way: whose, which of them, and the number of the fetch.
@@ -425,6 +435,8 @@ impl HostState {
             changed: false,
             resettled: false,
             new_pages: Vec::new(),
+            asleep: Vec::new(),
+            waking: false,
             styling: Vec::new(),
             sheets: Vec::new(),
             sending: None,
@@ -567,6 +579,41 @@ impl HostState {
         }
     }
 
+    /// Whether the page is on the screen, or is one that can be woken.
+    fn is_held(&self, page: &Rc<crate::web::Page>) -> bool {
+        let inside = |held: &Rc<crate::web::Page>| {
+            Rc::ptr_eq(held, page) || held.all_inside().iter().any(|p| Rc::ptr_eq(p, page))
+        };
+        self.asleep.iter().any(inside) || pages_of(&self.tree).iter().any(|p| Rc::ptr_eq(p, page))
+    }
+
+    /// Whether one more may be fetched for the pages on the screen. What those asleep
+    /// still wait for takes nobody's turn.
+    fn is_room(&self) -> bool {
+        let pages = pages_of(&self.tree);
+        let shown = |p: &Rc<crate::web::Page>| pages.iter().any(|s| Rc::ptr_eq(s, p));
+        self.sheets.iter().filter(|s| shown(&s.0)).count() < MAX_SHEETS
+    }
+
+    /// The reader does not want to wait any longer: what is fetched for the app is given
+    /// up, and a page that waits for its style is shown as it is.
+    pub(crate) fn stop_loading(&mut self) {
+        for (op, number, _) in core::mem::take(&mut self.fetching) {
+            self.system.cancel(number);
+            self.last_failure = STOPPED.into();
+            self.pending.push(Pending {
+                op,
+                due: 0,
+                status: Status::Io as i32,
+                value: 0,
+            });
+        }
+        for (page, _) in core::mem::take(&mut self.styling) {
+            page.show_now();
+            self.restyled = true;
+        }
+    }
+
     /// Notes that letters or a picture have come for `page`; those that come together
     /// are put on together, when no more of them are under way.
     fn put_on(
@@ -599,19 +646,29 @@ impl HostState {
         let shown = |page: &Rc<crate::web::Page>, tree: &Tree| {
             pages_of(tree).iter().any(|p| Rc::ptr_eq(p, page))
         };
-        self.styling.retain(|(page, _)| shown(page, &self.tree));
+        let styling = core::mem::take(&mut self.styling);
+        let styling = styling.into_iter().filter(|(page, _)| self.is_held(page));
+        self.styling = styling.collect();
         // What was being fetched for pages that are gone is given up, so that others get
         // their turn.
         let mut at = 0;
         while at < self.sheets.len() {
-            if shown(&self.sheets[at].0, &self.tree) {
+            let (page, what, _) = &self.sheets[at];
+            // A page that sleeps can wait for its pictures until it is woken.
+            let heavy = matches!(what, Brought::Picture(_)) && !shown(page, &self.tree);
+            if self.is_held(page) && !heavy {
                 at += 1;
             } else {
-                let (_, _, number) = self.sheets.remove(at);
+                let (page, what, number) = self.sheets.remove(at);
                 self.system.cancel(number);
+                if let Brought::Picture(source) = what {
+                    page.give_up_picture(&source);
+                }
             }
         }
-        self.lettered.retain(|(page, _)| shown(page, &self.tree));
+        let lettered = core::mem::take(&mut self.lettered);
+        let lettered = lettered.into_iter().filter(|(page, _)| self.is_held(page));
+        self.lettered = lettered.collect();
         // Letters and pictures that have waited long enough for the rest are put on.
         let now = self.system.monotonic_ns();
         let mut at = 0;
@@ -627,7 +684,7 @@ impl HostState {
         }
         let styling: Vec<_> = self.styling.iter().map(|s| s.0.clone()).collect();
         for page in &styling {
-            while self.sheets.len() < MAX_SHEETS
+            while self.is_room()
                 && let Some((which, url)) = page.wants()
             {
                 let cookies = self.known(page, Known::Site);
@@ -650,7 +707,7 @@ impl HostState {
         // Letters are asked for by the pages that are shown, once their words are laid out.
         let pages = pages_of(&self.tree);
         for page in &pages {
-            while self.sheets.len() < MAX_SHEETS
+            while self.is_room()
                 && let Some((key, url)) = page.wants_frame()
             {
                 let request = WebRequest {
@@ -672,7 +729,7 @@ impl HostState {
             }
         }
         for page in &pages {
-            while self.sheets.len() < MAX_SHEETS
+            while self.is_room()
                 && let Some((name, url)) = page.wants_font()
             {
                 if let Some(file) = url.strip_prefix(SYSTEM) {
@@ -702,7 +759,7 @@ impl HostState {
         }
         // What scripts ask for goes before pictures: they may change which are wanted.
         for page in &pages {
-            while self.sheets.len() < MAX_SHEETS
+            while self.is_room()
                 && let Some(ask) = page.wants_answer()
             {
                 let cookies = self.known(page, ask.known);
@@ -725,7 +782,7 @@ impl HostState {
         // Those written out in pages are unpacked a few at a time, to answer in between.
         let mut unpacked = 0;
         for page in &pages {
-            while self.sheets.len() < MAX_SHEETS
+            while self.is_room()
                 && unpacked < INLINE_AT_ONCE
                 && let Some((source, url)) = page.wants_picture()
             {
@@ -1140,6 +1197,7 @@ impl HostState {
         if name == "ui_commit" {
             let old = core::mem::replace(&mut self.tree, self.drawing.take().unwrap_or_default());
             self.open_pages(&old);
+            self.put_to_sleep(old);
             self.unpack();
             self.changed = true;
             return Ok(Vec::new());
@@ -1182,6 +1240,27 @@ impl HostState {
         Ok(Vec::new())
     }
 
+    /// Holds on to the pages that are no longer on the screen, those left last.
+    fn put_to_sleep(&mut self, old: Tree) {
+        let shown = |p: &Rc<crate::web::Page>| {
+            let mut pages = self.tree.nodes.iter().filter_map(|n| n.page.as_ref());
+            pages.any(|s| Rc::ptr_eq(s, p))
+        };
+        let left = old.nodes.into_iter().filter_map(|n| n.page);
+        let left: Vec<_> = left.filter(|p| !shown(p)).collect();
+        self.asleep.extend(left);
+        let mut pixels = 0;
+        let mut from = self.asleep.len();
+        for page in self.asleep.iter().rev().take(MOST_ASLEEP) {
+            pixels += page.pixels();
+            if pixels > MOST_ASLEEP_PIXELS {
+                break;
+            }
+            from -= 1;
+        }
+        self.asleep.drain(..from);
+    }
+
     /// Reads the web pages of the new picture, keeping those that are still the same.
     fn open_pages(&mut self, old: &Tree) {
         let now = self.now_ms();
@@ -1190,8 +1269,21 @@ impl HostState {
                 continue;
             }
             let before = old.find(node.id).and_then(|i| old.nodes[i].page.clone());
-            let page = match before.filter(|p| p.is(&node.text, &node.address)) {
+            let page = before.filter(|p| p.is(&node.text, &node.address));
+            let mut woken = || {
+                let asleep = &mut self.asleep;
+                let at = asleep
+                    .iter()
+                    .position(|p| p.is(&node.text, &node.address))?;
+                // One gone to anew is made anew.
+                Some(asleep.remove(at)).filter(|_| self.waking)
+            };
+            let page = match page {
                 Some(page) => page,
+                None if let Some(page) = woken() => {
+                    self.new_pages.push((node.id, page.title()));
+                    page
+                }
                 None => {
                     let keeper = self.kept.keeper(&node.address, self.system.as_mut());
                     let page = crate::web::Page::live(&node.text, &node.address, now, keeper);

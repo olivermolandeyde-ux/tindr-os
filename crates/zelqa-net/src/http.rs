@@ -13,11 +13,12 @@ use alloc::vec::Vec;
 use crate::NetError;
 
 /// Largest response header block (status line and headers) in bytes.
-pub const MAX_HEADER_BYTES: usize = 32 * 1024;
+pub const MAX_HEADER_BYTES: usize = 128 * 1024;
 /// Largest number of response header fields.
 pub const MAX_HEADERS: usize = 128;
-/// Largest response body kept in memory: the front pages of large sites are a few MB.
-pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+/// Largest response body kept in memory: the front pages of large sites are a few MB,
+/// and photographs can be more.
+pub const MAX_BODY_BYTES: usize = 24 * 1024 * 1024;
 
 /// Errors from building a request or parsing a response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +129,7 @@ pub fn host_header(host: &str, port: u16) -> String {
 }
 
 /// Builds the full HTTP/1.1 request bytes. The builder adds `Host`,
-/// `Connection: close` and `Content-Length` (for bodies and for `POST`/`PUT`),
+/// `Connection: close` (unless the headers have a `Connection` of their own) and `Content-Length` (for bodies and for `POST`/`PUT`),
 /// then appends the extra headers, a blank line and the body.
 pub fn build_request(req: &Request<'_>) -> Result<Vec<u8>, HttpError> {
     if !is_token(req.method) {
@@ -158,7 +159,11 @@ pub fn build_request(req: &Request<'_>) -> Result<Vec<u8>, HttpError> {
     out.extend_from_slice(path.as_bytes());
     out.extend_from_slice(b" HTTP/1.1\r\nHost: ");
     out.extend_from_slice(host_header(req.host, req.port).as_bytes());
-    out.extend_from_slice(b"\r\nConnection: close\r\n");
+    out.extend_from_slice(b"\r\n");
+    let said = |h: &(&str, &str)| h.0.eq_ignore_ascii_case("connection");
+    if !req.headers.iter().any(said) {
+        out.extend_from_slice(b"Connection: close\r\n");
+    }
     let wants_length = !req.body.is_empty() || req.method == "POST" || req.method == "PUT";
     if wants_length {
         out.extend_from_slice(b"Content-Length: ");
@@ -247,6 +252,8 @@ pub struct ResponseParser {
     mode: Mode,
     body: Vec<u8>,
     chunk: Chunk,
+    /// The server has not said that it closes after this.
+    lasts: bool,
 }
 
 impl Default for ResponseParser {
@@ -269,7 +276,19 @@ impl ResponseParser {
             mode: Mode::None,
             body: Vec::new(),
             chunk: Chunk::Size,
+            lasts: false,
         }
+    }
+
+    /// Whether another request can be sent over the same connection: the whole answer
+    /// has come and nothing after it, and the server means to go on.
+    pub fn is_reusable(&self) -> bool {
+        self.done && self.lasts && self.buf.is_empty() && self.mode != Mode::Close
+    }
+
+    /// Whether anything at all has come.
+    pub fn is_untouched(&self) -> bool {
+        !self.head_done && self.buf.is_empty()
     }
 
     /// Creates a parser for a response to `HEAD`: no body follows the headers.
@@ -441,6 +460,7 @@ impl ResponseParser {
         self.headers.clear();
         let mut content_length: Option<usize> = None;
         let mut chunked = false;
+        self.lasts = version.ends_with('1');
         for line in lines {
             if line.is_empty() {
                 continue;
@@ -468,6 +488,14 @@ impl ResponseParser {
                     return Err(HttpError::BadLength);
                 }
                 content_length = Some(n);
+            }
+            if name.eq_ignore_ascii_case("connection") {
+                let says = |what: &str| {
+                    value
+                        .split(',')
+                        .any(|v| v.trim().eq_ignore_ascii_case(what))
+                };
+                self.lasts = !says("close") && (self.lasts || says("keep-alive"));
             }
             if name.eq_ignore_ascii_case("transfer-encoding")
                 && value

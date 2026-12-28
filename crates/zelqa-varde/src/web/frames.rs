@@ -284,7 +284,13 @@ impl Page {
     fn does(&self, key: u32, page: &Rc<Page>, wish: Wished) -> bool {
         match wish {
             Wished::Go(url) => {
-                self.lead_frame(key, url);
+                match url.strip_prefix(super::AROUND) {
+                    Some(url) => self.asked.borrow_mut().push(Wished::Go(url.into())),
+                    None if url.starts_with(super::NEW_TAB) => {
+                        self.asked.borrow_mut().push(Wished::Go(url));
+                    }
+                    None => self.lead_frame(key, url),
+                }
                 false
             }
             // What is sent goes as an address: a frame has no way to send more.

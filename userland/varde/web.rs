@@ -3,7 +3,7 @@
 //! fetches under way. Only the Task the display lets reach the network gets a socket.
 
 use alloc::vec::Vec;
-use zelqa_fetch::{Anchor, Fetch, Io, Machine};
+use zelqa_fetch::{Anchor, Fetch, Io, Machine, Pool};
 use zelqa_rt::{
     ERR_AGAIN, SYS_RANDOM, clock, net_info, sock_close, sock_connect, sock_open, sock_poll,
     sock_recv, sock_send, syscall, uptime_ns,
@@ -18,6 +18,7 @@ fn failed(rc: u64) -> bool {
 /// says it is ready all the same, so those that have are remembered.
 struct Sockets<'a> {
     connecting: &'a mut Vec<u64>,
+    pool: &'a mut Pool,
 }
 
 fn moved(rc: u64) -> Io<usize> {
@@ -57,6 +58,9 @@ impl Machine for Sockets<'_> {
         self.connecting.retain(|&c| c != fd);
         let _ = sock_close(fd);
     }
+    fn pool(&mut self) -> Option<&mut Pool> {
+        Some(self.pool)
+    }
     fn name_server(&mut self) -> Option<[u8; 4]> {
         let mut info = [0u8; 16];
         if net_info(&mut info) != 0 {
@@ -88,6 +92,7 @@ pub struct Web {
     roots: Option<&'static [Anchor<'static>]>,
     under_way: Vec<(u32, Fetch)>,
     connecting: Vec<u64>,
+    pool: Pool,
     last: u32,
 }
 
@@ -113,6 +118,7 @@ impl Web {
         if let Some(at) = self.under_way.iter().position(|f| f.0 == number) {
             let mut sockets = Sockets {
                 connecting: &mut self.connecting,
+                pool: &mut self.pool,
             };
             self.under_way.remove(at).1.drop_connection(&mut sockets);
         }
@@ -127,6 +133,7 @@ impl Web {
         let at = self.under_way.iter().position(|f| f.0 == number)?;
         let mut sockets = Sockets {
             connecting: &mut self.connecting,
+            pool: &mut self.pool,
         };
         let done = self.under_way[at].1.step(&mut sockets)?;
         let asked = self.under_way[at].1.address();

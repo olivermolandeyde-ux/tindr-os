@@ -9,6 +9,8 @@
 extern crate alloc;
 
 pub mod cookies;
+mod packed;
+mod pool;
 mod url;
 
 use alloc::boxed::Box;
@@ -19,6 +21,7 @@ use zelqa_net::dns;
 use zelqa_net::http::{Request, Response, ResponseParser, build_request};
 use zelqa_net::tls::{Client as Tls, TlsError};
 
+pub use pool::Pool;
 pub use url::Url;
 pub use zelqa_net::tls::Anchor;
 
@@ -72,6 +75,10 @@ pub trait Machine {
     /// Seconds since 1970, for the validity of certificates.
     fn time(&mut self) -> u64;
     fn entropy(&mut self, into: &mut [u8]);
+    /// The connections and names that are kept from one fetch to the next, if any are.
+    fn pool(&mut self) -> Option<&mut Pool> {
+        None
+    }
 }
 
 /// Why nothing came.
@@ -109,7 +116,7 @@ impl Error {
             Error::NoNetwork => "maskinen har ikke nett",
             Error::UnknownName => "navnet finnes ikke, eller navnetjeneren svarer ikke",
             Error::Unreachable => "tjeneren svarer ikke, eller brøt forbindelsen",
-            Error::BadAnswer => "svaret kunne ikke leses, eller var større enn 8 MB",
+            Error::BadAnswer => "svaret kunne ikke leses, eller var større enn 24 MB",
             Error::TooManyRedirects => "siden sender videre uten ende",
             Error::TimedOut => "det tok for lang tid",
             Error::Tls(why) => match why {
@@ -156,6 +163,8 @@ struct Talk {
     out: Vec<u8>,
     request: Vec<u8>,
     parser: ResponseParser,
+    /// The connection has carried another answer before this one.
+    again: bool,
 }
 
 impl core::fmt::Debug for Fetch {
@@ -172,6 +181,8 @@ pub struct Fetch {
     anchors: &'static [Anchor<'static>],
     cookies: Option<cookies::Cookies>,
     stage: Stage,
+    /// No connection from before is to be tried: one was, and the server had closed it.
+    anew: bool,
     hops: u32,
     deadline: u64,
     /// Past this it is given up, whatever still comes.
@@ -185,6 +196,18 @@ fn address_of(host: &str) -> Option<[u8; 4]> {
         *byte = parts.next()?.parse().ok()?;
     }
     parts.next().is_none().then_some(ip)
+}
+
+/// A socket. When there are no more, one that is only held for later is let go.
+fn open(machine: &mut dyn Machine, datagrams: bool) -> Result<u64, Error> {
+    loop {
+        if let Some(fd) = machine.open(datagrams) {
+            return Ok(fd);
+        }
+        if !pool::make_room(machine) {
+            return Err(Error::NoNetwork);
+        }
+    }
 }
 
 impl Fetch {
@@ -204,6 +227,7 @@ impl Fetch {
             anchors,
             cookies: None,
             stage: Stage::Start,
+            anew: false,
             hops: 0,
             deadline: 0,
             last: 0,
@@ -288,12 +312,22 @@ impl Fetch {
             Stage::Start => {
                 self.deadline = machine.ticks() + PATIENCE_MS;
                 self.last = machine.ticks() + LONGEST_MS;
-                if let Some(ip) = address_of(&self.url.host) {
-                    let fd = machine.open(false).ok_or(Error::NoNetwork)?;
+                if !self.anew
+                    && self.may_be_repeated()
+                    && let Some((fd, tls)) = pool::take(machine, &self.url)
+                {
+                    let talk = self.talk(machine, fd, tls, true)?;
+                    self.stage = Stage::Talking(Box::new(talk));
+                    return Ok(Some(Progress::Moved));
+                }
+                let now = machine.ticks();
+                let known = machine.pool().and_then(|p| p.address(&self.url.host, now));
+                if let Some(ip) = address_of(&self.url.host).or(known) {
+                    let fd = open(machine, false)?;
                     self.stage = Stage::Connecting { fd, ip };
                 } else {
                     let server = machine.name_server().ok_or(Error::NoNetwork)?;
-                    let fd = machine.open(true).ok_or(Error::NoNetwork)?;
+                    let fd = open(machine, true)?;
                     let mut id = [0u8; 2];
                     machine.entropy(&mut id);
                     let id = u16::from_be_bytes(id);
@@ -330,7 +364,10 @@ impl Fetch {
                 let ip = dns::first_a(&answer).ok_or(Error::UnknownName)?;
                 machine.close(fd);
                 self.stage = Stage::Over;
-                let fd = machine.open(false).ok_or(Error::NoNetwork)?;
+                if let Some(pool) = machine.pool() {
+                    pool.remember(&self.url.host, ip.octets(), now);
+                }
+                let fd = open(machine, false)?;
                 self.stage = Stage::Connecting {
                     fd,
                     ip: ip.octets(),
@@ -342,27 +379,69 @@ impl Fetch {
                 match machine.connect(fd, ip, self.url.port) {
                     Io::Done(()) => {}
                     Io::Wait => return Ok(None),
-                    Io::Closed | Io::Failed => return Err(Error::Unreachable),
+                    Io::Closed | Io::Failed => {
+                        // The name may have another address by now.
+                        if let Some(pool) = machine.pool() {
+                            pool.forget(&self.url.host);
+                        }
+                        return Err(Error::Unreachable);
+                    }
                 }
-                let talk = self.talk(machine, fd)?;
+                let talk = self.talk(machine, fd, None, false)?;
                 self.stage = Stage::Talking(Box::new(talk));
                 Ok(Some(Progress::Moved))
             }
             Stage::Talking(talk) => {
                 let before = talk.parser.progress().0;
-                let Some(response) = pump(talk, machine)? else {
+                let pumped = pump(talk, machine);
+                // One that had been idle may have been closed just as it was used again.
+                if pumped.is_err() && talk.again && talk.parser.is_untouched() {
+                    self.drop_connection(machine);
+                    self.anew = true;
+                    self.stage = Stage::Start;
+                    return Ok(Some(Progress::Moved));
+                }
+                let Some(response) = pumped? else {
                     // A large page on a slow line is not given up while it comes.
                     if talk.parser.progress().0 > before {
                         self.deadline = self.last.min(machine.ticks() + PATIENCE_MS);
                     }
                     return Ok(None);
                 };
+                self.put_back(machine);
                 self.answered(machine, response).map(Some)
             }
         }
     }
 
-    fn talk(&mut self, machine: &mut dyn Machine, fd: u64) -> Result<Talk, Error> {
+    /// Whether the request can be made twice with nothing done twice.
+    fn may_be_repeated(&self) -> bool {
+        self.body.is_empty() && matches!(self.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+    }
+
+    /// Leaves the connection to the next fetch, when it is good for one more.
+    fn put_back(&mut self, machine: &mut dyn Machine) {
+        let Stage::Talking(talk) = &self.stage else {
+            return;
+        };
+        let whole = talk.tls.as_ref().is_none_or(|tls| !tls.is_closed());
+        if !whole || !talk.out.is_empty() || !talk.parser.is_reusable() || machine.pool().is_none()
+        {
+            return self.drop_connection(machine);
+        }
+        if let Stage::Talking(talk) = core::mem::replace(&mut self.stage, Stage::Over) {
+            pool::put(machine, &self.url, talk.fd, talk.tls);
+        }
+    }
+
+    /// Sets up the request over `fd`: over `tls` when it is there from before.
+    fn talk(
+        &mut self,
+        machine: &mut dyn Machine,
+        fd: u64,
+        tls: Option<Tls>,
+        again: bool,
+    ) -> Result<Talk, Error> {
         let known = self.cookies.as_ref();
         let known = known.and_then(|c| c.header(&self.url, &self.method, machine.time()));
         let mut headers: Vec<(&str, &str)> = self
@@ -374,10 +453,11 @@ impl Fetch {
         if let Some(known) = known.as_deref().filter(|_| !has("cookie")) {
             headers.push(("Cookie", known));
         }
-        // Pages are asked for as they are: there is nothing here to unpack them with.
         if !has("accept-encoding") {
-            headers.push(("Accept-Encoding", "identity"));
+            headers.push(("Accept-Encoding", "gzip, br"));
         }
+        headers.retain(|h| !h.0.eq_ignore_ascii_case("connection"));
+        headers.push(("Connection", "keep-alive"));
         if !has("user-agent") {
             headers.push(("User-Agent", "ZELQA/1.0"));
         }
@@ -404,9 +484,17 @@ impl Fetch {
             tls: None,
             out: Vec::new(),
             request,
-            parser: ResponseParser::new(),
+            parser: match self.method.as_str() {
+                "HEAD" => ResponseParser::for_head(),
+                _ => ResponseParser::new(),
+            },
+            again,
         };
-        if self.url.secure {
+        if let Some(mut tls) = tls {
+            talk.out = tls.write_app(&talk.request).map_err(Error::Tls)?;
+            talk.request.clear();
+            talk.tls = Some(tls);
+        } else if self.url.secure {
             let mut entropy = [0u8; 32];
             machine.entropy(&mut entropy);
             let mut tls = Tls::with_anchors(&self.url.host, self.anchors, machine.time(), &entropy)
@@ -423,8 +511,9 @@ impl Fetch {
     fn answered(
         &mut self,
         machine: &mut dyn Machine,
-        response: Response,
+        mut response: Response,
     ) -> Result<Progress, Error> {
+        self.anew = false;
         if let Some(cookies) = &self.cookies {
             cookies.take(&self.url, &response.headers, machine.time());
         }
@@ -460,6 +549,7 @@ impl Fetch {
             self.stage = Stage::Start;
             return Ok(Progress::Moved);
         }
+        packed::unpack(&mut response).ok_or(Error::BadAnswer)?;
         Ok(Progress::Page(Page {
             address: self.url.clone(),
             response,

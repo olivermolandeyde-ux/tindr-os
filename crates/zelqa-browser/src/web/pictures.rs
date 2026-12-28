@@ -71,6 +71,18 @@ impl Pictures {
         MOST_PIXELS - self.pixels.get()
     }
 
+    /// One that was asked for will not come after all, and is still wanted.
+    pub fn give_up(&self, source: &str) {
+        if let Some(State::Asked) = self.held.borrow().get(source) {
+            self.wanted.borrow_mut().push(source.to_string());
+        }
+    }
+
+    /// How many pixels are held.
+    pub fn held(&self) -> usize {
+        self.pixels.get()
+    }
+
     pub fn is_wanting(&self) -> bool {
         !self.wanted.borrow().is_empty()
     }

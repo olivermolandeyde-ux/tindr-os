@@ -1125,6 +1125,8 @@ dependencies = [
  "rustls",
  "webpki-roots",
  "zelqa-net",
+ "zelqa-png",
+ "zelqa-woff",
 ]
 
 [[package]]

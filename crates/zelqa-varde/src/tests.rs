@@ -4784,12 +4784,28 @@ fn a_page_that_does_not_come_is_said_and_takes_nothing_from_the_history() {
     let mut b = nett();
     visit(&mut b, FORSIDE);
     follow(&mut b, "/borte");
-    b.shows("Fikk ikke hentet http://fjell.no/borte. Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 8 MB.");
+    b.shows("Fikk ikke hentet http://fjell.no/borte. Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 24 MB.");
     assert!(page_text(&b).contains("Blåbærturen"));
     follow(&mut b, "../kart/./topp.html?lag=1");
-    // The page gone from can no longer be fetched.
+    // The page gone from can no longer be fetched, but it is still here.
     b.machine.0.borrow_mut().pages.remove(FORSIDE);
     press(&mut b, "tegn:tilbake");
+    assert!(page_text(&b).contains("Blåbærturen"));
+    press(&mut b, "tegn:frem");
+    // Those furthest back are not, and are fetched again.
+    let kart = "http://fjell.no/kart/topp.html?lag=1";
+    for n in 0..5 {
+        let page = (200, format!("<p>Side {n}</p>"));
+        let address = format!("http://fjell.no/{n}");
+        b.machine.0.borrow_mut().pages.insert(address.clone(), page);
+        visit(&mut b, &address);
+    }
+    for _ in 0..5 {
+        press(&mut b, "tegn:tilbake");
+    }
+    assert_eq!(b.field_text(), kart);
+    press(&mut b, "tegn:tilbake");
+    assert_eq!(b.field_text(), kart, "the page did not come");
     assert!(page_text(&b).contains("Toppen"));
     let again = (200, "<p>Tilbake igjen</p>".into());
     b.machine.0.borrow_mut().pages.insert(FORSIDE.into(), again);
@@ -6885,7 +6901,7 @@ fn a_press_on_the_words_of_a_label_is_one_on_its_field() {
 
 #[test]
 fn what_a_form_posts_never_goes_with_an_address_one_types() {
-    // The app is busy with a slow page when the form is sent, and fetches nothing.
+    // The app waits for a slow page when the form is sent, and no longer wants that one.
     let mut b = skjema();
     tap(&mut b, 9);
     b.write("kari");
@@ -6898,8 +6914,11 @@ fn what_a_form_posts_never_goes_with_an_address_one_types() {
     tap(&mut b, 10);
     b.machine.0.borrow_mut().slow.clear();
     settle(&mut b);
+    assert_eq!(b.machine.0.borrow().sent.len(), 1, "it is sent once");
     visit(&mut b, "http://fjell.no/inn");
-    assert!(b.machine.0.borrow().sent.is_empty());
+    visit(&mut b, "http://fjell.no/treg");
+    assert_eq!(b.machine.0.borrow().sent.len(), 1);
+    assert_eq!(b.machine.0.borrow().sent[0].url, "http://fjell.no/inn");
 }
 
 #[test]
@@ -7626,7 +7645,8 @@ fn the_list_stands_at_its_field_on_a_turned_page_and_goes_with_the_page() {
 #[test]
 fn no_name_is_cut_in_a_list_the_window_has_room_for_and_it_is_painted() {
     let mut b = with_page(
-        "<select style='width:60px'><option>Valg nummer 0</option><option>Valg nummer 1</option>\
+        "<style>html { background: #246 }</style>\
+         <select style='width:60px'><option>Valg nummer 0</option><option>Valg nummer 1</option>\
          <option>Svalbard og Jan Mayen</option></select>",
     );
     let before = b.picture(dark());
@@ -8423,7 +8443,22 @@ fn a_site_remembers_its_reader_also_when_the_browser_is_started_again() {
     // It is at the foot of the start page.
     let (x, y, dy) = (400, 400, 400);
     b.app.input(Input::Scroll { x, y, dy });
-    b.click("Logg ut av alle nettsider");
+    b.click("Logg ut av alle nettsider …");
+    waited(&mut b, 50);
+    // Not before one has said yes to it.
+    b.click("Avbryt");
+    waited(&mut b, 50);
+    let has = b
+        .machine
+        .0
+        .borrow()
+        .files
+        .keys()
+        .any(|f| f.contains("lager-"));
+    assert!(has, "nothing is forgotten yet");
+    b.click("Logg ut av alle nettsider …");
+    waited(&mut b, 50);
+    b.click("Logg ut");
     waited(&mut b, 50);
     b.find(Kind::Button, "Logget ut overalt");
     let left = |b: &Bench| {
@@ -8515,4 +8550,135 @@ fn sites_long_away_make_room_and_the_readers_files_keep_theirs() {
     keeps(&machine, &mut kept, "b.no", &much.repeat(3));
     passes(&machine, &mut kept, 400);
     assert_eq!(sites(&machine), ["c.no"]);
+}
+
+/// What the tabs say, from the left; nothing when there is only one.
+fn tabs(b: &Bench) -> Vec<String> {
+    let buttons = b.nodes().iter().filter(|n| n.kind == Kind::Button);
+    let names = buttons.filter_map(|n| n.text.strip_prefix("fane:"));
+    names.map(String::from).collect()
+}
+
+#[test]
+fn each_tab_has_its_own_page_as_it_was_left() {
+    let mut b = nett();
+    let form = "<title>Skjema</title><input name=n><p id=p>0</p>\
+        <script>let n = 0; document.querySelector('input').oninput = () => { p.textContent = ++n; };</script>";
+    let (one, two) = ("https://a.no/en", "https://b.no/to");
+    for (url, page) in [(one, form), (two, "<title>To</title><p>Den andre</p>")] {
+        let page = (200, page.to_string());
+        b.machine.0.borrow_mut().pages.insert(url.into(), page);
+    }
+    visit(&mut b, one);
+    waited(&mut b, 200);
+    assert!(tabs(&b).is_empty(), "one page needs no tabs");
+    b.key(Key::Tab);
+    b.write("hei");
+    waited(&mut b, 200);
+    assert!(page_text(&b).contains('3'), "{}", page_text(&b));
+    b.ctrl('t');
+    settle(&mut b);
+    assert_eq!(tabs(&b), ["Skjema", "*Ny fane"]);
+    visit(&mut b, two);
+    assert_eq!(tabs(&b), ["Skjema", "*To"]);
+    assert!(page_text(&b).contains("Den andre"));
+    let before = b.machine.0.borrow().fetches.len();
+    press(&mut b, "fane:Skjema");
+    waited(&mut b, 200);
+    assert_eq!(tabs(&b), ["*Skjema", "To"]);
+    assert_eq!(b.field_text(), one);
+    let text = page_text(&b);
+    assert!(text.contains("hei") && text.contains('3'), "{text}");
+    assert_eq!(
+        b.machine.0.borrow().fetches.len(),
+        before,
+        "nothing is fetched"
+    );
+    // The history is that of the tab: the other one was opened empty.
+    b.app.input(Input::Key(
+        Key::Tab,
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    ));
+    settle(&mut b);
+    assert_eq!(tabs(&b), ["Skjema", "*To"]);
+    // The one beside it is shown when it is closed, and the last one is made empty.
+    b.ctrl('w');
+    settle(&mut b);
+    assert!(tabs(&b).is_empty());
+    assert_eq!(b.field_text(), one);
+}
+
+#[test]
+fn a_link_may_ask_for_a_tab_of_its_own() {
+    for (at, script) in [
+        ("https://a.no/s", ""),
+        ("https://a.no/t", "<script>1</script>"),
+    ] {
+        let mut b = nett();
+        let page = format!("<title>A</title><a href=b target=_blank>Videre</a>{script}");
+        for (url, page) in [
+            (at, page.as_str()),
+            ("https://a.no/b", "<title>B</title><p>Der"),
+        ] {
+            let page = (200, page.to_string());
+            b.machine.0.borrow_mut().pages.insert(url.into(), page);
+        }
+        visit(&mut b, at);
+        waited(&mut b, 100);
+        b.key(Key::Tab);
+        b.key(Key::Enter);
+        settle(&mut b);
+        waited(&mut b, 100);
+        assert_eq!(tabs(&b), ["A", "*B"]);
+        assert_eq!(b.field_text(), "https://a.no/b");
+        assert!(
+            b.nodes()
+                .iter()
+                .any(|n| n.text == "tegn:tilbake" && n.is_off())
+        );
+    }
+}
+
+#[test]
+fn one_need_not_wait_for_a_page_that_does_not_come() {
+    let mut b = nett();
+    visit(&mut b, FORSIDE);
+    b.machine.0.borrow_mut().slow = "http://fjell.no/treg".into();
+    visit(&mut b, "http://fjell.no/treg");
+    assert!(b.nodes().iter().all(|n| n.text != "tegn:oppdater"));
+    press(&mut b, "tegn:stopp");
+    let last = b.machine.0.borrow().fetches.len() as u32 - 1;
+    assert_eq!(b.machine.0.borrow().cancelled, [last]);
+    assert!(b.nodes().iter().all(|n| n.text != "tegn:stopp"));
+    let said = b
+        .nodes()
+        .iter()
+        .any(|n| n.text.contains("Fikk ikke hentet"));
+    assert!(!said, "one knows why it did not come");
+    assert!(page_text(&b).contains("Blåbærturen"));
+    // Nor when something else is asked for: what comes late takes no one's place.
+    visit(&mut b, "http://fjell.no/treg");
+    let kart = "http://fjell.no/kart/topp.html?lag=1";
+    visit(&mut b, kart);
+    let late = (200, "<p>For sent</p>".to_string());
+    let disk = b.machine.0.clone();
+    disk.borrow_mut()
+        .pages
+        .insert("http://fjell.no/treg".into(), late);
+    disk.borrow_mut().slow.clear();
+    settle(&mut b);
+    assert!(page_text(&b).contains("Toppen"));
+    assert_eq!(b.field_text(), kart);
+}
+
+#[test]
+fn what_is_written_on_the_start_page_is_an_address() {
+    let mut b = nett();
+    b.write(FORSIDE);
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert!(page_text(&b).contains("Blåbærturen"));
 }

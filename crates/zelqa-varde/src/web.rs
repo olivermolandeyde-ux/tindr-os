@@ -270,6 +270,31 @@ pub(crate) fn paper() -> &'static Palette {
     Appearance::Light.palette()
 }
 
+/// What stands before an address that is to be opened in a tab of its own, and before one
+/// that is to be opened by the page around a frame and not in the frame.
+pub(crate) const NEW_TAB: &str = "ny-fane:";
+pub(crate) const AROUND: &str = "rundt:";
+
+/// Marks the links that ask for a tab of their own.
+fn mark_new_tabs(el: &mut Element, base: &str) {
+    let blank = |t: &str| t.trim().eq_ignore_ascii_case("_blank");
+    if matches!(el.tag.as_str(), "a" | "area") && el.attr("target").is_some_and(blank) {
+        let base = zelqa_fetch::Url::parse(base);
+        for (name, value) in &mut el.attrs {
+            if name == "href"
+                && let Some(url) = base.as_ref().and_then(|b| b.join(value.trim()))
+            {
+                *value = format!("{NEW_TAB}{}", url.text());
+            }
+        }
+    }
+    for child in &mut el.children {
+        if let Node::Element(inner) = child {
+            mark_new_tabs(inner, base);
+        }
+    }
+}
+
 /// Gives the elements of a page without scripts numbers, which it is told by what is where.
 fn number(el: &mut Element, last: &mut u32) {
     *last += 1;
@@ -301,6 +326,7 @@ impl Page {
         let onward = sent_on(&doc.root);
         give_a_body(&mut doc.root);
         number(&mut doc.root, &mut 0);
+        mark_new_tabs(&mut doc.root, &base);
         if let Some(body) = doc.root.find_tag_mut("body") {
             if count >= MAX_PAGE_NODES - 1 {
                 body.children.push(paragraph(CUT));
@@ -804,6 +830,12 @@ impl Page {
         *self.laid.borrow_mut() = None;
     }
 
+    /// How many pixels its pictures hold.
+    pub(crate) fn pixels(&self) -> usize {
+        let inside = self.all_inside();
+        self.pictures.held() + inside.iter().map(|p| p.pictures.held()).sum::<usize>()
+    }
+
     /// What its scripts want of the app: where to go, what to send, how far to scroll.
     pub(crate) fn wishes(&self) -> Vec<Wished> {
         let mut out = core::mem::take(&mut *self.asked.borrow_mut());
@@ -1110,6 +1142,10 @@ impl Page {
                 None => self.take_picture(&source, None),
             };
         }
+    }
+
+    pub(crate) fn give_up_picture(&self, source: &str) {
+        self.pictures.give_up(source);
     }
 
     pub(crate) fn is_wanting_pictures(&self) -> bool {

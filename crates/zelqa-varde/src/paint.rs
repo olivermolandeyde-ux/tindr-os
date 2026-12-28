@@ -17,7 +17,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use zelqa_browser::layout::PxRect;
 use zelqa_browser::render::paint_at;
-use zelqa_design::{Color, Palette, type_scale as ts};
+use zelqa_design::{Appearance, Color, Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style, sprite};
 use zelqa_look::{hex, outline, overlay, ring, round_cover, switch};
 
@@ -441,6 +441,53 @@ impl Scene<'_> {
                 };
                 icon(c, name, at, ink);
             }
+            Kind::Button if n.text.starts_with("fane:") => {
+                let name = n.text.trim_start_matches("fane:");
+                let (shown, name) = match name.strip_prefix('*') {
+                    Some(name) => (true, name),
+                    None => (false, name),
+                };
+                let (coming, name) = match name.strip_prefix('~') {
+                    Some(name) => (true, name),
+                    None => (false, name),
+                };
+                // The one shown is raised, together with the cross that stands on it.
+                if shown {
+                    let next = self.index(n) + 1;
+                    let cross = self.tree.nodes.get(next);
+                    let cross = cross.filter(|n| n.text.starts_with("lukkfane:"));
+                    let wide = cross.map_or(0, |_| self.layout.rects[next].w);
+                    let whole = Rect::new(r.x, r.y, r.w + wide, r.h);
+                    c.fill_round_rect(whole, 10 * k, p.text, 34);
+                    self.high_edge(c, whole, 10 * k);
+                }
+                self.light(c, r, 10 * k, hovered, pressed);
+                let side = 18 * k;
+                let at = Rect::new(r.x + 8 * k, r.y + (r.h - side) / 2, side, side);
+                if coming {
+                    let dot = 8 * k;
+                    let on = Rect::new(at.x + (side - dot) / 2, r.y + (r.h - dot) / 2, dot, dot);
+                    c.fill_round_rect(on, dot / 2, p.signal, 255);
+                } else {
+                    badge(c, name, at, 6 * k, ts::CAPTION * k as u32);
+                }
+                let style = label_style(k);
+                let x = at.x + side + 8 * k;
+                let room = r.x + r.w - x - 4 * k;
+                if room > 12 * k {
+                    let text = fit(name, &style, room);
+                    let ink = if shown { p.text } else { p.text_muted };
+                    write(c, &text, (x, baseline(r, &style)), &style, ink);
+                }
+            }
+            Kind::Button if n.text.starts_with("lukkfane:") => {
+                let side = 20 * k;
+                let spot = Rect::new(r.x + (r.w - side) / 2, r.y + (r.h - side) / 2, side, side);
+                self.light(c, spot, side / 2, hovered, pressed);
+                let side = 12 * k;
+                let at = Rect::new(r.x + (r.w - side) / 2, r.y + (r.h - side) / 2, side, side);
+                icon(c, "lukk", at, p.text);
+            }
             Kind::Button if n.text.starts_with("side:") => {
                 let name = n.text.trim_start_matches("side:");
                 c.fill_round_rect(r, 16 * k, p.text, 12);
@@ -754,7 +801,17 @@ impl Scene<'_> {
                 Kind::Slider => r.h / 2,
                 _ => 12 * k,
             };
-            ring(c, p, r, round, k);
+            match n.kind {
+                // What has the keyboard in a page shows it itself, and a page fills the
+                // window: its own mark is just inside its edge.
+                Kind::Web => {
+                    let inside = n.page.as_ref().is_some_and(|p| p.writing().is_some());
+                    if !inside && self.link.is_none_or(|l| l.0 != n.id) {
+                        rim(c, r, 0, p.signal, 255, 2 * k);
+                    }
+                }
+                _ => ring(c, p, r, round, k),
+            }
         }
     }
 
@@ -1001,7 +1058,10 @@ impl Scene<'_> {
 
     /// The open list of a choice on a web page.
     fn menu_list(&self, c: &mut Canvas<'_>, menu: &Menu) {
-        let (p, k) = (self.p, self.k);
+        // It is a part of the page it is opened on, which is on light paper.
+        let k = self.k;
+        let light = Appearance::Light.with_contrast(self.p.is_high());
+        let p = light.palette();
         let (w, h) = (c.width(), c.height());
         let r = menu.frame(w, h, k);
         overlay(c, p, r, k);
@@ -1335,6 +1395,9 @@ fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
             &[(2, 8), (8, 2), (14, 8)],
             &[(4, 7), (4, 14), (12, 14), (12, 7)],
         ],
+        "pluss" => &[&[(8, 2), (8, 14)], &[(2, 8), (14, 8)]],
+        "lukk" => &[&[(3, 3), (13, 13)], &[(13, 3), (3, 13)]],
+        "stopp" => &[&[(3, 3), (13, 13)], &[(13, 3), (3, 13)]],
         "terminal" => &[
             &[(2, 3), (14, 3), (14, 13), (2, 13), (2, 3)],
             &[(4, 6), (6, 8), (4, 10)],

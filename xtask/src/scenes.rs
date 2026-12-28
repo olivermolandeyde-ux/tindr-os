@@ -80,6 +80,7 @@ pub const SCENES: &[&str] = &[
     "desktop-nett-start",
     "desktop-nett-home",
     "desktop-nett-list",
+    "desktop-nett-tabs",
     "desktop-files",
     "desktop-files-scrolled",
     "desktop-files-reopened",
@@ -232,7 +233,7 @@ fn images_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
 }
 
 /// What `app-nett` types: Tab to the address field, the address, and Enter.
-pub const NETT_LINE: &str = "\t\t\thttp://10.0.2.2:8080/side\n";
+pub const NETT_LINE: &str = "\t\t\t\thttp://10.0.2.2:8080/side\n";
 
 /// What the test server gives the browser.
 const NETT_FILES: [(&str, &[u8]); 4] = [
@@ -297,6 +298,11 @@ fn nett_desktop(w: i32, h: i32, name: &str) -> Result<(Calculator, (i32, i32)), 
                 c => Key::Char(c),
             })?;
         }
+    }
+    if name == "desktop-nett-tabs" {
+        app.desktop.set_held_keys(false, true);
+        app.key(Key::Char('t'))?;
+        app.desktop.set_held_keys(false, false);
     }
     if name == "desktop-nett-home" {
         pointer = app.button("tegn:hjem")?;
@@ -951,7 +957,9 @@ impl Calculator {
                     self.size = (w, h);
                     self.app.resize(w, h, k);
                 }
-                AppEvent::Key { key, .. } => {
+                AppEvent::Key {
+                    key, shift, ctrl, ..
+                } => {
                     let key = match key {
                         Key::Char(c) => zelqa_varde::Key::Char(c),
                         Key::Space => zelqa_varde::Key::Char(' '),
@@ -961,7 +969,11 @@ impl Calculator {
                         Key::Tab => zelqa_varde::Key::Tab,
                         other => return Err(format!("the scene has no {other:?}")),
                     };
-                    let mods = zelqa_varde::Mods::default();
+                    let mods = zelqa_varde::Mods {
+                        shift,
+                        ctrl,
+                        alt: false,
+                    };
                     self.app.input(zelqa_varde::Input::Key(key, mods));
                 }
                 // As the app's process and the display do it between them.
@@ -1512,7 +1524,8 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             });
             drawn.unwrap_or_else(|why| panic!("{name}: {why}"));
         }
-        "desktop-nett" | "desktop-nett-start" | "desktop-nett-home" | "desktop-nett-list" => {
+        "desktop-nett" | "desktop-nett-start" | "desktop-nett-home" | "desktop-nett-list"
+        | "desktop-nett-tabs" => {
             let drawn = nett_desktop(c.width(), c.height(), name).map(|(app, at)| {
                 app.desktop.render(&mut c);
                 pointed_at(&mut c, &app.desktop, at);
@@ -1794,6 +1807,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-nett-start"
             | "desktop-nett-home"
             | "desktop-nett-list"
+            | "desktop-nett-tabs"
             | "desktop-files"
             | "desktop-files-scrolled"
             | "desktop-files-reopened"

@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 zelqa-net = { path = "../zelqa-net" }
+zelqa-png = { path = "../zelqa-png" }
+zelqa-woff = { path = "../zelqa-woff" }
 # Mozilla's list of the authorities browsers believe (data, CDLA-Permissive-2.0).
 webpki-roots = "1.0"
 

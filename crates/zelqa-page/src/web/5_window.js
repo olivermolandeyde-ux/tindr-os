@@ -267,7 +267,13 @@
     setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback: clearTimeout, structuredClone, fetch, btoa, atob, getComputedStyle,
     matchMedia: q => new MediaQueryList(q), getSelection: () => selection, scrollTo, scroll: scrollTo, scrollBy: (x, y) => scrollTo(0, N.view()[2] + (typeof x === 'object' && x ? x.top || 0 : +y || 0)),
     alert: asks('alert'), confirm: asks('confirm'), prompt: asks('prompt'), print() { }, focus() { }, blur() { }, close() { }, stop() { }, moveTo() { }, resizeTo() { },
-    open(to) { if (to) N.go(new URL(to, document.baseURI).href, false); return null; }, reportError: report,
+    open(to, where = '_blank') {
+      // Only when the user has just done something: a page does not open tabs by itself.
+      if (!to || performance.now() - usedAt > 5000) return null;
+      const own = /^_(self|top|parent)$/i.test(where);
+      N.go((own ? '' : 'ny-fane:') + new URL(to, document.baseURI).href, false);
+      return null;
+    }, reportError: report,
     postMessage(v, only) { v = structuredClone(v); if (typeof only === 'object' && only) only = only.targetOrigin; if (only && only !== '*' && only !== '/' && only !== location.origin && new URL(only, here.href).origin !== location.origin) return; setTimeout(() => G.dispatchEvent(new MessageEvent('message', { data: v, origin: location.origin, source: G }))); },
     createImageBitmap: () => Promise.reject(new DOMException('No pictures can be drawn on yet.', 'NotSupportedError')), localStorage: store(true), sessionStorage: store(false),
     Image: making('img', (el, w, h) => { if (w !== undefined) el.width = w; if (h !== undefined) el.height = h; }), Audio: making('audio', (el, src) => { if (src) el.src = src; }),
@@ -377,9 +383,10 @@
   H.rolled = el => { el.dispatchEvent(new Event('scroll')); };
   H.pay = (form, by) => new URLSearchParams([...new FormData(form, by)].map(([k, v]) => [k, v instanceof File ? v.name : v])).toString();
   // Something the user has done; whether the page is to do what it does by itself.
-  let pointed = null;
+  let pointed = null, usedAt = -Infinity;
   H.user = (el, type, how) => {
     const all = { bubbles: true, cancelable: true, composed: true, view: G, ...how };
+    if (type === 'click' || type === 'keydown') usedAt = performance.now();
     if (type === 'click') {
       for (const [C, t] of [[PointerEvent, 'pointerdown'], [MouseEvent, 'mousedown'], [PointerEvent, 'pointerup'], [MouseEvent, 'mouseup']]) el.dispatchEvent(new C(t, all));
       H.pressedOutside(el);

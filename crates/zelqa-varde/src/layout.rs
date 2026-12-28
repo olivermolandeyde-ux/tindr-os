@@ -91,6 +91,10 @@ pub(crate) const ICON: i32 = 20;
 /// sign (`tegn:`), a shortcut with its letter over its name (`side:`), a line of a list
 /// of pages, title and place with a tab between (`rad:`), and the mark of the browser.
 pub(crate) const SIGN_KEY: i32 = 36;
+/// A tab of a browser (`fane:`): how wide it is at most and at least, how high, and how
+/// wide the cross beside it (`lukkfane:`) is, which stands on the same tab.
+pub(crate) const TAB: (i32, i32, i32) = (200, 34, 34);
+pub(crate) const TAB_CROSS: i32 = 26;
 pub(crate) const SHORTCUT: (i32, i32) = (116, 100);
 pub(crate) const PAGE_ROW: i32 = 46;
 pub(crate) const MARK: i32 = 72;
@@ -328,6 +332,8 @@ impl<'a> Arrange<'a> {
             // A button without a name is only there for its key.
             Kind::Button if n.text.is_empty() => (0, 0),
             Kind::Button if n.text.starts_with("tegn:") => (SIGN_KEY * k, SIGN_KEY * k),
+            Kind::Button if n.text.starts_with("fane:") => (TAB.0 * k, TAB.2 * k),
+            Kind::Button if n.text.starts_with("lukkfane:") => (TAB_CROSS * k, TAB.2 * k),
             Kind::Button if n.text.starts_with("side:") => (SHORTCUT.0 * k, SHORTCUT.1 * k),
             Kind::Button if n.text.starts_with("rad:") => (inner, PAGE_ROW * k),
             Kind::Button if picked(&n.text).is_some() || theme(&n.text).is_some() => {
@@ -402,10 +408,12 @@ impl<'a> Arrange<'a> {
     fn rows(&self, n: &Node, room: i32) -> Vec<Line> {
         let gap = self.gap(n);
         let mut rows: Vec<Line> = Vec::new();
+        let tab = self.tab_width(n, room);
         for &child in &n.children {
             let fills = self.fills(child);
             // What fills a row says how little it can do with.
             let (w, h) = self.measure(child, if fills { 120 * self.k } else { room });
+            let w = if self.is_tab(child) { tab } else { w };
             match rows.last_mut() {
                 Some(row) if row.width + gap + w <= room => {
                     row.width += gap + w;
@@ -501,6 +509,21 @@ impl<'a> Arrange<'a> {
             }
         }
         rows
+    }
+
+    fn is_tab(&self, i: usize) -> bool {
+        let n = self.node(i);
+        n.kind == Kind::Button && n.text.starts_with("fane:")
+    }
+
+    /// How wide each tab of a row is: they share what the rest leaves.
+    fn tab_width(&self, n: &Node, room: i32) -> i32 {
+        let tabs = n.children.iter().filter(|&&c| self.is_tab(c)).count() as i32;
+        let others = n.children.iter().filter(|&&c| !self.is_tab(c));
+        let others: i32 = others.map(|&c| self.measure(c, room).0).sum();
+        let gaps = self.gap(n) * (n.children.len() as i32 - 1).max(0);
+        let each = (room - others - gaps) / tabs.max(1);
+        each.clamp(TAB.1 * self.k, TAB.0 * self.k)
     }
 
     fn is_line(&self, i: usize) -> bool {

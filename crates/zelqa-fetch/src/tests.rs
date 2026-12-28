@@ -34,6 +34,11 @@ struct Host {
     sockets: Vec<Socket>,
     ports: Vec<(u16, u16)>,
     begun: Instant,
+    /// What is kept between fetches, how many connections there were, and how many
+    /// questions for names.
+    pool: Option<crate::Pool>,
+    connections: usize,
+    questions: usize,
 }
 
 impl Host {
@@ -42,6 +47,9 @@ impl Host {
             sockets: Vec::new(),
             ports: ports.to_vec(),
             begun: Instant::now(),
+            pool: None,
+            connections: 0,
+            questions: 0,
         }
     }
 }
@@ -81,6 +89,7 @@ impl Machine for Host {
             Ok(stream) => {
                 stream.set_nonblocking(true).unwrap();
                 *socket = Socket::Stream(stream);
+                self.connections += 1;
                 Io::Done(())
             }
             Err(_) => Io::Failed,
@@ -90,6 +99,7 @@ impl Machine for Host {
         match &mut self.sockets[fd as usize] {
             Socket::Datagrams(answers) => {
                 answers.push(named(data));
+                self.questions += 1;
                 Io::Done(data.len())
             }
             Socket::Stream(s) => match s.write(data) {
@@ -120,6 +130,9 @@ impl Machine for Host {
     }
     fn close(&mut self, fd: u64) {
         self.sockets[fd as usize] = Socket::New;
+    }
+    fn pool(&mut self) -> Option<&mut crate::Pool> {
+        self.pool.as_mut()
     }
     fn name_server(&mut self) -> Option<[u8; 4]> {
         Some([10, 0, 2, 3])
@@ -163,6 +176,7 @@ fn answer_for(request: &str) -> Vec<u8> {
         "/rundt" => body("302 Found", "Location: /rundt\r\n", ""),
         "/uten" => b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nslutt ved lukking".to_vec(),
         "/vert" => body("200 OK", "", request),
+        "/varer" => b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nmer?".to_vec(),
         "/taus" => Vec::new(),
         _ => body("404 Not Found", "", "finnes ikke"),
     }
@@ -187,6 +201,10 @@ fn serve<S: Read + Write>(stream: &mut S) -> bool {
     let silent = answer.is_empty();
     let _ = stream.write_all(&answer);
     let _ = stream.flush();
+    // One that goes on over the same connection.
+    if request.starts_with(b"GET /varer ") {
+        return serve(stream);
+    }
     silent
 }
 
@@ -311,7 +329,7 @@ fn what_is_asked_of_the_server_is_as_a_server_expects() {
     let page = run("https://kjede.test/vert", ROOT).unwrap();
     let asked = text(&page);
     assert!(asked.contains("\r\nHost: kjede.test\r\n"), "{asked}");
-    assert!(asked.contains("Accept-Encoding: identity"), "{asked}");
+    assert!(asked.contains("Accept-Encoding: gzip, br"), "{asked}");
     let page = run("http://kjede.test/uten", ROOT).unwrap();
     assert_eq!(text(&page), "slutt ved lukking");
 }
@@ -560,4 +578,141 @@ fn what_still_comes_is_waited_for_but_not_for_ever() {
     assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
     assert!(seen.iter().any(|&p| p > 55), "{seen:?}");
     assert!(seen.iter().all(|&p| p < 100), "{seen:?}");
+}
+
+/// What a server sends: the same words, forty times, packed in four ways.
+const GZIP: &[u8] = &[
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x73, 0xca, 0x39, 0xbc, 0x34, 0xe9,
+    0xf0, 0xb2, 0xa2, 0xe2, 0xca, 0x9c, 0x92, 0xd4, 0x92, 0xc3, 0x3b, 0x2a, 0x15, 0x9c, 0x46, 0x45,
+    0x46, 0x45, 0x86, 0xac, 0x08, 0x00, 0xb3, 0x65, 0x50, 0x62, 0xd0, 0x02, 0x00, 0x00,
+];
+const ZLIB: &[u8] = &[
+    0x78, 0x9c, 0x73, 0xca, 0x39, 0xbc, 0x34, 0xe9, 0xf0, 0xb2, 0xa2, 0xe2, 0xca, 0x9c, 0x92, 0xd4,
+    0x92, 0xc3, 0x3b, 0x2a, 0x15, 0x9c, 0x46, 0x45, 0x46, 0x45, 0x86, 0xac, 0x08, 0x00, 0x03, 0x2a,
+    0x69, 0xf0,
+];
+const RAW: &[u8] = &[
+    0x73, 0xca, 0x39, 0xbc, 0x34, 0xe9, 0xf0, 0xb2, 0xa2, 0xe2, 0xca, 0x9c, 0x92, 0xd4, 0x92, 0xc3,
+    0x3b, 0x2a, 0x15, 0x9c, 0x46, 0x45, 0x46, 0x45, 0x86, 0xac, 0x08, 0x00,
+];
+const BROTLI: &[u8] = &[
+    0x1b, 0xcf, 0x02, 0xf8, 0x45, 0x27, 0x47, 0x1a, 0x71, 0x84, 0x6d, 0xd9, 0xa9, 0x2e, 0x21, 0x14,
+    0x70, 0xfe, 0xa8, 0x30, 0x42, 0x00, 0x1e, 0x87, 0x36, 0x74, 0xd5, 0x03, 0x26, 0xf5, 0x63,
+];
+
+/// Answers as many requests as `most` on each connection, and then hangs up without a
+/// word. What is asked for says how the answer is packed.
+fn lasting_server(most: usize) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                for _ in 0..most {
+                    let mut request = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        match stream.read(&mut byte) {
+                            Ok(1) => request.push(byte[0]),
+                            _ => return,
+                        }
+                    }
+                    let request = String::from_utf8_lossy(&request).into_owned();
+                    let path = request.split_whitespace().nth(1).unwrap_or("");
+                    let (how, body) = match path {
+                        "/gzip" => ("gzip", GZIP),
+                        "/deflate" => ("deflate", ZLIB),
+                        "/raw" => ("deflate", RAW),
+                        "/br" => ("br", BROTLI),
+                        "/galt" => ("br", GZIP),
+                        "/ikke" => ("gzip", &b"slik"[..]),
+                        _ => ("identity", &b"slik"[..]),
+                    };
+                    let long = body.len();
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Encoding: {how}\r\nContent-Length: {long}\r\n\r\n"
+                    );
+                    let body = if request.starts_with("HEAD") {
+                        &[]
+                    } else {
+                        body
+                    };
+                    let _ = stream.write_all(&[head.as_bytes(), body].concat());
+                }
+            });
+        }
+    });
+    port
+}
+
+fn asked(host: &mut Host, method: &str, address: &str) -> Result<Page, Error> {
+    let mut fetch = Fetch::new(address, method, Vec::new(), Vec::new(), anchors(ROOT))?;
+    let begun = Instant::now();
+    loop {
+        if let Some(done) = fetch.step(host) {
+            return done;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(10), "no end");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn what_was_packed_for_the_way_is_unpacked() {
+    let mut host = Host::new(&[(80, lasting_server(1))]);
+    let words = "Blåbærsyltetøy ".repeat(40);
+    for how in ["gzip", "deflate", "raw", "br"] {
+        let page = asked(&mut host, "GET", &format!("http://a.test/{how}")).unwrap();
+        assert_eq!(text(&page), words, "{how}");
+        let said = page.response.headers.iter().map(|h| h.0.as_str());
+        assert_eq!(said.collect::<Vec<_>>(), [""; 0], "it is no longer so");
+    }
+    // One that is not packed after all is taken as it is, and one that is broken is not.
+    let page = asked(&mut host, "GET", "http://a.test/ikke").unwrap();
+    assert_eq!(text(&page), "slik");
+    let broken = asked(&mut host, "GET", "http://a.test/galt");
+    assert_eq!(broken.unwrap_err(), Error::BadAnswer);
+}
+
+#[test]
+fn a_connection_carries_one_fetch_after_another() {
+    let mut host = Host::new(&[(80, lasting_server(3))]);
+    host.pool = Some(crate::Pool::default());
+    for _ in 0..3 {
+        assert_eq!(
+            text(&asked(&mut host, "GET", "http://a.test/").unwrap()),
+            "slik"
+        );
+    }
+    assert_eq!((host.connections, host.questions), (1, 1));
+    // The server has hung up by now: another is made, and nobody notices.
+    let page = asked(&mut host, "HEAD", "http://a.test/").unwrap();
+    assert_eq!((page.response.status, text(&page).as_str()), (200, ""));
+    assert_eq!((host.connections, host.questions), (2, 1));
+    // What a form sends goes over one of its own, for it must not be sent twice.
+    asked(&mut host, "POST", "http://a.test/").unwrap();
+    assert_eq!(host.connections, 3);
+    // Another server is another connection.
+    asked(&mut host, "GET", "http://b.test/").unwrap();
+    assert_eq!((host.connections, host.questions), (4, 2));
+}
+
+#[test]
+fn a_secure_connection_is_used_again_too_when_the_server_goes_on() {
+    let (_, secure) = servers();
+    let mut host = Host::new(&[(443, secure)]);
+    host.pool = Some(crate::Pool::default());
+    // This server says that it closes, and is believed.
+    for _ in 0..2 {
+        asked(&mut host, "GET", "https://kjede.test/").unwrap();
+    }
+    assert_eq!(host.connections, 2);
+    for _ in 0..4 {
+        let page = asked(&mut host, "GET", "https://kjede.test/varer").unwrap();
+        assert_eq!(text(&page), "mer?");
+    }
+    assert_eq!(host.connections, 3);
+    // A plain page is not asked for over it, nor a secure one over a plain one.
+    let plain = asked(&mut host, "GET", "http://kjede.test/varer");
+    assert_eq!(plain.unwrap_err(), Error::Unreachable);
 }

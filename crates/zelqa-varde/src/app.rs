@@ -1241,7 +1241,14 @@ impl App {
             self.open = Some((id, chosen));
             self.stale = true;
         } else {
-            self.returning = matches!(n.text.as_str(), "tegn:tilbake" | "tegn:frem");
+            let back = matches!(n.text.as_str(), "tegn:tilbake" | "tegn:frem");
+            // A tab, and what is under one that is closed, is as it was when left.
+            let tab = n.text.starts_with("fane:") || n.text.starts_with("lukkfane:");
+            self.returning = back || tab;
+            self.host.waking = self.returning;
+            if n.text == "tegn:stopp" {
+                self.host.stop_loading();
+            }
             self.tell(id, event::PRESS, 0);
         }
     }
@@ -1609,6 +1616,19 @@ impl App {
             Key::Left if mods.alt => "tegn:tilbake",
             Key::Right if mods.alt => "tegn:frem",
             Key::Char('r') if mods.ctrl => "tegn:oppdater",
+            Key::Char('t') if mods.ctrl => "tegn:pluss",
+            Key::Char('w') if mods.ctrl => return self.press_tab(|at, _| at, "lukkfane:"),
+            Key::PageUp if mods.ctrl => {
+                return self.press_tab(|at, all| (at + all - 1) % all, "fane:");
+            }
+            Key::PageDown if mods.ctrl => {
+                return self.press_tab(|at, all| (at + 1) % all, "fane:");
+            }
+            Key::Tab if mods.ctrl && mods.shift => {
+                return self.press_tab(|at, all| (at + all - 1) % all, "fane:");
+            }
+            Key::Tab if mods.ctrl => return self.press_tab(|at, all| (at + 1) % all, "fane:"),
+            Key::Escape if self.host.loading() > 0 => "tegn:stopp",
             Key::Char('l') if mods.ctrl => {
                 let Some(i) = self.signed_field() else {
                     return false;
@@ -1634,6 +1654,27 @@ impl App {
             return false;
         };
         self.press(id);
+        true
+    }
+
+    /// Presses the button that begins with `what` of the tab `which` finds from the one
+    /// that is shown and how many there are.
+    fn press_tab(&mut self, which: impl Fn(usize, usize) -> usize, what: &str) -> bool {
+        let of = |what: &str| -> Vec<i32> {
+            let nodes = self.host.tree.nodes.iter();
+            let all = nodes.filter(|n| n.kind == Kind::Button && n.text.starts_with(what));
+            all.map(|n| n.id).collect()
+        };
+        let tabs = self.host.tree.nodes.iter();
+        let mut tabs = tabs.filter(|n| n.text.starts_with("fane:"));
+        let Some(shown) = tabs.position(|n| n.text.starts_with("fane:*")) else {
+            return false;
+        };
+        let all = of(what);
+        match all.get(which(shown, all.len().max(1))) {
+            Some(&id) => self.press(id),
+            None => return false,
+        }
         true
     }
 
@@ -1723,6 +1764,13 @@ impl App {
             .filter(|&i| nodes[i].kind == Kind::TextArea);
         if let Some(area) = areas.next() {
             return areas.next().is_none().then_some(area);
+        }
+        // A browser that shows no page: what is written is an address or a search.
+        if let Some(field) = self.signed_field()
+            && matches!(key, Key::Char(_))
+            && nodes.iter().all(|n| n.kind != Kind::Web)
+        {
+            return Some(field);
         }
         // A terminal: what is written goes to its line, also after a button. Only
         // letters; Enter is for the button that runs the line.
