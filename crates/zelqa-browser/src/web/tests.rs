@@ -325,9 +325,14 @@ fn what_is_not_css_is_passed_over_and_the_rule_with_it_when_it_is_in_a_selector(
     let css = "p { color: #111 } p, p::-webkit-scrollbar { color: #222 }";
     assert_eq!(color(css, p), "#222222");
     // Asked what can be done, the page is told the truth.
-    let css = "p { color: #111 } @supports (anchor-name: --a) { p { color: #222 } }\
-               @supports not (display: boks) { p { color: #333 } }";
+    let css = "p { color: #111 } @supports not (display: boks) { p { color: #333 } }\
+               @supports (anchor-name: --a) { p { color: #222 } }";
     assert_eq!(color(css, p), "#333333");
+    // Also where the part that is read could be made something of.
+    let css = "div { height: 10px; background: #0000fe; width: 30px; width: 40px 50px }";
+    assert_eq!(one(&page(css, "<div></div>"), BLUE).2, 30);
+    let css = "div { height: 10px; background: #0000fe; width: 30px; width: -40px }";
+    assert_eq!(one(&page(css, "<div></div>"), BLUE).2, 30);
 }
 
 #[test]
@@ -4622,7 +4627,7 @@ fn what_makes_no_sense_is_as_if_it_was_not_said() {
 fn scripts_are_told_how_an_element_looks() {
     use super::style::styled;
     let mut sheets = Sheets::default();
-    sheets.add("main { color: #f00; cursor: help; --a: 5px } p { margin: 1em; font-size: 20px; opacity: .5 }\
+    sheets.add("main { color: #f00; cursor: help; cursor: boks; --a: 5px } p { margin: 1em; font-size: 20px; opacity: .5 }\
                 p::before { content: 'x'; color: blue } .x { transition-duration: 2s; border: 2px dashed }");
     let mut doc = parse_page("<main><p class=x style='width: calc(50% - 4px)'>a</p></main>");
     numbered(&mut doc.root, &mut 0);
