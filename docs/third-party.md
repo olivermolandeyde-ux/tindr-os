@@ -278,6 +278,13 @@ signaturen fra kontotjenesten.
   `crates/zelqa-js/testdata` og `crates/zelqa-page/testdata`. Bare det de skriver ut, brukes.
 - `sha1` og `sha2` (MIT/Apache-2.0, alt i bruk) regner ut `crypto.subtle.digest` på sider.
 
+## Unicode-egenskaper for regulære uttrykk
+
+`assets/unicode/props.bin` sier hvilke tegn som har hver egenskap (`\p{L}`, `\p{Script=Greek}` …).
+Den er laget av `assets/unicode/build.cjs` på verten ut fra Unicode 17 (Unicode License v3),
+hentet med npm-pakkene `@unicode/unicode-17.0.0`, `unicode-property-aliases-ecmascript` og
+`unicode-property-value-aliases-ecmascript` (alle MIT). Pakkene ligger ikke i repoet.
+
 ## Prøvebilder i `zelqa-pictures`
 
 | Path | What | License | Use |

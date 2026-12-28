@@ -73,7 +73,7 @@ macro_rules! as_in_node {
     )*};
 }
 
-as_in_node! { basics objects lists texts later with }
+as_in_node! { basics objects lists texts later with letters rounds }
 
 #[test]
 fn a_script_that_never_ends_is_stopped() {

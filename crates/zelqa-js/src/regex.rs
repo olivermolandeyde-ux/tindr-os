@@ -56,6 +56,12 @@ enum Op {
     /// Marks where a round of a loop begins, and leaves it if the round took nothing.
     Mark(u32),
     Moved(u32),
+    /// One more round of what is to come a number of times, or on past it.
+    Turn(u32),
+    /// Counts a round, and leaves it if it took nothing and was not needed.
+    Turned(u32),
+    /// Counts the rounds of it from none.
+    Afresh(u32),
     /// What follows up to the step given, and whether it must not match.
     Look(u32, bool),
     /// As many of one set as there are, without marks: `[a-z]*` and the like.
@@ -63,12 +69,27 @@ enum Op {
     Done,
 }
 
+/// What comes a number of times, when that is too much to be written out.
+#[derive(Debug, Clone, Copy)]
+struct Turns {
+    least: u32,
+    most: u32,
+    greedy: bool,
+    /// Where the count is, with where the round began after it.
+    mark: u32,
+    end: u32,
+}
+
+/// So many steps a pattern may be written out in for being there several times.
+const MOST_WRITTEN: usize = 64;
+
 #[derive(Debug)]
 pub struct Program {
     pub source: Text,
     pub flags: Text,
     ops: Vec<Op>,
     sets: Vec<Set>,
+    turns: Vec<Turns>,
     marks: usize,
     /// Groups, with the whole as the first, and their names.
     pub groups: usize,
@@ -90,6 +111,8 @@ struct Reader {
     groups: usize,
     names: Vec<(String, usize)>,
     unicode: bool,
+    /// The flag `v`: sets may hold sets, and words.
+    mixed: bool,
     named: bool,
     depth: u32,
 }
@@ -134,93 +157,158 @@ fn all_but(ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
     out
 }
 
-/// Characters by a property of Unicode, as far as they are known here.
+/// Which letters have each property; `assets/unicode/build.cjs` says how it is laid out.
+static PROPS: &[u8] = include_bytes!("../../../assets/unicode/props.bin");
+
+/// The next number in a row of them, which is then shorter.
+fn next_number(rest: &mut &[u8]) -> Option<u32> {
+    let (mut n, mut by) = (0u32, 0);
+    loop {
+        let (&first, more) = rest.split_first()?;
+        *rest = more;
+        n |= u32::from(first & 127).checked_shl(by)?;
+        by += 7;
+        if first < 128 {
+            return Some(n);
+        }
+    }
+}
+
+/// Characters by a property of Unicode.
 fn property(name: &str) -> Option<Vec<(u32, u32)>> {
-    let name = match name.split_once('=') {
-        Some(("Script" | "sc" | "Script_Extensions" | "scx", script)) => {
-            return Some(match script {
-                "Latin" | "Latn" => Vec::from([
-                    (65, 90),
-                    (97, 122),
-                    (0xaa, 0xaa),
-                    (0xba, 0xba),
-                    (0xc0, 0xd6),
-                    (0xd8, 0xf6),
-                    (0xf8, 0x2b8),
-                    (0x1e00, 0x1eff),
-                ]),
-                "Greek" | "Grek" => Vec::from([(0x370, 0x3ff), (0x1f00, 0x1fff)]),
-                "Cyrillic" | "Cyrl" => Vec::from([(0x400, 0x52f), (0x1c80, 0x1c88)]),
-                "Han" | "Hani" => Vec::from([
-                    (0x2e80, 0x2fd5),
-                    (0x3400, 0x4dbf),
-                    (0x4e00, 0x9fff),
-                    (0x2_0000, 0x3_134f),
-                ]),
-                "Hiragana" | "Hira" => Vec::from([(0x3041, 0x309f)]),
-                "Katakana" | "Kana" => Vec::from([(0x30a1, 0x30ff)]),
-                "Hangul" | "Hang" => Vec::from([(0x1100, 0x11ff), (0xac00, 0xd7a3)]),
-                "Arabic" | "Arab" => Vec::from([(0x600, 0x6ff), (0x750, 0x77f)]),
-                "Hebrew" | "Hebr" => Vec::from([(0x591, 0x5f4)]),
-                "Thai" => Vec::from([(0xe01, 0xe5b)]),
-                _ => return None,
-            });
-        }
-        Some(("General_Category" | "gc", name)) => name,
+    let wanted = match name.split_once('=') {
+        Some(("Script" | "sc", script)) => alloc::format!("s:{script}"),
+        Some(("Script_Extensions" | "scx", script)) => alloc::format!("x:{script}"),
+        Some(("General_Category" | "gc", name)) => alloc::format!("g:{name}"),
         Some(_) => return None,
-        None => name,
+        None if name.contains(':') => return None,
+        None => name.to_string(),
     };
-    let test: fn(char) -> bool = match name {
-        "L" | "Letter" | "Alphabetic" | "Alpha" | "ID_Start" | "IDS" | "XID_Start" => {
-            char::is_alphabetic
+    let category = alloc::format!("g:{wanted}");
+    let mut rest = PROPS;
+    while !rest.is_empty() {
+        let long = next_number(&mut rest)? as usize;
+        let (names, more) = rest.split_at_checked(long)?;
+        rest = more;
+        let names = core::str::from_utf8(names).ok()?;
+        // A category may be called by its name alone.
+        let is = names.split('|').any(|n| n == wanted || n == category);
+        let count = next_number(&mut rest)?;
+        let mut out = Vec::with_capacity(if is { count as usize } else { 0 });
+        let mut end = 0;
+        for _ in 0..count {
+            let from = end + next_number(&mut rest)?;
+            let to = from + next_number(&mut rest)?;
+            end = to + 1;
+            if is {
+                out.push((from, to));
+            }
         }
-        "Lu" | "Uppercase_Letter" | "Uppercase" | "Upper" => char::is_uppercase,
-        "Ll" | "Lowercase_Letter" | "Lowercase" | "Lower" => char::is_lowercase,
-        "N" | "Number" => char::is_numeric,
-        "Nd" | "Decimal_Number" => |c| {
-            c.is_numeric()
-                && (c.is_ascii_digit()
-                    || matches!(c as u32, 0x660..=0x669 | 0x6f0..=0x6f9 | 0x966..=0x96f | 0xff10..=0xff19))
-        },
-        "ID_Continue" | "IDC" | "XID_Continue" => |c| c.is_alphanumeric() || c == '_',
-        "White_Space" | "space" | "Z" | "Zs" | "Separator" => char::is_whitespace,
-        "Cc" | "Control" => char::is_control,
-        "Any" => |_| true,
-        "ASCII" => |c| c.is_ascii(),
-        "P" | "Punctuation" => |c| {
-            (c.is_ascii_punctuation()
-                && !matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~'))
-                || matches!(c as u32, 0xa1 | 0xa7 | 0xab | 0xb6 | 0xb7 | 0xbb | 0xbf | 0x2010..=0x2027 | 0x2030..=0x205e | 0x3001..=0x3003 | 0x3008..=0x3011)
-        },
-        "S" | "Symbol" => |c| {
-            matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~')
-                || matches!(c as u32, 0xa2..=0xa6 | 0xa8 | 0xa9 | 0xac | 0xae..=0xb1 | 0xb4 | 0xd7 | 0xf7 | 0x20a0..=0x20c0 | 0x2100..=0x214f | 0x2190..=0x2bff | 0x1f000..=0x1faff)
-        },
-        "M" | "Mark" | "Mn" | "Combining_Mark" | "Nonspacing_Mark" => {
-            |c| matches!(c as u32, 0x300..=0x36f | 0x483..=0x489 | 0x591..=0x5bd | 0x610..=0x61a | 0x64b..=0x65f | 0x1ab0..=0x1aff | 0x1dc0..=0x1dff | 0x20d0..=0x20ff | 0xfe00..=0xfe0f | 0xfe20..=0xfe2f)
+        if is {
+            return Some(out);
         }
-        "Emoji" | "Emoji_Presentation" | "Extended_Pictographic" | "RGI_Emoji" => {
-            |c| matches!(c as u32, 0xa9 | 0xae | 0x203c | 0x2049 | 0x2122 | 0x2139 | 0x2194..=0x21aa | 0x231a..=0x23ff | 0x25aa..=0x27bf | 0x2934..=0x2935 | 0x2b05..=0x2b55 | 0x3030 | 0x303d | 0x3297 | 0x3299 | 0x1f000..=0x1faff)
-        }
-        "Emoji_Modifier" => |c| matches!(c as u32, 0x1f3fb..=0x1f3ff),
-        "Regional_Indicator" => |c| matches!(c as u32, 0x1f1e6..=0x1f1ff),
+    }
+    None
+}
+
+/// What stands for more than one letter at a time, by the names such properties have:
+/// built up as emoji are, so that some which are not in common use are taken too.
+fn property_of_words(name: &str) -> Option<Node> {
+    let set = |name: &str| {
+        Node::Set(Set {
+            ranges: property(name).unwrap_or_default(),
+            not: false,
+        })
+    };
+    let one = |c: char| Node::Char(c as u32);
+    let maybe = |node: Node| Node::Repeat(Box::new(node), 0, 1, true, (0, 0));
+    let many = |node: Node, least: u32| Node::Repeat(Box::new(node), least, u32::MAX, true, (0, 0));
+    let keycap = || {
+        let ranges = Vec::from([(35, 35), (42, 42), (48, 57)]);
+        let first = Node::Set(Set { ranges, not: false });
+        Node::All(Vec::from([first, one('\u{fe0f}'), one('\u{20e3}')]))
+    };
+    let flag = || {
+        Node::All(Vec::from([
+            set("Regional_Indicator"),
+            set("Regional_Indicator"),
+        ]))
+    };
+    let toned = || {
+        Node::All(Vec::from([
+            set("Emoji_Modifier_Base"),
+            set("Emoji_Modifier"),
+        ]))
+    };
+    let shown = || {
+        let plain = Node::All(Vec::from([set("Extended_Pictographic"), one('\u{fe0f}')]));
+        Node::Either(Vec::from([toned(), plain, set("Emoji_Presentation")]))
+    };
+    let tagged = || {
+        let tags = Node::Set(Set {
+            ranges: Vec::from([(0xe0020, 0xe007e)]),
+            not: false,
+        });
+        Node::All(Vec::from([
+            one('\u{1f3f4}'),
+            many(tags, 1),
+            one('\u{e007f}'),
+        ]))
+    };
+    let joined = |least: u32| {
+        let part = || {
+            let more = Node::Either(Vec::from([set("Emoji_Modifier"), one('\u{fe0f}')]));
+            Node::All(Vec::from([set("Extended_Pictographic"), maybe(more)]))
+        };
+        let next = Node::All(Vec::from([one('\u{200d}'), part()]));
+        Node::All(Vec::from([part(), many(next, least)]))
+    };
+    Some(match name {
+        "Basic_Emoji" => shown(),
+        "Emoji_Keycap_Sequence" => keycap(),
+        "RGI_Modifier_Sequence" | "RGI_Emoji_Modifier_Sequence" => toned(),
+        "RGI_Flag_Sequence" | "RGI_Emoji_Flag_Sequence" => flag(),
+        "RGI_Emoji_Tag_Sequence" => tagged(),
+        "RGI_Emoji_ZWJ_Sequence" => joined(1),
+        "RGI_Emoji" => Node::Either(Vec::from([keycap(), flag(), tagged(), joined(1), shown()])),
         _ => return None,
-    };
-    let mut out: Vec<(u32, u32)> = Vec::new();
-    for c in (0..0x3_2000)
-        .filter_map(char::from_u32)
-        .filter(|c| test(*c))
-    {
-        let c = c as u32;
-        match out.last_mut() {
-            Some(last) if last.1 + 1 == c => last.1 = c,
-            _ => out.push((c, c)),
+    })
+}
+
+/// Two sets in one, in order and without gaps that are none.
+fn tidy(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::new();
+    for (a, b) in ranges {
+        match merged.last_mut() {
+            Some(last) if a <= last.1.saturating_add(1) => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
         }
     }
-    if name == "Any" {
-        out = Vec::from([(0, 0x10_ffff)]);
+    merged
+}
+
+/// What is in both.
+fn in_both(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while let (Some(x), Some(y)) = (a.get(i), b.get(j)) {
+        let (from, to) = (x.0.max(y.0), x.1.min(y.1));
+        if from <= to {
+            out.push((from, to));
+        }
+        if x.1 < y.1 { i += 1 } else { j += 1 }
     }
-    Some(out)
+    out
+}
+
+/// A set that may hold whole words beside single letters, as those of the flag `v` do.
+#[derive(Default)]
+struct Mixed {
+    ranges: Vec<(u32, u32)>,
+    words: Vec<Vec<u32>>,
+    /// Ones too many to be written out.
+    more: Vec<Node>,
 }
 
 impl Reader {
@@ -461,6 +549,15 @@ impl Reader {
             return Err("\\ at end of pattern".to_string());
         };
         self.at += 1;
+        if c == 'p' && self.mixed && self.starts("{") {
+            let name = self.text[self.at + 1..].iter();
+            let name = name.map_while(|&c| char::from_u32(c).filter(|c| *c != '}'));
+            let name: String = name.collect();
+            if let Some(node) = property_of_words(&name) {
+                self.at += name.chars().count() + 2;
+                return Ok(Node::Group(None, Box::new(node)));
+            }
+        }
         if let Some(ranges) = self.class(c)? {
             return Ok(Node::Set(Set { ranges, not: false }));
         }
@@ -604,7 +701,174 @@ impl Reader {
         })
     }
 
+    /// What is between `[` and `]` with the flag `v`.
+    fn mixed_set(&mut self) -> Read<Node> {
+        let not = self.eat('^');
+        let all = self.mixed_inside()?;
+        let ranges = tidy(all.ranges);
+        if not {
+            if !all.words.is_empty() || !all.more.is_empty() {
+                return Err("Negated character class may contain strings".to_string());
+            }
+            return Ok(Node::Set(Set { ranges, not: true }));
+        }
+        let single = Node::Set(Set { ranges, not: false });
+        if all.words.is_empty() && all.more.is_empty() {
+            return Ok(single);
+        }
+        // The longest first.
+        let mut words = all.words;
+        words.sort_by_key(|w| core::cmp::Reverse(w.len()));
+        words.dedup();
+        let (long, none): (Vec<_>, Vec<_>) = words.into_iter().partition(|w| !w.is_empty());
+        let mut ways: Vec<Node> = all.more;
+        ways.extend(
+            long.into_iter()
+                .map(|w| Node::All(w.into_iter().map(Node::Char).collect())),
+        );
+        ways.push(single);
+        ways.extend(none.first().map(|_| Node::Empty));
+        Ok(Node::Group(None, Box::new(Node::Either(ways))))
+    }
+
+    /// One after the other of what is in such a set, up to its end.
+    fn mixed_inside(&mut self) -> Read<Mixed> {
+        self.depth += 1;
+        if self.depth > DEEPEST {
+            return Err("Regular expression too large".to_string());
+        }
+        let mut all = Mixed::default();
+        let mut first = true;
+        loop {
+            if self.peek().is_none() {
+                return Err("Unterminated character class".to_string());
+            }
+            if self.eat(']') {
+                break;
+            }
+            let less = !first && self.starts("--");
+            if less || (!first && self.starts("&&")) {
+                self.at += 2;
+                let other = self.mixed_one()?.0;
+                let ranges = tidy(core::mem::take(&mut all.ranges));
+                let theirs = tidy(other.ranges);
+                if less {
+                    all.ranges = in_both(&ranges, &all_but(&theirs));
+                    all.words.retain(|w| !other.words.contains(w));
+                } else {
+                    all.ranges = in_both(&ranges, &theirs);
+                    all.words.retain(|w| other.words.contains(w));
+                }
+                continue;
+            }
+            first = false;
+            let (one, single) = self.mixed_one()?;
+            if let Some(from) = single
+                && self.peek() == Some('-')
+                && !self.starts("--")
+            {
+                self.at += 1;
+                let Some(to) = self.mixed_one()?.1 else {
+                    return Err("Invalid character class".to_string());
+                };
+                if to < from {
+                    return Err("Range out of order in character class".to_string());
+                }
+                all.ranges.push((from, to));
+                continue;
+            }
+            all.ranges.extend(one.ranges);
+            all.words.extend(one.words);
+            all.more.extend(one.more);
+        }
+        self.depth -= 1;
+        Ok(all)
+    }
+
+    /// One thing in such a set, and the letter it is when it is one.
+    fn mixed_one(&mut self) -> Read<(Mixed, Option<u32>)> {
+        let bad = || "Invalid character in character class".to_string();
+        let mut out = Mixed::default();
+        let c = *self.text.get(self.at).ok_or_else(bad)?;
+        self.at += 1;
+        match char::from_u32(c) {
+            Some('[') => {
+                let not = self.eat('^');
+                out = self.mixed_inside()?;
+                if not {
+                    if !out.words.is_empty() || !out.more.is_empty() {
+                        return Err("Negated character class may contain strings".to_string());
+                    }
+                    out.ranges = all_but(&out.ranges);
+                }
+                return Ok((out, None));
+            }
+            Some('(' | ')' | '{' | '}' | '/' | '-' | '|') => return Err(bad()),
+            Some('\\') => {}
+            _ => {
+                out.ranges.push((c, c));
+                return Ok((out, Some(c)));
+            }
+        }
+        let c = self.peek().ok_or_else(bad)?;
+        self.at += 1;
+        if c == 'q' && self.eat('{') {
+            let mut word = Vec::new();
+            loop {
+                let c = self.peek().ok_or_else(bad)?;
+                if c == '|' || c == '}' {
+                    self.at += 1;
+                    let word = core::mem::take(&mut word);
+                    match word[..] {
+                        [one] => out.ranges.push((one, one)),
+                        _ => out.words.push(word),
+                    }
+                    if c == '}' {
+                        return Ok((out, None));
+                    }
+                } else if c == '\\' {
+                    self.at += 1;
+                    word.push(self.char_escape()?);
+                } else {
+                    word.push(self.text[self.at]);
+                    self.at += 1;
+                }
+            }
+        }
+        if c == 'p' && self.starts("{") {
+            let name: String = self.text[self.at + 1..]
+                .iter()
+                .map_while(|&c| char::from_u32(c).filter(|c| *c != '}'))
+                .collect();
+            if let Some(node) = property_of_words(&name) {
+                self.at += name.chars().count() + 2;
+                out.more.push(node);
+                return Ok((out, None));
+            }
+        }
+        if let Some(class) = self.class(c)? {
+            out.ranges = class;
+            return Ok((out, None));
+        }
+        let one = match c {
+            'b' => 8,
+            // Signs that mean something in such a set, and may be written so.
+            '&' | '-' | '!' | '#' | '%' | ',' | ':' | ';' | '<' | '=' | '>' | '@' | '`' | '~' => {
+                c as u32
+            }
+            _ => {
+                self.at -= 1;
+                self.char_escape()?
+            }
+        };
+        out.ranges.push((one, one));
+        Ok((out, Some(one)))
+    }
+
     fn set(&mut self) -> Read<Node> {
+        if self.mixed {
+            return self.mixed_set();
+        }
         let not = self.eat('^');
         let mut ranges = Vec::new();
         loop {
@@ -637,18 +901,8 @@ impl Reader {
                 ranges.push((c, c));
             }
         }
-        ranges.sort_unstable();
-        let mut merged: Vec<(u32, u32)> = Vec::new();
-        for (a, b) in ranges {
-            match merged.last_mut() {
-                Some(last) if a <= last.1.saturating_add(1) => last.1 = last.1.max(b),
-                _ => merged.push((a, b)),
-            }
-        }
-        Ok(Node::Set(Set {
-            ranges: merged,
-            not,
-        }))
+        let ranges = tidy(ranges);
+        Ok(Node::Set(Set { ranges, not }))
     }
 
     /// One character of a set, or `None` when it was a class, which is added.
@@ -679,6 +933,7 @@ impl Reader {
 struct Maker {
     ops: Vec<Op>,
     sets: Vec<Set>,
+    turns: Vec<Turns>,
     marks: usize,
     names: Vec<(String, usize)>,
     groups: usize,
@@ -801,6 +1056,33 @@ impl Maker {
             }
             m.make(inner, back)
         };
+        // One round is made first, to see how long it is.
+        let count = if most == u32::MAX { least } else { most };
+        if count > 1 {
+            let (from, marks, turns) = (self.ops.len(), self.marks, self.turns.len());
+            let at = turns as u32;
+            self.turns.push(Turns {
+                least,
+                most,
+                greedy,
+                mark: marks as u32,
+                end: 0,
+            });
+            self.marks += 2;
+            self.put(Op::Afresh(at))?;
+            let top = self.put(Op::Turn(at))? as u32;
+            self.put(Op::Mark(marks as u32 + 1))?;
+            once(self)?;
+            if (self.ops.len() - from).saturating_mul(count as usize) > MOST_WRITTEN {
+                self.put(Op::Turned(at))?;
+                self.put(Op::Jump(top))?;
+                self.turns[turns].end = self.ops.len() as u32;
+                return Ok(());
+            }
+            self.ops.truncate(from);
+            self.turns.truncate(turns);
+            self.marks = marks;
+        }
         for _ in 0..least {
             once(self)?;
         }
@@ -874,6 +1156,7 @@ pub fn program(source: &Text, flags: &Text) -> Result<Program, String> {
         groups: 0,
         names: Vec::new(),
         unicode,
+        mixed: has('v'),
         named: source.find(&Text::from("(?<"), 0).is_some(),
         depth: 0,
     };
@@ -884,6 +1167,7 @@ pub fn program(source: &Text, flags: &Text) -> Result<Program, String> {
     let mut maker = Maker {
         ops: Vec::new(),
         sets: Vec::new(),
+        turns: Vec::new(),
         marks: 0,
         names: reader.names.clone(),
         groups: reader.groups,
@@ -900,6 +1184,7 @@ pub fn program(source: &Text, flags: &Text) -> Result<Program, String> {
         flags: flags.clone(),
         ops: maker.ops,
         sets: maker.sets,
+        turns: maker.turns,
         marks: maker.marks,
         groups: reader.groups + 1,
         names: reader.names,
@@ -1163,6 +1448,38 @@ impl Search<'_> {
                     true
                 }
                 Op::Moved(m) => self.marks[m as usize] != at,
+                Op::Afresh(n) => {
+                    let m = self.p.turns[n as usize].mark;
+                    self.undo.push(Undo::Mark(m, self.marks[m as usize]));
+                    self.marks[m as usize] = 0;
+                    true
+                }
+                Op::Turn(n) => {
+                    let turns = self.p.turns[n as usize];
+                    let count = self.marks[turns.mark as usize] as u32;
+                    if count >= turns.most {
+                        pc = turns.end;
+                        continue;
+                    }
+                    if count >= turns.least {
+                        let (now, then) = match turns.greedy {
+                            true => (pc + 1, turns.end),
+                            false => (turns.end, pc + 1),
+                        };
+                        self.undo.push(Undo::Way(then, at));
+                        pc = now;
+                        continue;
+                    }
+                    true
+                }
+                Op::Turned(n) => {
+                    let turns = self.p.turns[n as usize];
+                    let m = turns.mark;
+                    let count = self.marks[m as usize];
+                    self.undo.push(Undo::Mark(m, count));
+                    self.marks[m as usize] = count + 1;
+                    count < turns.least as usize || self.marks[m as usize + 1] != at
+                }
                 Op::Many(least, most) => {
                     let op = &self.p.ops[pc as usize + 1];
                     let mut count = 0;

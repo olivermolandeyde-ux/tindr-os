@@ -491,6 +491,12 @@ impl Compiler<'_> {
         self.whole && self.states.len() == 1 && self.states[0].scopes.len() == 1
     }
 
+    /// Whether the innermost scope has a variable of its own by this name.
+    fn is_here(&self, name: Name) -> bool {
+        let scope = self.states.last().and_then(|s| s.scopes.last());
+        scope.is_some_and(|scope| scope.vars.iter().any(|v| v.name == name))
+    }
+
     fn is_module(&self) -> bool {
         self.links.is_some() && self.states.len() == 1 && self.states[0].scopes.len() == 1
     }
@@ -935,7 +941,8 @@ impl Compiler<'_> {
                 self.closure(f, name)?;
                 if self.is_whole() {
                     self.emit(Op::InitVar(f.name));
-                } else if self.is_module() {
+                } else if self.is_module() || self.is_here(f.name) {
+                    // Nothing was in it before, which is no fault.
                     self.init(f.name, Decl::Let);
                 } else {
                     self.store(f.name);
