@@ -3269,3 +3269,6 @@ punktene som Pillow. WebP med tap skiller høyst 2 av 255 i noen punkter, der fa
 spres ut. Tre plantede feil ble alle fanget. Ødelagte filer gir ingen krasj.
 Mangler: AVIF, HEIC, og GIF og WebP som beveger seg (bare første bilde vises). TIFF med JPEG
 inni leses ikke. OBJ og FBX er 3D-modeller, ikke bilder, og er ikke begynt på.
+
+**Nye fasitbilder:** startsiden i Nett (ny knapp) og Filer etter sletting. I Filer lyste «Ny
+mappe» før som om pekeren sto over den, og det gjør den ikke lenger. Sett på før de ble godtatt.
