@@ -144,6 +144,8 @@ struct Asks {
     least: i32,
     low: i32,
     high: i32,
+    /// What is round it, which it is never less than.
+    edges: i32,
     /// Whether it is only what is in it that decides the least.
     by_content: bool,
 }
@@ -270,7 +272,7 @@ impl Sizes {
             });
             if let Some(ends) = ends.collect::<Option<Vec<i32>>>() {
                 let room = ends.into_iter().total() + self.gaps(a);
-                a.least = a.least.min(room);
+                a.least = a.least.min(room.max(a.edges));
             }
         }
         all.sort_by_key(|a| (shares(self, a), if shares(self, a) { 0 } else { a.span }));
@@ -436,7 +438,7 @@ impl Sizes {
         mut self,
         all: &[Asks],
         room: Option<i32>,
-        least: i32,
+        (least, most): (i32, i32),
         gaps: i32,
         fills: bool,
     ) -> Vec<i32> {
@@ -466,8 +468,10 @@ impl Sizes {
                 }
             };
             let mut out = self.give_shares(each);
-            if room.is_none() && out.iter().copied().total() + gaps < least {
-                out = self.give_shares(self.one_share(0..count, least - gaps));
+            let came = out.iter().copied().total() + gaps;
+            if room.is_none() && (came < least || came > most) {
+                let to = came.min(most).max(least);
+                out = self.give_shares(self.one_share(0..count, to - gaps));
             }
             self.base = out;
         }
@@ -712,14 +716,15 @@ fn asks_across(
     }
     let wants = flow.wants(b);
     let (low, high) = (wants.0 + margins, wants.1 + margins);
+    let round = around(look, 0);
+    let round = round[1] + round[3];
     // A field the page gave no size has its own, but may be less where it can be rolled.
     let auto = look.width.is_auto() || (b.natural && look.scrolls != [false; 2]);
     let by_content = auto && look.least[0].is_auto();
     // What cuts its content, or says that it may, can be as narrow as it is told.
     let least = match auto {
         true if look.cut || !look.least[0].is_auto() => {
-            let edges = around(look, 0);
-            let edges = edges[1] + edges[3];
+            let edges = round;
             let said = look.least[0].part(0);
             let said = if look.border_box {
                 said.max(edges)
@@ -736,6 +741,7 @@ fn asks_across(
         least,
         low,
         high,
+        edges: round + margins,
         by_content,
     });
 }
@@ -773,19 +779,23 @@ pub fn wants(flow: &mut Flow, b: &Bx) -> (i32, i32) {
     let least = least.base.iter().copied().total() + gaps;
     let mut most = Sizes::new(&columns, None, gap);
     most.hold(&mut asks);
-    let most = most.end(&asks, None, 0, gaps, false).into_iter().total() + gaps;
+    let most = most
+        .end(&asks, None, (0, OPEN), gaps, false)
+        .into_iter()
+        .total()
+        + gaps;
     (least, most.max(least))
 }
 
 /// Lays out what is in a grid. `h` is how high its inside is when that is known, and
-/// `least` how high it is at the least.
+/// `least` and `limit` how high it is at the least and at the most.
 #[inline(never)]
 pub fn lay<'b>(
     flow: &mut Flow,
     b: &'b Bx,
     w: i32,
     h: Option<i32>,
-    least: Option<i32>,
+    (least, limit): (Option<i32>, Option<i32>),
 ) -> InsideOf<'b> {
     let look = &b.look;
     let given = flow.given.take().unwrap_or_default();
@@ -848,7 +858,7 @@ pub fn lay<'b>(
             }
             sizes.hold(&mut asks);
             let fills = matches!(look.justify, Align::Stretch | Align::Auto);
-            sizes.end(&asks, Some(w), 0, gaps, fills)
+            sizes.end(&asks, Some(w), (0, OPEN), gaps, fills)
         }
     };
     let used = wide.iter().copied().total() + gaps;
@@ -916,20 +926,19 @@ pub fn lay<'b>(
                     least: high,
                     low: high,
                     high,
+                    edges: 0,
                     by_content: true,
                 });
             }
         } else {
             let k = &p.b.look;
             let high = cell.high();
+            let round = around(k, own);
+            let round = round[0] + round[2] + cell.margin[0] + cell.margin[2];
             // One that cuts its content may be as low as it is told.
             let auto = k.height.is_auto() && k.ratio.is_none() && !p.b.replaced;
             let least = match auto && (k.cut || !k.least[1].is_auto()) {
-                true => {
-                    let edges = around(k, own);
-                    let least = k.least[1].part(0) + edges[0] + edges[2];
-                    (least + cell.margin[0] + cell.margin[2]).min(high)
-                }
+                true => (k.least[1].part(0) + round).min(high),
                 false => high,
             };
             asks.push(Asks {
@@ -938,6 +947,7 @@ pub fn lay<'b>(
                 least,
                 low: high,
                 high,
+                edges: round,
                 by_content: k.height.is_auto(),
             });
         }
@@ -977,7 +987,13 @@ pub fn lay<'b>(
         let mut asks = asks.to_vec();
         let mut sizes = Sizes::new(&rows, room, gap.1);
         sizes.hold(&mut asks);
-        sizes.end(&asks, room, least.unwrap_or(0), gaps, fills)
+        sizes.end(
+            &asks,
+            room,
+            (least.unwrap_or(0), limit.unwrap_or(OPEN)),
+            gaps,
+            fills,
+        )
     };
     let whole_of = |high: &[i32]| {
         let used = high.iter().copied().total() + gaps;

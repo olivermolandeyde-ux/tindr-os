@@ -3402,3 +3402,13 @@ bokser med `margin: 0 auto` i en kvadratisk ramme ble midtstilt også loddrett; 
 ble lest som tegnsett; sjeldne kinesiske og japanske tegn; store mål kunne gå rundt.
 Beholdt med vilje: den mykere blåfargen på lenker uten stil, og trekanten i nedtrekkslister.
 Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er bestilt.
+
+## 2026-12-28, ettermiddag: Nett, andre vurdering og rettelser
+- Fersk gransker: sidene 5, koden 4. Kravet er 5, så funnene ble rettet før en ny vurdering.
+- Granskerens verktøy for tilfeldige oppsett er nå en fast prøve (`testdata/cases`, 595 tilfeller).
+  Plantet feil (`text-top` satt til hele høyden) ga 18 utslag; tatt bort igjen, grønt.
+- `xtask check` på 245119b feilet: en sum gikk rundt i bygg med kontroll av tall. Vertsprøvene ble
+  bare kjørt uten den kontrollen. De kjøres nå begge veier, og summene stopper på en grense.
+- Hele QEMU-settet på 245119b: 133 av 133 på x86-64 og 135 av 135 på ARM64.
+- Kjent: `font-synthesis: none` følges ikke, `grid-lanes` finnes ikke, og svært like flytende bokser
+  om hverandre kan stå galt.

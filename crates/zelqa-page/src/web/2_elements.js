@@ -504,9 +504,28 @@
     get index() { const s = this.closest('select'); return s ? s.options.indexOf(this) : 0; }, get form() { return formOf(this); },
   });
   flag('disabled', option);
+  // One of the choices is put in the place of another by its number, or taken away.
+  const putOption = (el, k, v) => {
+    if (k === 'selectedIndex') el.selectedIndex = v;
+    const all = [...el.querySelectorAll('option')];
+    const blank = n => { for (; n > 0; n--) el.append(document.createElement('option')); };
+    if (k === 'length') {
+      all.slice(+v).forEach(o => o.remove());
+      blank(Math.min(+v, 100000) - all.length);
+    } else if (/^\d+$/.test(k)) {
+      if (v === null || v === undefined) return all[k]?.remove();
+      if (all[k]) return all[k].replaceWith(v);
+      blank(Math.min(+k, 100000) - all.length);
+      el.append(v);
+    }
+  };
   const select = kind('HTMLSelectElement', 'select', {
     get type() { return this.multiple ? 'select-multiple' : 'select-one'; },
-    get options() { const all = this.querySelectorAll('option'); return hide(all, { add: o => this.add(o) }); }, get length() { return this.options.length; },
+    get options() {
+      return hold(this, 'options', () => live(() => [...this.querySelectorAll('option')], {
+        add: (o, at) => this.add(o, at), remove: i => this.remove(i), put: (k, v) => putOption(this, k, v),
+      }));
+    }, get length() { return this.options.length; }, set length(v) { putOption(this, 'length', v); },
     get selectedIndex() {
       const v = N.value(this);
       if (this.multiple) return this.options.findIndex(o => o.selected);
@@ -524,6 +543,11 @@
     remove(i) { if (i === undefined) Element.prototype.remove.call(this); else this.options[i]?.remove(); }, [Symbol.iterator]() { return this.options[Symbol.iterator](); },
   });
   hide(select, field);
+  // They are found by their numbers in the list itself too.
+  Object.setPrototypeOf(select, new Proxy(HTMLElement.prototype, {
+    get: (t, k, me) => typeof k === 'string' && /^\d+$/.test(k) ? me.options[k] : Reflect.get(t, k, me),
+    set: (t, k, v, me) => { if (typeof k !== 'string' || !/^\d+$/.test(k)) return Reflect.set(t, k, v, me); putOption(me, k, v); return true; },
+  }));
   text('name autocomplete', select);
   whole('size', select, 0);
   flag('disabled required multiple', select);

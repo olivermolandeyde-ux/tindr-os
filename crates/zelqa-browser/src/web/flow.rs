@@ -655,6 +655,7 @@ impl Flow {
     fn is_closed(look: &Look) -> bool {
         look.cut
             || look.closed
+            || look.framed == Framed::Box
             || look.columned.any()
             || look.float.is_some()
             || look.is_free()
@@ -931,7 +932,9 @@ impl Flow {
                 self.stack(b, w, h, (least, limit))
             }
             Display::Flex | Display::InlineFlex => self.row(b, w, h, (least, limit)),
-            Display::Grid | Display::InlineGrid => super::grid::lay(self, b, w, h, least).0,
+            Display::Grid | Display::InlineGrid => {
+                super::grid::lay(self, b, w, h, (least, limit)).0
+            }
             Display::Table | Display::Group => super::table::lay(self, b, w, h).0,
             _ if b.look.columned.any() => super::columns::lay(self, b, w, h, limit),
             _ if Self::is_closed(&b.look) => self.some_of(b, &b.kids, w, h),
@@ -975,6 +978,7 @@ impl Flow {
     ) -> Inside<'b> {
         if b.in_lines() {
             let mut lines = super::lines::Lines::new(&b.look, w);
+            lines.marked = b.sign.is_some();
             self.run(kids, &mut lines, h, floats, at);
             return self.end_of_lines(lines, h, floats, at);
         }
@@ -1074,6 +1078,11 @@ impl Flow {
             y = on(top, frag.h);
             under = frag.margin.1;
             kept = false;
+            if kid.look.framed == Framed::Name && b.look.framed == Framed::Box {
+                // What comes after the name of a box is by itself.
+                y = on(y, under.room());
+                under = Gap::default();
+            }
             if out.base.is_none() {
                 out.base = frag.base.map(|b| on(b, top));
             }
@@ -1116,7 +1125,13 @@ impl Flow {
                 true => (left, w - right),
                 false => ((x0 - at).max(left), (x1 - at).min(w - right)),
             };
+            let shrinks = look.width.is_auto() && look.display == Display::Table;
             let given = Room {
+                wide: if shrinks {
+                    far - near + left + right
+                } else {
+                    w
+                },
                 w: takes.then_some(far - near).map(|v| {
                     let most = look.most[0].parts(Some(w));
                     let least = look.least[0].parts(Some(w));
@@ -1579,7 +1594,8 @@ impl Flow {
             && (row || b.look.ratio.is_none())
             && !auto[0]
             && !auto[2];
-        if fills && high > 0 {
+        let high = high.max(Edges::of(&b.look, room.wide).down());
+        if fills {
             let most = b.look.most[1].parts(room.high);
             let high = most.map_or(high, |most| high.min(most));
             frag = match self.given {
@@ -1665,7 +1681,9 @@ impl Flow {
                 basis = Some(round(high as f32 * shape) + edges);
             }
             let wants = self.wants(kid);
-            let base = basis.unwrap_or(wants.1);
+            // One that would be as wide as it could is as wide as there is room for.
+            let endless = wants.1 >= super::table::MOST_WIDE;
+            let base = basis.unwrap_or(if endless { w } else { wants.1 });
             let high = said(&k.most[0]).unwrap_or(FAR);
             let low = said(&k.least[0]).unwrap_or_else(|| {
                 // A picture keeps its width, as far as it may be that wide.

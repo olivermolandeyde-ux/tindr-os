@@ -404,6 +404,23 @@ mod tests {
     }
 
     #[test]
+    fn choices_are_put_in_and_taken_away_by_their_numbers() {
+        let page = "<!doctype html><select id=s></select><script>const {log}=console;\
+            s[0]=new Option('10',10);s.options[1]=new Option(25,25);s.options.add(new Option('c'));\
+            log(s.length,s.options.length,s[1].value,s.options[2].text);s[1]=new Option('ny','n');\
+            log(s.innerHTML);s.options.length=2;log(s.length);s[0]=null;log(s.length,s.value);s.length=0;log(s.length)</script>";
+        let mut probe = Probe::new(page, "https://a.no/", (200, 200));
+        let mut said = Vec::new();
+        probe.run(400.0, &mut |_| None, &mut |_, line| {
+            said.push(line.to_string());
+            false
+        });
+        let all =
+            "<option value=\"10\">10</option><option value=\"n\">ny</option><option>c</option>";
+        assert_eq!(said, ["3 3 25 c", all, "2", "1 n", "0"]);
+    }
+
+    #[test]
     fn a_page_in_a_page_is_shown_pressed_and_spoken_to() {
         let outer = "<style>body{margin:0}iframe{display:block;border:0;width:100px;height:60px}</style>\
             <iframe id=f src=https://b.no/x></iframe><iframe id=g srcdoc='<body style=background:#0f0>'></iframe><script>\

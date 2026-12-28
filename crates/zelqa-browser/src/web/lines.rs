@@ -180,6 +180,14 @@ fn turned(row: Vec<Put<'_>>, left: bool) -> Vec<Put<'_>> {
     out.into_iter().flatten().collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Last {
+    Nothing,
+    Word,
+    Whole,
+    Space,
+}
+
 /// Where the next line may be, given how far down and how high it is, and how far down
 /// there may be more room.
 pub type Next<'f> = &'f mut dyn FnMut(i32, i32) -> ((i32, i32), i32);
@@ -192,6 +200,9 @@ pub struct Lines<'b> {
     pub y: i32,
     edges: (i32, i32),
     row: Vec<Put<'b>>,
+    /// Whether something stands on it, and what came last of that and of the spaces.
+    begun: bool,
+    last_put: Last,
     used: i32,
     /// The last place in the line where it may be broken.
     may: Option<usize>,
@@ -213,6 +224,8 @@ pub struct Lines<'b> {
     pub base: Option<i32>,
     pub last: Option<i32>,
     ends: Option<&'b Bx>,
+    /// The mark of an item stands on the first line, also when nothing else does.
+    pub marked: bool,
     /// How many lines there are, and whether there were more than may be shown.
     lines: u16,
     pub over: bool,
@@ -226,6 +239,8 @@ impl<'b> Lines<'b> {
             y: 0,
             edges: (0, wide),
             row: Vec::new(),
+            begun: false,
+            last_put: Last::Nothing,
             used: 0,
             may: None,
             pending: None,
@@ -240,6 +255,7 @@ impl<'b> Lines<'b> {
             base: None,
             last: None,
             ends: None,
+            marked: false,
             lines: 0,
             over: false,
         };
@@ -251,7 +267,19 @@ impl<'b> Lines<'b> {
     }
 
     pub fn is_begun(&self) -> bool {
-        self.row.iter().any(Put::is_there)
+        self.begun
+    }
+
+    /// Finds out anew what the line holds, when something has been taken off it.
+    fn recount(&mut self) {
+        self.begun = self.row.iter().any(Put::is_there);
+        let stays = |p: &&Put<'_>| p.is_there() || matches!(p, Put::Space(_));
+        self.last_put = match self.row.iter().rev().find(stays) {
+            Some(Put::Space(_)) => Last::Space,
+            Some(Put::Whole { .. }) => Last::Whole,
+            Some(_) => Last::Word,
+            None => Last::Nothing,
+        };
     }
 
     /// Whether lines may not end where they are full, in what is open here.
@@ -315,8 +343,7 @@ impl<'b> Lines<'b> {
 
     /// Whether what was put on the line last is room between words.
     fn is_spaced(&self) -> bool {
-        let stays = |p: &&Put<'_>| p.is_there() || matches!(p, Put::Space(_));
-        matches!(self.row.iter().rev().find(stays), Some(Put::Space(_)))
+        self.last_put == Last::Space
     }
 
     /// Room that waits for a word stands where it was written: before what now begins or
@@ -346,6 +373,13 @@ impl<'b> Lines<'b> {
 
     fn push(&mut self, put: Put<'b>) {
         self.used = self.used.saturating_add(put.wide());
+        self.begun |= put.is_there();
+        match &put {
+            Put::Space(_) => self.last_put = Last::Space,
+            Put::Whole { .. } => self.last_put = Last::Whole,
+            put if put.is_there() => self.last_put = Last::Word,
+            _ => {}
+        }
         self.row.push(put);
     }
 
@@ -365,6 +399,7 @@ impl<'b> Lines<'b> {
     /// Goes on to the next line, with what comes after the last place it may be broken.
     fn turn(&mut self, from: Option<usize>, next: Next<'_>) {
         let rest = from.map_or(Vec::new(), |at| self.row.split_off(at));
+        self.recount();
         if let Some(Put::Word {
             b,
             text,
@@ -572,9 +607,7 @@ impl<'b> Lines<'b> {
     pub fn open(&mut self, b: &'b Bx, w: i32) {
         self.put_space();
         // A line may end at both sides of a box that stands in it.
-        let there = |p: &&Put<'_>| p.is_there();
-        let last = self.row.iter().rev().find(there);
-        if !self.holds() && matches!(last, Some(Put::Whole { .. })) {
+        if !self.holds() && self.last_put == Last::Whole {
             self.may = Some(self.row.len());
         }
         self.within.push(b);
@@ -616,6 +649,7 @@ impl<'b> Lines<'b> {
             end -= 1;
         }
         let mut row = core::mem::take(&mut self.row);
+        (self.begun, self.last_put) = (false, Last::Nothing);
         let lefts = |p: &Put<'_>| matches!(p, Put::Word { text, .. } if ways::goes_left(text));
         if self.look.leftward || row.iter().any(lefts) {
             row = turned(row, self.look.leftward);
@@ -674,6 +708,7 @@ impl<'b> Lines<'b> {
             level = next_level;
             next_level += 1;
         }
+        let shown = seen || self.marked || self.broken.is_some();
         let base = self.y + if seen { up } else { halves(&self.look).0 };
         if seen {
             self.base = self.base.or(Some(base));
@@ -803,7 +838,18 @@ impl<'b> Lines<'b> {
                     if let Some((b, from, begun)) = self.spans.pop() {
                         let to = to - b.look.margin[1].part(self.wide);
                         let base = base - heights.rise(level);
-                        back(b, (from, to), (begun, true), base, self.wide, &mut backs);
+                        let base = match shown {
+                            true => base,
+                            false => self.y,
+                        };
+                        back(
+                            b,
+                            (from, to),
+                            (begun, true),
+                            (base, shown),
+                            self.wide,
+                            &mut backs,
+                        );
                     }
                     deep.pop();
                     level = deep.last().copied().unwrap_or(0);
@@ -816,7 +862,14 @@ impl<'b> Lines<'b> {
                 b,
                 (from, x / FINER),
                 (begun, false),
-                base - heights.rise(level),
+                (
+                    if shown {
+                        base - heights.rise(level)
+                    } else {
+                        self.y
+                    },
+                    shown,
+                ),
                 self.wide,
                 &mut backs,
             );
@@ -1039,7 +1092,7 @@ fn back(
     b: &Bx,
     (from, to): (i32, i32),
     (begins, ends): (bool, bool),
-    base: i32,
+    (base, seen): (i32, bool),
     w: i32,
     out: &mut Vec<Mark>,
 ) {
@@ -1047,6 +1100,19 @@ fn back(
     let (over, under) = letters(look);
     let edges = edges(look, w);
     let y = base - over - edges[0];
+    if !seen && edges == [0; 4] {
+        // In a line with nothing to see it is a place alone.
+        if let Some(at) = b.at {
+            out.push(Mark::Place {
+                at,
+                x: from,
+                y: base,
+                w: 0,
+                h: 0,
+            });
+        }
+        return;
+    }
     if let Some(at) = b.at {
         out.push(Mark::Place {
             at,

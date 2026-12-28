@@ -128,7 +128,13 @@ impl Bx {
 
     pub fn is_blank(&self) -> bool {
         match &self.kind {
-            Kind::Words(words, _) => words.iter().all(|w| w.text.trim().is_empty()),
+            // Spaces that do not count make no word: one of spaces alone is held together
+            // by the page itself.
+            Kind::Words(words, _) => {
+                let kept = self.look.spaces.kept();
+                let none = |w: &Word| w.text.is_empty() || (kept && w.text.trim().is_empty());
+                words.iter().all(none)
+            }
             Kind::Break => false,
             Kind::Box => {
                 self.look.display == Display::Inline
@@ -186,6 +192,7 @@ fieldset { border: 2px groove #efefef; padding: .35em .75em .625em; margin: 0 2p
 iframe { border: 2px inset #eee } iframe[frameborder='0'], iframe[frameborder=no] { border: 0 }
 video { object-fit: contain }
 br[clear=all i], br[clear=both i] { clear: both } br[clear=left i] { clear: left } br[clear=right i] { clear: right }
+option { padding: 0 2px 1px; min-height: 1.2em }
 legend { width: fit-content; padding: 0 2px } legend[align=center] { margin: 0 auto } legend[align=right] { margin-left: auto }
 progress, meter { display: inline-block; box-sizing: border-box; width: 10em; height: 1em; vertical-align: -.2em }
 meter { width: 5em }
@@ -208,7 +215,7 @@ input, textarea, select { display: inline-block; border-radius: 3px;
   background: #fff; color: #000; font-size: 13.333px; font-weight: normal; text-align: start; text-indent: 0;
   line-height: normal; padding: 1px 2px; overflow: hidden; white-space: nowrap }
 textarea { padding: 2px; white-space: pre-wrap; font-family: monospace }
-select { box-sizing: border-box; padding: 1px 17px 1px 3px }
+select { box-sizing: border-box; padding: 0 }
 input[type=file] { border: 0; padding: 0; background: transparent }
 input[type=submit], input[type=button], input[type=reset], input[type=image], input::file-selector-button { padding: 1px 6px;
   box-sizing: border-box; background: #efefef; text-align: center }
@@ -681,7 +688,8 @@ impl Maker<'_> {
                     out.push(made);
                     return;
                 }
-                if kids.is_empty() && sizeless {
+                let nameless = gone && el.attr("alt") == Some("") && el.tag == "img";
+                if kids.is_empty() && (sizeless || nameless && !mute && own.ratio.is_none()) {
                     (own.width, own.height) = (Len::ZERO, Len::ZERO);
                 } else if quiet
                     && in_line
@@ -779,6 +787,17 @@ impl Maker<'_> {
             kind,
             Control::Tick | Control::Radio | Control::Area | Control::Slide
         );
+        // One that shows what is chosen in it has room for its arrow, beside what the page
+        // says, and its words stand as they would alone.
+        if kind == Control::Choice && !own.bare {
+            for (pad, more) in own.padding.iter_mut().zip([1.0, 17.0, 1.0, 3.0]) {
+                *pad = match pad {
+                    Len::Sum(v, share) => Len::Sum(*v + more, *share),
+                    _ => Len::px(pad.exact(0.0) + more),
+                };
+            }
+            own.line = LineHeight::Normal;
+        }
         let edge = |own: &Look, n: usize| own.padding[n].size(None).unwrap_or(0) + own.border[n];
         // To the part of a pixel, which counts for how high it is.
         let exact = |n: usize| match own.padding[n].is_share() {
@@ -1036,10 +1055,6 @@ impl Maker<'_> {
         (own.cut, own.scrolls) = (true, [false, true]);
         // Others in its line stand level with the words at its foot.
         own.lift -= super::value::round(own.px * 0.3) as f32;
-        // The room it has as a choice in one line is for the arrow there.
-        if own.padding == [1.0, 17.0, 1.0, 3.0].map(Len::px) {
-            own.padding = [const { Len::ZERO }; 4];
-        }
         let edge = |n: usize| own.border[n] as f32 + own.padding[n].size(None).unwrap_or(0) as f32;
         let edges = match own.border_box {
             true => (edge(0) + edge(2), edge(1) + edge(3)),
@@ -1049,19 +1064,19 @@ impl Maker<'_> {
         text.spaces = Spaces::NoWrap;
         text.line = LineHeight::Normal;
         text.display = Display::Block;
-        let line = text.line_height().max(1) as f32 + 1.0;
         let rows = fields::rows(self.dom.nodes[at].el);
-        if own.height.is_auto() {
-            own.height = Len::px(rows as f32 * line + edges.0);
-        }
         let mut kids = Vec::new();
-        let mut widest = 0;
+        // The widest of the choices, and the highest: all of them have room for that.
+        let (mut widest, mut tallest) = (0, text.line_exact() + 1.0);
         let mut row =
             |maker: &Self, label: &str, mut own: Look, option: Option<usize>, deep: f32| {
-                own.padding = [0.0, 2.0, 1.0, 2.0 + deep].map(Len::px);
-                own.least[1] = Len::px(line - 1.0);
+                let pad = |own: &Look, n: usize| own.padding[n].exact(0.0) + own.border[n] as f32;
+                own.padding[3] = Len::px(own.padding[3].exact(0.0) + deep);
+                let least = own.least[1].exact(0.0);
+                tallest = tallest.max(own.line_exact().max(least) + pad(&own, 0) + pad(&own, 2));
                 let words = maker.words(&unbroken(label), &child_of(&own), None);
-                widest = widest.max(wide(label, &own) + (deep as i32 + 4) * FP);
+                let beside = super::value::whole(pad(&own, 1) + pad(&own, 3));
+                widest = widest.max(wide(label, &own) + beside * FP);
                 let mut made = finished(Rc::new(own), Vec::from([words]), None);
                 made.at = option;
                 kids.push(made);
@@ -1076,6 +1091,7 @@ impl Maker<'_> {
                 "optgroup" => {
                     let mut own = text.clone();
                     (own.bold, own.weight) = (true, 700);
+                    own.padding = [0.0, 2.0, 1.0, 2.0].map(Len::px);
                     row(self, el.attr("label").unwrap_or(""), own, None, 0.0);
                 }
                 "option" => {
@@ -1102,6 +1118,9 @@ impl Maker<'_> {
                 }
                 _ => {}
             }
+        }
+        if own.height.is_auto() {
+            own.height = Len::px(rows as f32 * tallest + edges.0);
         }
         if own.width.is_auto() {
             own.width = Len::px((widest.min(600 * FP) + FP - 1).div_euclid(FP) as f32 + edges.1);

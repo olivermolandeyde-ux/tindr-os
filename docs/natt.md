@@ -260,3 +260,10 @@ kommandokøen, så vi kan snakke tilbake.
 - Alle 421 sidemalene: 93 % av elementene står rett, 329 sider er helt like Chromium.
 - Lister der man kan velge flere, filfelt, ruby, laget fet skrift, bilder i `<object>`.
 - Skript kan bygge innholdet i tomme rammer (`iframe` uten adresse), og det vises.
+- Tilfeldige tabeller, rutenett, flyt og linjer måles mot Chromium. Av de vanskelige tilfellene
+  er 3–4 % av tabellene og rutenettene fortsatt feil, 15 % av linjene og 20 % av flyten.
+- Rutenett som deler spor med det utenfor (`subgrid`), tekst i spalter, og kanter som er presset inn
+  eller står ut.
+- Avsnitt som bare inneholder et hardt mellomrom, forsvant. Det er rettet; mange sider bruker dem.
+- Valglister som skript fyller ut etter nummer, virker.
+- Alle 421 sidemalene: 97,5 % av elementene står rett, 360 sider er helt like Chromium.

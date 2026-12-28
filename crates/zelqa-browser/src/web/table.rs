@@ -170,7 +170,7 @@ pub struct Column {
 }
 
 /// The most of anything there is, so that sums of it hold.
-const MOST_WIDE: i32 = 1 << 24;
+pub const MOST_WIDE: i32 = 1 << 24;
 
 /// The width a page has said, or the share it has asked for.
 fn asked(len: &Len) -> (Option<i32>, Option<f32>) {
@@ -308,6 +308,10 @@ pub fn columns_of(
                 } else {
                     wide + edges
                 };
+                let most = look.most[0]
+                    .parts(None)
+                    .map(|m| m + if look.border_box { 0 } else { edges });
+                let wide = most.map_or(wide, |m| wide.min(m));
                 high = wide.max(low);
                 if is_fixed {
                     low = wide;

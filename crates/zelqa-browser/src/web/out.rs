@@ -402,7 +402,11 @@ impl<'a> Painter<'a> {
             fill: ink(look.paper),
             border: if is_plain { [1; 4] } else { look.border },
             lines: look.border_ink.map(ink),
-            strokes: look.strokes,
+            strokes: if is_plain {
+                [Stroke::Solid; 4]
+            } else {
+                look.strokes
+            },
         };
         let last = look.seen_in.last().copied().unwrap_or(BoxPart::Border);
         if look.blends.is_empty() && last == BoxPart::Border {

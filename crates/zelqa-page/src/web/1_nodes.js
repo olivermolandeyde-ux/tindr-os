@@ -352,17 +352,17 @@
   N.lists(NodeList.prototype);
   const none = Object.setPrototypeOf([], NodeList.prototype);
   // A list that is always as the page is: found anew when it has changed.
-  const live = find => {
+  const live = (find, more) => {
     let all = null, at = -1;
     const now = () => { const v = N.version(); if (v !== at) { all = Object.setPrototypeOf(find(), HTMLCollection.prototype); at = v; } return all; };
     const named = k => typeof k === 'string' && k && !/^\d+$/.test(k) ? now().find(e => e.id === k || e.getAttribute('name') === k) : undefined;
     return new Proxy(none, {
-      get: (_, k) => { const t = now(); return k in t ? t[k] : named(k); },
+      get: (_, k) => { if (more && k in more) return more[k]; const t = now(); return k in t ? t[k] : named(k); },
       has: (_, k) => k in now() || !!named(k),
       ownKeys: () => Reflect.ownKeys(now()),
       getOwnPropertyDescriptor: (_, k) => { const d = Reflect.getOwnPropertyDescriptor(now(), k); if (d && k !== 'length') d.configurable = true; return d; },
       getPrototypeOf: () => HTMLCollection.prototype,
-      set: () => false,
+      set: (_, k, v) => { if (more) more.put(k, v); return !!more; },
     });
   };
 
