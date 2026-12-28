@@ -10,7 +10,7 @@ mod xml;
 
 pub use tokens::read_references;
 pub use tree::{Doctype, Limits, Of, Quirks, Read, Way, read, read_inside};
-pub use xml::as_html;
+pub use xml::{as_html, read as read_xml};
 
 #[cfg(test)]
 mod tests;

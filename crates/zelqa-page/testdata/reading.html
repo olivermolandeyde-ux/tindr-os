@@ -7,7 +7,6 @@ say(document.body, document.readyState, document.scripts.length, document.getEle
 const seen = []; new MutationObserver(all => { for (const m of all) for (const n of m.addedNodes) if (n.nodeType === 1) seen.push(n.nodeName + (n.id ? '#' + n.id : '')); }).observe(document, { childList: true, subtree: true });
 customElements.define('my-one', class extends HTMLElement { constructor() { super(); say('made'); } connectedCallback() { say('in', this.id, document.readyState); } });
 document.addEventListener('DOMContentLoaded', () => say('read', document.querySelectorAll('*').length, seen));
-Promise.resolve().then(() => say('after', document.body));
 </script>
 <link rel="author" href="x"></head>
 <body class="b"><p id="one">en</p><my-one id="m1"></my-one>

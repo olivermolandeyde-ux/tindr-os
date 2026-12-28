@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<meta charset="utf-8"><title>XML</title><svg id="s" viewBox="0 0 9 9" preserveaspectratio="none"><linearGradient gradientunits="userSpaceOnUse"/><foreignObject><div>x</div></foreignObject></svg><math id="m"><mi>x</mi></math><form id="f"><select id="v"></select></form>
+<script>
+const say = (...a) => console.log(a.map(v => v === null ? 'null' : v === undefined ? 'undefined' : typeof v === 'string' ? v : v.nodeType ? '<' + v.nodeName + '>' : JSON.stringify(v)).join(' | '));
+const read = (t, k = 'text/xml') => new DOMParser().parseFromString(t, k);
+const s = document.getElementById('s'); say(s.outerHTML); say(s.getAttribute('viewBox'), s.firstChild.nodeName, s.firstChild.localName, s.querySelector('linearGradient'), s.getAttributeNames());
+say(s.namespaceURI, document.getElementById('m').firstChild.namespaceURI, document.body.namespaceURI, s.querySelector('div').namespaceURI);
+say(document.getElementById('f') instanceof HTMLElement, document.getElementById('v') instanceof HTMLElement, document.getElementById('v') instanceof Node);
+const feed = read('<?xml version="1.0"?>\n<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>Nytt &amp; bra</title><link>http://a.no/</link><item><title>En</title><dc:creator>Kari</dc:creator><description><![CDATA[<b>fet</b>]]></description><pubDate>i dag</pubDate></item><item><title>To</title></item></channel></rss>');
+say(feed.documentElement, feed.documentElement.tagName, feed.nodeType, feed.contentType, feed.querySelectorAll('item').length, feed.querySelector('item > title').textContent, feed.querySelector('link').textContent, feed.querySelector('pubDate').textContent);
+const by = feed.getElementsByTagName('dc:creator')[0]; say(by, by.localName, by.prefix, by.namespaceURI, by.textContent, by instanceof HTMLElement, by instanceof Element, feed.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'creator').length, feed.getElementsByTagNameNS('*', 'title').length, feed.getElementsByTagName('Title').length);
+say(feed.querySelector('description').textContent, feed.querySelector('channel').children.length, feed.documentElement.getAttribute('version'), feed.body, feed.querySelector('title').namespaceURI);
+const icon = read('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><path d="M0 0h4"/><clipPath id="c"/></svg>', 'image/svg+xml'); say(icon.documentElement, icon.documentElement instanceof SVGElement, icon.documentElement.outerHTML, icon.documentElement.childNodes.length, icon.querySelector('clipPath').id);
+const put = document.importNode(icon.documentElement, true); document.body.append(put); say(put.parentNode, put.getAttribute('viewBox'), document.querySelectorAll('svg path').length, put.ownerDocument === document);
+const page = read('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body><p class="x">a<br/>b</p></body></html>', 'application/xhtml+xml'); say(page.body, page.querySelector('p.x') instanceof HTMLElement, page.querySelector('p').nodeName, page.head.firstChild.textContent);
+for (const bad of ['<a><b></a>', '<a>', '', '<a>&nbsp;</a>', '<a b=1/>']) { const d = read(bad), e = d.querySelector('parsererror'); say(!!e, d.documentElement.nodeName, d.getElementsByTagName('parsererror').length); }
+const write = n => new XMLSerializer().serializeToString(n);
+const g = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); g.setAttribute('width', '4'); g.append(document.createElementNS('http://www.w3.org/2000/svg', 'g')); say(write(g));
+say(write(s)); feed.querySelector('description').remove(); say(write(feed).replace(/\n/g, ''));
+const d = document.createElement('div'); d.innerHTML = 'a&nbsp;&lt;<br><img src=x alt=\'"\'><i></i><!--n-->'; say(write(d)); say(write(document.createTextNode('<&>')));
+const made = document.implementation.createDocument('http://www.w3.org/2005/Atom', 'feed', null); made.documentElement.appendChild(made.createElementNS('http://www.w3.org/2005/Atom', 'Entry')).setAttribute('aB', 'c'); say(write(made), made.documentElement.namespaceURI, made.querySelector('Entry').localName);
+const none = document.createElementNS(null, 'Navn'); say(none.namespaceURI, none.nodeName, none instanceof HTMLElement, none.outerHTML);
+s.setAttribute('class', 'a b'); say(s.className instanceof SVGAnimatedString, s.className.baseVal, s.viewBox.baseVal.width, s.className === s.className); const r = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); r.setAttribute('width', '2cm'); r.setAttribute('x', '7'); say(r.width instanceof SVGAnimatedLength, r.width.baseVal.value.toFixed(2), r.width.baseVal.unitType, r.width.baseVal.valueAsString, r.x.baseVal.value, r.height.baseVal.value); r.x.baseVal.value = 9; say(r.getAttribute('x')); r.className.baseVal = 'q'; say(r.outerHTML);
+try { new DOMParser().parseFromString('<a/>', 'text/plain'); } catch (e) { say(e.name); }
+const html = read('<p>a<td>b', 'text/html'); say(html.body.innerHTML, html.contentType, html.documentElement.outerHTML.length);
+</script>

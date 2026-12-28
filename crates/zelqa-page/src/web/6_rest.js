@@ -193,6 +193,44 @@
     [gradient, 'LinearGradient:linearGradient RadialGradient:radialGradient'], [moving, 'Animate:animate AnimateMotion:animateMotion AnimateTransform:animateTransform Set:set'],
     [SVGElement, 'Symbol:symbol ClipPath:clipPath Mask:mask Marker:marker Pattern:pattern Stop:stop Style:style Script:script Title:title Desc:desc Metadata:metadata View:view MPath:mpath Filter:filter ' + 'Blend ColorMatrix ComponentTransfer Composite ConvolveMatrix DiffuseLighting DisplacementMap DistantLight DropShadow Flood FuncA FuncB FuncG FuncR GaussianBlur Image Merge MergeNode Morphology Offset PointLight SpecularLighting SpotLight Tile Turbulence'.split(' ').map(n => `FE${n}:fe${n}`).join(' ')],
   ]) for (const one of all.split(' ')) drawnKind(...one.split(':'), parent);
+  // What an attribute of a drawing says, as an object that follows it.
+  const animated = (name, read, write) => {
+    const C = known(name, Object);
+    return (el, attr) => {
+      const own = Object.create(C.prototype);
+      const base = () => read(el, attr);
+      Object.defineProperty(own, 'baseVal', { get: base, set: v => write && write(el, attr, v), configurable: true, enumerable: true });
+      Object.defineProperty(own, 'animVal', { get: base, configurable: true, enumerable: true });
+      return own;
+    };
+  };
+  const SVGLength = known('SVGLength', Object);
+  const units = ['', '', '%', 'em', 'ex', 'px', 'cm', 'mm', 'in', 'pt', 'pc'], long = { px: 1, '': 1, cm: 96 / 2.54, mm: 9.6 / 2.54, in: 96, pt: 4 / 3, pc: 16, em: 16, ex: 8 };
+  const lengthOf = (el, attr) => {
+    const l = Object.create(SVGLength.prototype), said = () => { const m = /^\s*([-+.\deE]+?)(%|[a-z]{2})?\s*$/.exec(el.getAttribute(attr) ?? (el.localName === 'svg' && /width|height/.test(attr) ? '100%' : '0')); return m ? [parseFloat(m[1]) || 0, m[2] ?? ''] : [0, '']; };
+    const box = () => { const v = (el.ownerSVGElement ?? el).viewBox?.baseVal, r = !v?.width && (el.ownerSVGElement ?? el).getBoundingClientRect(); return [v?.width || r.width || 0, v?.height || r.height || 0]; };
+    const whole = () => { const [w, h] = el.localName === 'svg' && !el.ownerSVGElement ? (r => [r.width, r.height])(el.getBoundingClientRect()) : box(); return /^(x|cx|x1|x2|width|rx)$/.test(attr) ? w : /^(y|cy|y1|y2|height|ry)$/.test(attr) ? h : Math.hypot(w, h) / Math.SQRT2; };
+    const of = { value: [() => { const [n, u] = said(); return u === '%' ? (el.localName === 'svg' && !el.ownerSVGElement ? n / 100 * whole() / (n / 100 || 1) : n * whole() / 100) : n * (long[u] ?? 1); }, v => el.setAttribute(attr, String(+v))], valueInSpecifiedUnits: [() => said()[0], v => el.setAttribute(attr, v + said()[1])], valueAsString: [() => said().join(''), v => el.setAttribute(attr, v)], unitType: [() => { const u = said()[1]; return u ? units.indexOf(u) : 1; }] };
+    for (const k in of) Object.defineProperty(l, k, { get: of[k][0], set: of[k][1], configurable: true, enumerable: true });
+    return hide(l, { newValueSpecifiedUnits(u, v) { el.setAttribute(attr, v + units[u]); }, convertToSpecifiedUnits() { } });
+  };
+  units.slice(1).forEach((u, n) => { Object.defineProperty(SVGLength, 'SVG_LENGTHTYPE_' + ['NUMBER', 'PERCENTAGE', 'EMS', 'EXS', 'PX', 'CM', 'MM', 'IN', 'PT', 'PC'][n], { value: n + 1 }); });
+  const asLength = animated('SVGAnimatedLength', lengthOf), asString = animated('SVGAnimatedString', (el, a) => el.getAttribute(a) ?? (a === 'href' ? el.getAttribute('xlink:href') : null) ?? '', (el, a, v) => el.setAttribute(a, v));
+  const asNumber = animated('SVGAnimatedNumber', (el, a) => parseFloat(el.getAttribute(a)) || 0, (el, a, v) => el.setAttribute(a, v)), asWord = animated('SVGAnimatedEnumeration', () => 1);
+  const asRect = animated('SVGAnimatedRect', (el, a) => { const v = (el.getAttribute(a) ?? '').trim().split(/[\s,]+/).map(Number); return v.length === 4 && !v.some(isNaN) ? new DOMRect(...v) : new DOMRect(); });
+  const asPicture = animated('SVGAnimatedPreserveAspectRatio', (el, a) => ({ align: 6, meetOrSlice: / slice/.test(el.getAttribute(a) ?? '') ? 2 : 1 }));
+  const follow = (names, make, attrs) => {
+    for (const name of names.split(' ')) for (const attr of attrs.split(' ')) {
+      const held = new WeakMap();
+      Object.defineProperty(G['SVG' + name + 'Element'].prototype, attr, { get() { if (!held.has(this)) held.set(this, make(this, attr)); return held.get(this); }, configurable: true, enumerable: true });
+    }
+  };
+  follow('SVG Rect Image Use ForeignObject', asLength, 'x y width height'); follow('Rect Ellipse', asLength, 'rx ry'); follow('Circle Ellipse', asLength, 'cx cy'); follow('Circle', asLength, 'r'); follow('Line', asLength, 'x1 y1 x2 y2');
+  follow('SVG Symbol Marker Pattern', asRect, 'viewBox'); follow('SVG Image Symbol', asPicture, 'preserveAspectRatio'); follow('Use A Image LinearGradient RadialGradient', asString, 'href'); follow('A', asString, 'target'); follow('Stop', asNumber, 'offset'); follow('ClipPath', asWord, 'clipPathUnits');
+  {
+    const held = new WeakMap(), all = Object.getOwnPropertyDescriptor(Element.prototype, 'className') ?? {};
+    Object.defineProperty(SVGElement.prototype, 'className', { get() { if (!held.has(this)) held.set(this, asString(this, 'class')); return held.get(this); }, set() { }, configurable: true, enumerable: all.enumerable ?? true });
+  }
   known('SVGPoint', Object, () => new G.DOMPoint());
   hide(SVGSVGElement.prototype, { createSVGPoint: () => new G.DOMPoint(), createSVGMatrix: () => new G.DOMMatrix(), createSVGRect: () => new DOMRect(), getElementById(id) { return this.querySelector('#' + CSS.escape(id)); }, pauseAnimations() { }, unpauseAnimations() { }, animationsPaused: () => false, getCurrentTime: () => 0, setCurrentTime() { } });
 

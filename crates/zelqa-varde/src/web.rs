@@ -2103,7 +2103,28 @@ fn take_styles(el: &Element, base: &str, host: u32, out: &mut Vec<Said>) {
             .filter_map(|s| s.text.as_ref())
             .map(|t| t.len())
             .sum();
-        let text = wrapped(el.text());
+        // What it names in turn counts before it.
+        let own = el.text();
+        let named = match own.contains("@import") {
+            true => Sheets::default().add(&own),
+            false => Vec::new(),
+        };
+        for name in named {
+            let address = zelqa_fetch::Url::parse(base).and_then(|u| u.join(&name));
+            let Some(address) = address.map(|a| a.text()) else {
+                continue;
+            };
+            if out.len() < MOST_SHEETS && !held(out, &address, None) {
+                out.push(Said {
+                    id: out.len(),
+                    address: Some(address),
+                    text: None,
+                    asked: false,
+                    hosts: hosts(),
+                });
+            }
+        }
+        let text = wrapped(own);
         if !held(out, base, Some(&text)) && read + text.len() <= MAX_STYLE {
             out.push(Said {
                 id: out.len(),

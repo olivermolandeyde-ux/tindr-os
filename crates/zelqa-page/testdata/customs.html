@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<meta charset="utf-8"><title>Egne elementer</title><my-a id="a" x="1" y="2"></my-a>
+<script>
+const said = [], say = (...a) => console.log(a.map(String).join(' | '));
+class A extends HTMLElement {
+  static get observedAttributes() { say('asked'); this.ready = new Map([['x', 1]]); return ['x']; }
+  constructor() { super(); say('made', this.constructor.ready.size, this.getAttribute('x')); }
+  attributeChangedCallback(n, a, b) { say('attr', n, a, b); } connectedCallback() { say('in', this.isConnected); } disconnectedCallback() { say('out'); } adoptedCallback() { say('adopted'); }
+}
+customElements.define('my-a', A);
+const a = document.getElementById('a'); a.setAttribute('x', 3); a.setAttribute('y', 4); a.toggleAttribute('x'); a.x = 5;
+const b = document.createElement('my-a'); b.setAttribute('x', 7); document.body.append(b); b.remove(); document.body.prepend(b); document.body.append(b);
+for (const f of [() => customElements.define('my-a', class extends HTMLElement { }), () => customElements.define('nodash', class extends HTMLElement { }), () => customElements.define('my-B', class extends HTMLElement { }), () => customElements.define('my-b', A), () => customElements.define('my-c', {}), () => new HTMLElement(), () => new (class extends HTMLElement { })()]) try { f(); say('no error'); } catch (e) { say(e.name); }
+say(customElements.get('my-a') === A, customElements.get('nei'), customElements.getName(A));
+customElements.whenDefined('my-late').then(C => say('late', C.name)); customElements.define('my-late', class Late extends HTMLElement { });
+class Bad extends HTMLElement { constructor() { super(); throw new Error('nei'); } } customElements.define('my-bad', Bad);
+const c = document.createElement('my-a').cloneNode(); say(c instanceof A); const t = document.createElement('template'); t.innerHTML = '<my-a x=9></my-a>'; say(t.content.firstChild instanceof A); document.body.append(document.importNode(t.content, true)); say(document.body.lastChild instanceof A);
+document.body.insertAdjacentHTML('beforeend', '<my-a x=8></my-a>'); say(document.body.lastChild.matches(':defined'), document.createElement('my-none').matches(':defined'));
+const host = document.createElement('div'); document.body.append(host); const deep = host.attachShadow({ mode: 'open' }); deep.innerHTML = '<my-deep id=q></my-deep>'; say(deep.firstChild.matches(':defined'));
+customElements.define('my-deep', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<my-deeper></my-deeper>'; } connectedCallback() { say('deep in', this.id); } });
+customElements.define('my-deeper', class extends HTMLElement { connectedCallback() { say('deeper in', this.getRootNode().host.id); } });
+</script>

@@ -255,9 +255,13 @@ impl Vm {
         let promise = super::promise::new(self);
         self.modules[at].promise = promise;
         for from in self.modules[at].asks.clone() {
-            // One that asks for this one in turn does not hold it up.
-            let begun = self.modules[from].promise != NONE;
-            let first = self.start(from)?;
+            // One that asks for this one in turn does not hold it up. One that another
+            // has begun, and that still waits for something, does.
+            let begun = from == at || self.starting.contains(&from);
+            self.starting.push(at);
+            let first = self.start(from);
+            self.starting.pop();
+            let first = first?;
             match self.is_settled(first) {
                 Some((State::Broken, why)) => {
                     if let Kind::Promise(p) = &mut self.heap.obj_mut(first).kind {
@@ -409,6 +413,9 @@ pub fn import(vm: &mut Vm, name: &Value, from: &Text) -> Res {
 /// `import.meta`
 pub fn meta(vm: &mut Vm, url: &Text) -> Res {
     let id = vm.object();
-    vm.put(id, n::url, Value::Str(url.clone()));
+    // Those written in the page itself are told apart by a number after this.
+    let url = url.read();
+    let url = vm.text(url.split("#\u{1}").next().unwrap_or(""));
+    vm.put(id, n::url, url);
     Ok(Value::Obj(id))
 }

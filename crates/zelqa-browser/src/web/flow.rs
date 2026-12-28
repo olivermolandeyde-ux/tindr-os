@@ -636,6 +636,10 @@ impl Flow {
                 };
                 let columns = super::table::columns_of(self, &rows, b, between, joined.as_deref());
                 sum = super::table::wants(&columns, between);
+                // One whose columns do not follow what is in them takes all the room.
+                if look.fixed && look.width.is_share() {
+                    sum.1 = sum.1.max(FAR);
+                }
                 // Never narrower than the longest word over it, which stands outside its lines.
                 let edges = Edges::of_shared(b, 0, None).across();
                 for kid in b.kids.iter().filter(|k| k.look.display == Display::Block) {
@@ -852,7 +856,12 @@ impl Flow {
         // A button with nothing in it stands on the foot of its inside.
         let foot = (look.control && b.kids.is_empty()).then_some(frag.h - edges.all[2] - corner.1);
         frag.base = inside.base.or(foot);
-        frag.last = inside.last;
+        // A row or a grid is a line for what is around it; a table is not.
+        let rows = matches!(
+            look.display,
+            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+        );
+        frag.last = inside.last.or(inside.base.filter(|_| rows));
         frag.filled = inside.h + edges.down();
         frag.above = inside.above;
         if look.leftward && !b.in_lines() {
@@ -1531,7 +1540,9 @@ impl Flow {
     /// Lays out a box once more, now that it is known how high it is to be.
     #[inline(never)]
     fn once_more<'b>(&mut self, b: &'b Bx, room: Room, frag: Frag<'b>, h: i32) -> Frag<'b> {
-        if frag.h == h {
+        // Shares of its height are known only now.
+        let shares = |b: &Bx| b.kids.iter().any(|k| k.look.height.is_share());
+        if frag.h == h && (!b.look.height.is_auto() || !shares(b)) {
             return frag;
         }
         let cares = !matches!(b.look.display, Display::Block | Display::Inline)
@@ -1898,6 +1909,7 @@ impl Flow {
         out.stand_free((w, whole), |k| (along, own_align(k, look.align)));
         out.h = whole;
         out.finish();
+        out.stand_by_first(look.align);
         out
     }
 
@@ -2011,6 +2023,7 @@ impl Flow {
         out.stand_free((w, whole), |k| (own_align(k, look.align), along));
         out.h = whole;
         out.finish();
+        out.stand_by_first(look.align);
         out
     }
 }
@@ -2283,6 +2296,21 @@ impl<'b> Inside<'b> {
         self.base = self.kids.iter().find_map(|k| Some(k.y + k.base?));
     }
 
+    /// What is in a row or a column stands on the line of the first that others are lined
+    /// up with, or of the very first: one with no words stands by its foot.
+    fn stand_by_first(&mut self, all: Align) {
+        let first = self.kids.first();
+        let lined = |k: &&Frag<'_>| {
+            let own = k.look.as_ref().map_or(Align::Auto, |l| l.align_self);
+            matches!(
+                (own, all),
+                (Align::Baseline, _) | (Align::Auto, Align::Baseline)
+            )
+        };
+        let lead = self.kids.iter().find(lined).or(first);
+        self.base = lead.map(|k| k.y + k.base.unwrap_or(k.h));
+    }
+
     pub fn of(kids: Vec<Frag<'b>>, h: i32) -> Self {
         let mut out = Inside {
             kids,
@@ -2325,6 +2353,19 @@ impl InsideOf<'_> {
 
 impl<'b> InsideOf<'b> {
     /// How those that stand free of it would stand in a grid this large.
+    pub fn free_from(
+        mut self,
+        (x, y): (i32, i32),
+        room: (i32, i32),
+        how: impl Fn(&Bx) -> (Align, Align),
+    ) -> Self {
+        for free in self.0.free.iter_mut().filter(|f| f.within.is_none()) {
+            (free.x, free.y) = (x, y);
+            free.within = Some((room, how(free.b)));
+        }
+        self
+    }
+
     pub fn free_in(mut self, room: (i32, i32), how: impl Fn(&Bx) -> (Align, Align)) -> Self {
         let own = self.0.free.iter_mut().filter(|f| f.within.is_none());
         for free in own {

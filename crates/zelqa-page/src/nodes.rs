@@ -9,9 +9,10 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use zelqa_browser::html::{self, COMMENT, OLD_WAYS, Of, parse_inside, parse_whole};
+use zelqa_browser::html5::read_xml;
 use zelqa_browser::web::pictures::{self, BOARD};
 use zelqa_browser::web::sheet::{
-    HOST, Live, MODAL, POPPED, SHADE, Selector, live_fits, read_selectors,
+    HOST, Live, MODAL, POPPED, SHADE, Selector, UNKNOWN, live_fits, read_selectors,
 };
 use zelqa_js::{Args, Id, Kind, Marker, NONE, Native, Res, Text, Thing, Value, Vm};
 
@@ -34,6 +35,8 @@ pub struct Node {
     pub tag: Rc<str>,
     /// Of a drawing (`svg`) and not of the page.
     pub drawn: bool,
+    /// Of a document in XML: the namespace it is in, or nothing for none.
+    pub ns: Option<Rc<str>>,
     pub attrs: Vec<(Rc<str>, Rc<str>)>,
     pub text: Text,
     /// Rules put in a `<style>` one by one.
@@ -65,6 +68,7 @@ impl Node {
             kind,
             tag,
             drawn: false,
+            ns: None,
             attrs: Vec::new(),
             text: Text::empty(),
             rules: String::new(),
@@ -179,11 +183,16 @@ pub fn plant(vm: &mut Vm, to: Id, all: Vec<html::Node>, drawn: bool) {
                 continue;
             }
             html::Node::Element(el) => {
-                let tag = page(vm).name(&el.tag);
+                let is_drawn = drawn || el.tag == "svg";
+                let own = |name: &str| match is_drawn {
+                    true => drawn_name(name).to_string(),
+                    false => name.to_string(),
+                };
+                let tag = page(vm).name(&own(&el.tag));
                 let mut new = Node::new(ELEMENT, tag);
-                new.drawn = drawn || el.tag == "svg";
+                new.drawn = is_drawn;
                 for (name, value) in el.attrs {
-                    let name = page(vm).name(&name);
+                    let name = page(vm).name(&own(&name));
                     new.attrs.push((name, Rc::from(value)));
                 }
                 let inside = new.drawn && el.tag != "foreignobject";
@@ -202,6 +211,72 @@ pub fn plant(vm: &mut Vm, to: Id, all: Vec<html::Node>, drawn: bool) {
         };
         add(vm, to, id, NONE);
     }
+}
+
+pub const XHTML: &str = "http://www.w3.org/1999/xhtml";
+pub const SVG: &str = "http://www.w3.org/2000/svg";
+
+/// The namespaces that count where something stands: by their short names, the inner last.
+type Spaces = Vec<(Rc<str>, Rc<str>)>;
+
+/// As [`plant`], for what has been read as XML.
+fn plant_xml(vm: &mut Vm, to: Id, all: Vec<html::Node>, spaces: &mut Spaces) {
+    for one in all {
+        let el = match one {
+            html::Node::Element(el) if el.tag != COMMENT => el,
+            plain => {
+                plant(vm, to, Vec::from([plain]), false);
+                continue;
+            }
+        };
+        let around = spaces.len();
+        for (name, value) in &el.attrs {
+            let short = match name.strip_prefix("xmlns") {
+                Some("") => "",
+                Some(rest) => rest.strip_prefix(':').unwrap_or(""),
+                None => continue,
+            };
+            let own = (page(vm).name(short), page(vm).name(value));
+            spaces.push(own);
+        }
+        let short = el.tag.split_once(':').map_or("", |t| t.0);
+        let space = spaces.iter().rev().find(|s| &*s.0 == short);
+        let space = space.map_or_else(|| Rc::from(""), |s| s.1.clone());
+        let mut new = Node::new(ELEMENT, page(vm).name(&el.tag));
+        new.drawn = &*space != XHTML;
+        new.ns = Some(space);
+        for (name, value) in el.attrs {
+            let name = page(vm).name(&name);
+            new.attrs.push((name, Rc::from(value)));
+        }
+        let id = make(vm, new);
+        add(vm, to, id, NONE);
+        plant_xml(vm, id, el.children, spaces);
+        spaces.truncate(around);
+    }
+}
+
+/// What is written in small letters by those who read HTML, and stands otherwise in a
+/// drawing (HTML § 13.2.6.1 and § 13.2.6.5).
+const DRAWN_NAMES: &str = "altGlyph altGlyphDef altGlyphItem animateColor animateMotion animateTransform clipPath \
+    feBlend feColorMatrix feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting \
+    feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR \
+    feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting \
+    feSpotLight feTile feTurbulence foreignObject glyphRef linearGradient radialGradient textPath \
+    attributeName attributeType baseFrequency baseProfile calcMode clipPathUnits diffuseConstant \
+    edgeMode filterUnits gradientTransform gradientUnits kernelMatrix kernelUnitLength keyPoints \
+    keySplines keyTimes lengthAdjust limitingConeAngle markerHeight markerUnits markerWidth \
+    maskContentUnits maskUnits numOctaves pathLength patternContentUnits patternTransform \
+    patternUnits pointsAtX pointsAtY pointsAtZ preserveAlpha preserveAspectRatio primitiveUnits \
+    refX refY repeatCount repeatDur requiredExtensions requiredFeatures specularConstant \
+    specularExponent spreadMethod startOffset stdDeviation stitchTiles surfaceScale systemLanguage \
+    tableValues targetX targetY textLength viewBox viewTarget xChannelSelector yChannelSelector \
+    zoomAndPan";
+
+/// The name of an element or an attribute in a drawing, as it is written there.
+fn drawn_name(name: &str) -> &str {
+    let mut all = DRAWN_NAMES.split_ascii_whitespace();
+    all.find(|n| n.eq_ignore_ascii_case(name)).unwrap_or(name)
 }
 
 /// Links `id`, which is in no tree, under `to`, before `before` or last.
@@ -661,6 +736,7 @@ fn copied(vm: &mut Vm, id: Id, deep: bool, depth: u32) -> Id {
     };
     let mut new = Node::new(n.kind, n.tag.clone());
     new.drawn = n.drawn;
+    new.ns = n.ns.clone();
     new.attrs = n.attrs.clone();
     new.text = n.text.clone();
     let inner = if &*n.tag == "template" { n.inner } else { NONE };
@@ -988,10 +1064,18 @@ struct Seen<'v> {
 
 impl Live for Seen<'_> {
     fn tag(&self, at: u32) -> &str {
-        node(self.vm, at).map_or("", |n| &n.tag)
+        // Of `<dc:title>` in XML the rules know the last part.
+        node(self.vm, at).map_or("", |n| match (&n.ns, n.tag.split_once(':')) {
+            (Some(_), Some((_, own))) => own,
+            _ => &n.tag,
+        })
     }
     fn attr(&self, at: u32, name: &str) -> Option<&str> {
-        node(self.vm, at)?.attr(name)
+        let n = node(self.vm, at)?;
+        if name == UNKNOWN {
+            return is_unknown(self.vm, n).then_some("");
+        }
+        n.attr(name)
     }
     fn parent(&self, at: u32) -> Option<u32> {
         let up = link(self.vm, at, |n| n.parent);
@@ -1194,13 +1278,16 @@ const GETTERS: &[Get] = &[
     }),
     ("localName", |vm, a| {
         let id = this_id(vm, a)?;
-        Ok(Value::Str(
-            node(vm, id).map_or(Text::empty(), |n| Text::from(&*n.tag)),
-        ))
+        Ok(Value::Str(node(vm, id).map_or(Text::empty(), |n| {
+            Text::from(match (&n.ns, n.tag.split_once(':')) {
+                (Some(_), Some((_, own))) => own,
+                _ => &n.tag,
+            })
+        })))
     }),
     ("nodeName", |vm, a| {
         let id = this_id(vm, a)?;
-        let name = node(vm, id).map(|n| match n.kind == ELEMENT && !n.drawn {
+        let name = node(vm, id).map(|n| match n.kind == ELEMENT && !n.drawn && n.ns.is_none() {
             true => n.tag.to_ascii_uppercase(),
             false => n.tag.to_string(),
         });
@@ -1271,7 +1358,11 @@ const METHODS: &[Do] = &[
         let id = this_id(vm, a)?;
         let tag = string_arg(vm, a, 0)?;
         Ok(all_inside(vm, id, |n| {
-            tag == "*" || n.tag.eq_ignore_ascii_case(&tag)
+            tag == "*"
+                || match n.ns {
+                    Some(_) => *n.tag == *tag,
+                    None => n.tag.eq_ignore_ascii_case(&tag),
+                }
         }))
     }),
     ("getElementsByClassName", 1, |vm, a| {
@@ -1423,6 +1514,39 @@ const HELPERS: &[Do] = &[
         page(vm).customs = true;
         Ok(Value::Undef)
     }),
+    // XML in a fragment, and what is wrong with it: the line, the place on it, and why.
+    ("readXml", 1, |vm, a| {
+        let text = string_arg(vm, a, 0)?;
+        let made = make(vm, Node::new(FRAGMENT, Rc::from("#document-fragment")));
+        let (read, wrong) = read_xml(&text);
+        plant_xml(vm, made, read, &mut Spaces::new());
+        let wrong = match wrong {
+            Some((line, place, why)) => {
+                let why = vm.text(&why);
+                vm.list(Vec::from([
+                    Value::Num(line as f64),
+                    Value::Num(place as f64),
+                    why,
+                ]))
+            }
+            None => Value::Null,
+        };
+        Ok(vm.list(Vec::from([Value::Obj(made), wrong])))
+    }),
+    // The namespace of an element, when it is said.
+    ("space", 2, |vm, a| {
+        let id = node_arg(vm, a, 0)?;
+        if let Value::Str(own) = vm.arg(a, 1) {
+            let own = page(vm).name(&own.read());
+            if let Some(n) = node_mut(vm, id) {
+                n.ns = Some(own);
+            }
+        }
+        Ok(match node(vm, id).and_then(|n| n.ns.clone()) {
+            Some(ns) => Value::Str(Text::from(&*ns)),
+            None => Value::Undef,
+        })
+    }),
     // A whole page, in a fragment.
     ("readPage", 1, |vm, a| {
         let text = string_arg(vm, a, 0)?;
@@ -1549,6 +1673,9 @@ pub fn picture_of(vm: &Vm, id: Id, depth: u32) -> Option<html::Node> {
             .collect(),
         children: Vec::new(),
     };
+    if is_unknown(vm, n) {
+        el.attrs.push((UNKNOWN.to_string(), String::new()));
+    }
     if n.modal > 0 {
         let name = if n.modal == 1 { MODAL } else { POPPED };
         el.attrs.push((name.to_string(), String::new()));
@@ -1593,6 +1720,11 @@ pub fn picture_of(vm: &Vm, id: Id, depth: u32) -> Option<html::Node> {
         el.children.extend(sheets_on(vm, put_on));
     }
     Some(html::Node::Element(el))
+}
+
+/// Whether it is an element of the page's own that no script has said what is.
+fn is_unknown(vm: &Vm, n: &Node) -> bool {
+    n.kind == ELEMENT && !n.drawn && n.tag.contains('-') && !page_of(vm).defined.contains(&n.tag)
 }
 
 /// What scripts have put on a page or a shadow of sheets, as a `<style>`.

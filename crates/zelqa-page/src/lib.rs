@@ -91,7 +91,7 @@ impl Scripts {
         let mut scripts = match set_up(&mut vm) {
             Ok(()) => Scripts {
                 vm,
-                loader: Loader::default(),
+                loader: Loader::new(),
                 told: 0,
             },
             Err(_) => return None,

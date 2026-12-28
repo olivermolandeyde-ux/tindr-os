@@ -28,6 +28,8 @@ const MOST_IN_ALL: u32 = 6_000_000;
 /// what it stands in: the key of what casts it.
 pub const HOST: &str = "\u{1}host";
 pub const SHADE: &str = "\u{1}shade";
+/// Told of an element of the page's own that no script has said what is.
+pub const UNKNOWN: &str = "\u{1}unknown";
 pub const MODAL: &str = "\u{1}modal";
 /// And of a popover that is shown.
 pub const POPPED: &str = "\u{1}popped";
@@ -106,6 +108,8 @@ enum Simple {
     /// `:host`, with what is asked of it, and `:host-context()`.
     Host(Vec<Selector>),
     HostIn(Vec<Selector>),
+    /// `:defined`.
+    Defined,
     Always,
     Never,
 }
@@ -363,12 +367,14 @@ impl Sheets {
                 }
                 continue;
             }
-            if let Some(at) = head.strip_prefix('@') {
-                self.at_block(at, body, place, depth, imports);
-                continue;
-            }
             // A property whose value is in braces is no rule.
             if head.starts_with("--") {
+                continue;
+            }
+            // What is said before a rule inside this one comes before it.
+            self.own(core::mem::take(&mut own), place);
+            if let Some(at) = head.strip_prefix('@') {
+                self.at_block(at, body, place, depth, imports);
                 continue;
             }
             let selector = match &place.parent {
@@ -381,6 +387,11 @@ impl Sheets {
             };
             self.block(body, &inner, depth + 1, imports);
         }
+        self.own(own, place);
+    }
+
+    /// What a rule says itself, up to the next one inside it.
+    fn own(&mut self, mut own: Vec<Decl>, place: &Place) {
         if !self.from.is_empty() {
             for d in own
                 .iter_mut()
@@ -1456,7 +1467,7 @@ fn pseudo(name: &str, inside: Option<&str>, depth: usize) -> Option<Simple> {
         "valid" => Simple::Field(Asks::Valid),
         "invalid" => Simple::Field(Asks::Invalid),
         "indeterminate" => Simple::Field(Asks::Unsettled),
-        "defined" => Simple::Always,
+        "defined" => Simple::Defined,
         "open" => Simple::Open,
         "target" => Simple::Target,
         "lang" => {
@@ -1752,6 +1763,7 @@ fn simply(simple: &Simple, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
             .is_some_and(|h| at <= h && h < dom.nodes[at].end),
         Simple::Modal => el.attr(MODAL).is_some(),
         Simple::Popped => el.attr(POPPED).is_some(),
+        Simple::Defined => el.attr(UNKNOWN).is_none(),
         Simple::Always => true,
         Simple::Never => false,
         // What is asked of a page that stands still and of one that moves alike.
@@ -2166,6 +2178,7 @@ fn live_simple(simple: &Simple, live: &dyn Live, at: u32) -> bool {
             }
             up.is_some()
         }
+        Simple::Defined => live.attr(at, UNKNOWN).is_none(),
         Simple::Modal => live.over_all(at) == 1,
         Simple::Popped => live.over_all(at) == 2,
         Simple::Focus(within) => live.focused().is_some_and(|f| {

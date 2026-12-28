@@ -169,6 +169,8 @@ pub struct Vm {
     pub template_count: u32,
     pub modules: Vec<super::module::Module>,
     /// What `import()` has asked for that the page has not seen to.
+    /// The modules whose own are being run now, the innermost last.
+    pub(crate) starting: Vec<usize>,
     pub wanted: Vec<super::module::Wanted>,
     /// Values the page holds, by number.
     pub held: Vec<Value>,
@@ -223,6 +225,7 @@ impl Vm {
             templates: BTreeMap::new(),
             template_count: 0,
             modules: Vec::new(),
+            starting: Vec::new(),
             wanted: Vec::new(),
             held: Vec::new(),
             held_free: Vec::new(),

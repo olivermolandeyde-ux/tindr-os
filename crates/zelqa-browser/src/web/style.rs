@@ -970,6 +970,8 @@ impl Styled {
         }
         match l.display {
             Display::None => "none",
+            Display::Column => "table-column",
+            Display::Columns => "table-column-group",
             Display::Contents => "contents",
             Display::Block if said == "flow-root" => "flow-root",
             Display::Block if l.caption => "table-caption",

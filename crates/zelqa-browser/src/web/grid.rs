@@ -1050,5 +1050,14 @@ pub fn lay<'b>(
         flow.nested -= 1;
         flow.given = None;
     }
-    InsideOf::new(kids, whole, &free).free_in((w, whole), |k| (across(k), own_align(k, look.align)))
+    let how = |k: &Bx| (across(k), own_align(k, look.align));
+    // Where the grid is what they are placed by they have the room of its edges too.
+    match look.position {
+        super::look::Position::Normal => InsideOf::new(kids, whole, &free).free_in((w, whole), how),
+        _ => {
+            let pad = [0, 1, 2, 3].map(|n| look.padding[n].part(w).max(0));
+            let room = (w + pad[1] + pad[3], whole + pad[0] + pad[2]);
+            InsideOf::new(kids, whole, &free).free_from((-pad[3], -pad[0]), room, how)
+        }
+    }
 }

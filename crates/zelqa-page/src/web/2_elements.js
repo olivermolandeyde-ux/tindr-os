@@ -5,6 +5,32 @@
   class Element extends Node { }
   // What nodes could do from the first: pages put functions of their own in their place,
   // which call the old ones, and those must not end up in the new.
+  const spaceOf = { html: 'http://www.w3.org/1999/xhtml', svg: 'http://www.w3.org/2000/svg', math: 'http://www.w3.org/1998/Math/MathML' };
+  // Documents in XML, with how each says that it is one.
+  const xmlPages = new WeakMap();
+  let anyXml = false;
+  const inXml = n => anyXml && xmlPages.has(N.root(n));
+  const writeXml = (top, inner) => {
+    const plain = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const attr = a => ` ${a.name}="${plain(a.value).replace(/"/g, '&quot;').replace(/\t/g, '&#9;').replace(/\n/g, '&#10;').replace(/\r/g, '&#13;')}"`;
+    const one = (n, around) => {
+      if (n.nodeType === 3) return plain(n.data);
+      if (n.nodeType === 8) return `<!--${n.data}-->`;
+      if (n.nodeType !== 1) return [...n.childNodes].map(k => one(k, around)).join('');
+      const html = n.namespaceURI === spaceOf.html, name = html ? n.localName : n.nodeName, space = n.namespaceURI ?? '';
+      let out = '<' + name, own = made.getAttribute.call(n, 'xmlns') ?? around;
+      // The namespace is said where it is another than that around.
+      if (!name.includes(':') && own !== space && !made.hasAttribute.call(n, 'xmlns')) { out += ` xmlns="${space}"`; own = space; }
+      const all = [...n.attributes], first = a => /^xmlns(:|$)/.test(a.name);
+      out += all.filter(first).map(attr).join('') + all.filter(a => !first(a)).map(attr).join('');
+      const kids = html && n.localName === 'template' ? [...n.content.childNodes] : [...n.childNodes];
+      if (!kids.length) return out + (!html ? '/>' : /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/.test(name) ? ' />' : `></${name}>`);
+      return `${out}>${kids.map(k => one(k, own)).join('')}</${name}>`;
+    };
+    if (inner) return [...top.childNodes].map(k => one(k, top.namespaceURI ?? '')).join('');
+    return (xmlPages.get(top) ?? '') + one(top, '');
+  };
+  const inSpace = (top, space, n) => live(() => [...top.querySelectorAll('*')].filter(e => (n === '*' || e.localName === n) && (space === '*' || (e.namespaceURI ?? '') === (space ?? ''))));
   const made = {};
   for (const name of ['matches', 'closest', 'getAttribute', 'setAttribute', 'removeAttribute', 'hasAttribute', 'getAttributeNames', 'insertBefore', 'appendChild', 'removeChild', 'replaceChild', 'cloneNode', 'contains', 'querySelector', 'querySelectorAll', 'compareDocumentPosition']) made[name] = Node.prototype[name];
   hide(Element.prototype, Parent);
@@ -93,8 +119,20 @@
   const isTop = el => el === document.documentElement || el === document.body;
   hide(Element.prototype, {
     get tagName() { return this.nodeName; },
-    get namespaceURI() { return this instanceof SVGElement ? 'http://www.w3.org/2000/svg' : 'http://www.w3.org/1999/xhtml'; },
-    get prefix() { return null; },
+    get namespaceURI() {
+      const said = N.space(this);
+      return said !== undefined ? said || null : this instanceof SVGElement ? spaceOf.svg : made.closest.call(this, 'math') ? spaceOf.math : spaceOf.html;
+    },
+    get prefix() { const n = N.space(this) !== undefined && this.nodeName.split(':'); return n && n.length > 1 ? n[0] : null; },
+    lookupNamespaceURI(prefix) {
+      const name = prefix ? 'xmlns:' + prefix : 'xmlns';
+      for (let e = this; e && e.nodeType === 1; e = e.parentNode) {
+        const at = made.getAttribute.call(e, name);
+        if (at !== null) return at || null;
+        if ((e.prefix ?? '') === (prefix ?? '')) return e.namespaceURI;
+      }
+      return null;
+    },
     get attributes() {
       const el = this;
       const all = made.getAttributeNames.call(this).map(name => ({
@@ -118,9 +156,14 @@
       if (!on && has) made.removeAttribute.call(this, n);
       return !!on;
     },
-    get innerHTML() { return N.markup(this); },
-    set innerHTML(v) { N.setMarkup(this, v); },
-    get outerHTML() { return N.whole(this); },
+    get innerHTML() { return inXml(this) ? writeXml(this, true) : N.markup(this); },
+    set innerHTML(v) {
+      if (!inXml(this)) return N.setMarkup(this, v);
+      const [doc, wrong] = N.readXml(`<a xmlns="${this.namespaceURI ?? ''}">${v}</a>`);
+      if (wrong) throw new DOMException("Failed to set the 'innerHTML' property on 'Element': The provided markup is invalid XML, and therefore cannot be inserted into an XML document.", 'SyntaxError');
+      this.replaceChildren(...doc.firstChild.childNodes);
+    },
+    get outerHTML() { return inXml(this) ? writeXml(this) : N.whole(this); },
     set outerHTML(v) { this.replaceWith(N.read(String(v), this.parentElement)); },
     getHTML() { return this.innerHTML; },
     setHTMLUnsafe(v) {
@@ -140,7 +183,7 @@
       }
       return el;
     },
-    getElementsByTagNameNS(_, n) { return this.getElementsByTagName(n); },
+    getElementsByTagNameNS(space, n) { return inSpace(this, space, n); },
     webkitMatchesSelector(s) { return made.matches.call(this, s); },
     attachShadow(how) {
       const failed = "Failed to execute 'attachShadow' on 'Element': ";
@@ -176,7 +219,7 @@
     scrollIntoView(how) {
       const { block = how === false ? 'end' : 'start', inline = 'nearest' } = typeof how === 'object' && how || {};
       // How far a stretch must move to be where it is wanted in another.
-      const by = (from, long, at, room, where) => where === 'start' ? from - at : where === 'end' ? from + long - at - room
+      const by = (from, long, at, room, where) => where === 'needed' ? from >= at && from + long <= at + room ? 0 : from + long / 2 - at - room / 2 : where === 'start' ? from - at : where === 'end' ? from + long - at - room
         : where === 'center' ? from + long / 2 - at - room / 2 : from >= at && from + long <= at + room || from <= at && from + long >= at + room ? 0
           : (from < at) === (long <= room) ? from - at : from + long - at - room;
       for (let up = this.parentElement; up; up = up.parentElement) {
@@ -188,6 +231,7 @@
       const [, y, , h] = place(this), v = N.view(), far = by(y, h, v[2], v[1], block);
       if (far && N.style(this, '', 'position') !== 'fixed') N.scroll(v[2] + far);
     },
+    scrollIntoViewIfNeeded(center = true) { this.scrollIntoView(center ? { block: 'needed', inline: 'needed' } : { block: 'nearest', inline: 'nearest' }); },
     scrollTo(x, y) { roll(this, x, y); },
     scrollBy(x, y) { roll(this, x, y, true); },
     scroll(x, y) { this.scrollTo(x, y); },
@@ -608,7 +652,7 @@
   });
   hide(select, field);
   // They are found by their numbers in the list itself too.
-  Object.setPrototypeOf(select, new Proxy(HTMLElement.prototype, {
+  Object.setPrototypeOf(select, new Proxy(Object.create(HTMLElement.prototype), {
     get: (t, k, me) => typeof k === 'string' && /^\d+$/.test(k) ? me.options[k] : Reflect.get(t, k, me),
     set: (t, k, v, me) => { if (typeof k !== 'string' || !/^\d+$/.test(k)) return Reflect.set(t, k, v, me); putOption(me, k, v); return true; },
   }));
@@ -650,7 +694,7 @@
   text('name target enctype autocomplete acceptCharset', form);
   flag('noValidate', form);
   // Its fields are found on it by their names.
-  Object.setPrototypeOf(form, new Proxy(HTMLElement.prototype, {
+  Object.setPrototypeOf(form, new Proxy(Object.create(HTMLElement.prototype), {
     get(t, k, me) {
       if (k in t || typeof k !== 'string' || !(me instanceof Node) || me.localName !== 'form') return Reflect.get(t, k, me);
       const all = me.elements;
@@ -750,8 +794,10 @@
   hide(DocumentFragment.prototype, { getElementById(id) { return N.byId(String(id), this); } });
   class ShadowRoot extends DocumentFragment { }
   handlers(ShadowRoot.prototype, events);
+  const shades = new Set();
   const shadeMade = (root, how, written = false) => {
     anyShades = true;
+    shades.add(new WeakRef(root));
     Object.setPrototypeOf(root, ShadowRoot.prototype);
     Object.defineProperty(root, state, { value: { mode: how.mode, focus: !!how.delegatesFocus, clone: !!how.clonable, sheets: [], written } });
     return root;
@@ -809,6 +855,7 @@
 
   // ----- elements of the page's own -----
 
+  const seenBy = new WeakMap();
   const upgrade = el => {
     const C = registry.get(el.localName);
     if (!C || mine(el).risen) return;
@@ -816,7 +863,7 @@
     Object.setPrototypeOf(el, C.prototype);
     rising = el;
     try { new C(); } catch (e) { report(e); return; } finally { rising = null; }
-    if (el.attributeChangedCallback) for (const name of C.observedAttributes || []) if (made.hasAttribute.call(el, name)) guard(el.attributeChangedCallback, el, name, null, made.getAttribute.call(el, name), null);
+    if (el.attributeChangedCallback) for (const name of seenBy.get(C)) if (made.hasAttribute.call(el, name)) guard(el.attributeChangedCallback, el, name, null, made.getAttribute.call(el, name), null);
   };
   const joined = el => {
     const s = mine(el);
@@ -832,12 +879,27 @@
   const customElements = {
     define(name, C) {
       if (registry.has(name)) throw new DOMException(`Failed to execute 'define' on 'CustomElementRegistry': the name "${name}" has already been used with this registry`, 'NotSupportedError');
+      if (typeof C !== 'function') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': parameter 2 is not of type 'Function'.");
+      if (!/^[a-z][^A-Z\s\/>]*-[^A-Z\s\/>]*$/.test(name = String(name))) throw new DOMException(`Failed to execute 'define' on 'CustomElementRegistry': "${name}" is not a valid custom element name`, 'SyntaxError');
+      if (named.has(C)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry", 'NotSupportedError');
+      // Asked for once, now: many make themselves ready by it.
+      const does = C.prototype;
+      const watches = does.attributeChangedCallback ? C.observedAttributes : null;
+      seenBy.set(C, new Set(watches ? [...watches].map(String) : []));
       registry.set(name, C);
       named.set(C, name);
-      N.customs();
-      for (const el of document.querySelectorAll(name)) {
-        upgrade(el);
-        joined(el);
+      N.customs(name);
+      const rise = top => {
+        for (const el of top.querySelectorAll(name)) {
+          upgrade(el);
+          joined(el);
+        }
+      };
+      rise(document);
+      // Those that stand in shadows are the page's too.
+      for (const held of [...shades]) {
+        const root = held.deref();
+        if (!root) shades.delete(held); else if (N.hostOf(root)?.isConnected) rise(root);
       }
       if (waiting.has(name)) waiting.get(name).resolve(C);
     },
@@ -879,6 +941,6 @@
   H.written = (el, name, old, now) => {
     if (name === 'slot') refill(el.parentNode);
     const C = registry.get(el.localName);
-    if (C && el[state] && el[state].risen && el.attributeChangedCallback && (C.observedAttributes || []).includes(name)) guard(el.attributeChangedCallback, el, name, old, now, null);
+    if (C && el[state] && el[state].risen && el.attributeChangedCallback && seenBy.get(C).has(name)) guard(el.attributeChangedCallback, el, name, old, now, null);
     record(el, 'attributes', { attributeName: name, oldValue: old }, name);
   };

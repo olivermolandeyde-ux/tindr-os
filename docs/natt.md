@@ -272,3 +272,6 @@ kommandokøen, så vi kan snakke tilbake.
 - Regulære uttrykk kan alle tegn i Unicode, og XPath er på plass.
 - Tredje vurdering: sidene 5, koden 4. Alle ni funnene er rettet, og en fjerde bestilles.
 - Hele testsettet i QEMU grønt på begge arkitekturer (40ee8e3).
+- Ekte nettsider: NRK, Yr, Finn, React, Vue, MDN og Bootstrap ser ut som i Chromium. Dagbladet er lik
+  til den venter på samtykke fra en adresse som er sperret her.
+- XML og adresser leses etter standarden. Seks feil som ekte sider viste, er rettet.

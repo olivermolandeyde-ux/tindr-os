@@ -1,0 +1,6 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<meta charset="utf-8"><title>Adresser</title>
+<script>const t=(...a)=>{try{const u=new URL(...a);console.log(a.join(' , '),'=>',[u.href,u.origin,u.protocol,u.host,u.pathname,u.search,u.hash].join(' '))}catch(e){console.log(a.join(' , '),'!',e.message)}};
+t('/static/a.js?q#h','x:/');t('a/b','x:/c/d');t('a','x://h/c/d');t('//h2/a','x:/c');t('x:a');t('?q','x:/c/d');t('../e','x:/c/d/f');t('mailto:a@b.no');t('data:text/plain,hei');t('a','data:x');t('','x:/c');t('#k','mailto:q');t('blob:http://a.no/1');t('app://local/x/../y');t('HTTP://EXAMPLE.com:80/a b/%7e/./c/../d?ø=1#å');t('http://a.no:8080');t('http://[::1]/');t('//b.no/c','https://a.no');t('http://blåbær.no/ø');t('http:/a.no/x');t('http:x','http://b.no/c/d');t('javascript:alert(1)');t('file:///C:/a/../b');t('http://1.2.3/');t('http://user:pa@h.no/');t('http://a.no/\\b\\c');t('x:///p');t('  http://a.no/\t\n ');t('http://a.no?x');t('ftp://f.no/a');t('');t('a');
+</script>

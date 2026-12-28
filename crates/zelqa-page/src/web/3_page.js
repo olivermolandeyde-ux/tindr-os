@@ -37,6 +37,7 @@
   class MutationObserver {
     constructor(f) { Object.defineProperty(this, state, { value: { f, at: new Map(), got: [] } }); }
     observe(at, how = {}) {
+      if (!(at instanceof Node)) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': parameter 1 is not of type 'Node'.");
       how = { ...how };
       if (how.attributes === undefined && (how.attributeFilter || how.attributeOldValue)) how.attributes = true;
       if (how.characterData === undefined && how.characterDataOldValue) how.characterData = true;
@@ -136,7 +137,16 @@
       if (registry.size) upgrade(el);
       return el;
     },
-    createElementNS(space, tag) { return /svg|MathML/.test(space) ? N.make(1, String(tag), true) : this.createElement(tag); },
+    createElementNS(space, tag) {
+      space = space === null || space === undefined ? '' : String(space);
+      if (space === spaceOf.html) return this.createElement(tag);
+      const el = N.make(1, String(tag), true);
+      if (space !== spaceOf.svg) {
+        N.space(el, space);
+        Object.setPrototypeOf(el, Element.prototype);
+      }
+      return el;
+    },
     createTextNode(s) { return N.make(3, String(s)); },
     createComment(s) { return N.make(8, String(s)); },
     createDocumentFragment() { return N.make(11, ''); },
@@ -218,7 +228,7 @@
     exitFullscreen() { return Promise.resolve(); },
     startViewTransition(f) { const done = Promise.resolve().then(typeof f === 'function' ? f : f?.update); return { finished: done, ready: done, updateCallbackDone: done, skipTransition() { } }; },
     getAnimations() { return []; },
-    get implementation() { return { hasFeature: () => true, createHTMLDocument: (t = '') => detached(`<title>${t}</title><body></body>`), createDocument: () => detached('') }; },
+    get implementation() { return { hasFeature: () => true, createHTMLDocument: (t = '') => detached(`<title>${t}</title><body></body>`), createDocument: (space, name, type) => { const doc = detachedXml('<a/>', space === spaceOf.html ? 'application/xhtml+xml' : space === spaceOf.svg ? 'image/svg+xml' : 'application/xml'); doc.firstChild.remove(); if (name) doc.appendChild(document.createElementNS(space, name)); return doc; } }; },
     get fonts() { return fonts; },
     get timeline() { return { currentTime: performance.now() }; },
     get adoptedStyleSheets() { return mine(this).sheets || (mine(this).sheets = []); },
@@ -238,11 +248,34 @@
     return hide(doc, {
       ...apart, ...all, get documentElement() { return top; }, get head() { return top.querySelector('head'); }, get body() { return top.querySelector('body'); },
       get title() { return (top.querySelector('title')?.textContent ?? '').trim().replace(/\s+/g, ' '); },
-      set title(v) { let t = top.querySelector('title'); if (!t) (this.head ?? top).append(t = this.createElement('title')); t.textContent = v; }, get implementation() { return document.implementation; }, get baseURI() { return document.baseURI; }, defaultView: null,
+      set title(v) { let t = top.querySelector('title'); if (!t) (this.head ?? top).append(t = this.createElement('title')); t.textContent = v; }, get implementation() { return document.implementation; }, get baseURI() { return document.baseURI; }, defaultView: null, nodeType: 9, nodeName: '#document', contentType: 'text/html', getElementsByTagNameNS(space, n) { return inSpace(doc, space, n); },
     });
   };
 
   H.detached = detached;
+  // One written as XML: names keep their letters, and nothing is filled in.
+  const detachedXml = (text, type) => {
+    let [doc, wrong] = N.readXml(text);
+    const said = wrong => `<parsererror xmlns="${spaceOf.html}" style="display: block; white-space: pre; border: 2px solid #c77; padding: 0 1em 0 1em; margin: 1em; background-color: #fdd; color: black"><h3>This page contains the following errors:</h3><div style="font-family:monospace;font-size:12px">error on line ${wrong[0]} at column ${wrong[1]}: ${wrong[2].replace(/&/g, '&amp;').replace(/</g, '&lt;')}\n</div><h3>Below is a rendering of the page up to the first error.</h3></parsererror>`;
+    const top = () => { for (let n = doc.firstChild; n; n = n.nextSibling) if (n.nodeType === 1) return n; return null; };
+    if (wrong) {
+      if (top()) { const [f] = N.readXml(said(wrong)); top().insertBefore(f.firstChild, top().firstChild); }
+      else [doc] = N.readXml(`<html xmlns="${spaceOf.html}"><body>${said(wrong)}</body></html>`);
+    }
+    const all = {};
+    for (const name of ['createElementNS', 'createTextNode', 'createComment', 'createDocumentFragment', 'createRange', 'createTreeWalker', 'createNodeIterator', 'importNode', 'adoptNode', 'evaluate', 'createExpression', 'createNSResolver', 'createAttribute', 'createEvent']) all[name] = (...a) => document[name](...a);
+    const inside = name => { const t = top(); return t && t.namespaceURI === spaceOf.html ? t.querySelector(name) : null; };
+    hide(doc, {
+      ...apart, ...all, createElement: n => document.createElementNS(type === 'application/xhtml+xml' ? spaceOf.html : '', n), createCDATASection: t => document.createTextNode(t),
+      createProcessingInstruction: (a, b) => document.createComment(`?${a} ${b}?`),
+      get documentElement() { return top(); }, get head() { return inside('head'); }, get body() { return inside('body'); }, contentType: type, title: '', compatMode: 'CSS1Compat', characterSet: 'UTF-8',
+      get implementation() { return document.implementation; }, get baseURI() { return document.baseURI; }, get URL() { return document.URL; }, defaultView: null, nodeType: 9, nodeName: '#document', getElementsByTagNameNS(space, n) { return inSpace(doc, space, n); }, get textContent() { return null; },
+    });
+    anyXml = true;
+    xmlPages.set(doc, (/^\ufeff?<\?xml[^>]*\?>/.exec(text) ?? [''])[0]);
+    return wrong ? Object.assign(doc, { [unread]: true }) : doc;
+  };
+  const unread = Symbol();
 
   // Going through a tree. `fits` says 1 for what is wanted, 2 for what is passed by with
   // all that is in it, and 3 for what is passed by itself.

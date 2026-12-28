@@ -701,6 +701,44 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     }
     tops.push(y);
     let reaches = laid.iter().flatten().any(|c| c.2 > c.1);
+    // The columns lie behind the rows, as high as all of them.
+    for (at, from, span, look) in &b.cols {
+        let (from, to) = ((*from).min(count), (from + span).min(count));
+        if look.display == Display::None || rows.is_empty() {
+            continue;
+        }
+        kids.push(Frag {
+            x: starts[from],
+            y: tops[0],
+            w: (starts[to] - starts[from] - between).max(0),
+            h: tops[rows.len() - 1] + highs[rows.len() - 1] - tops[0],
+            at: Some(*at),
+            look: Some(bare(look)),
+            ..Frag::default()
+        });
+    }
+    // A part with no rows is a place all the same: right under the one before it.
+    let mut foot = tops[0];
+    for part in in_order(b, 0) {
+        if part.look.display != Display::Group {
+            continue;
+        }
+        let own = |r: &Row<'_>| r.group.is_some_and(|g| core::ptr::eq(g, part));
+        match rows.iter().rposition(own) {
+            Some(last) => foot = tops[last] + highs[last],
+            None if part.at.is_some() => kids.push(Frag {
+                x: if rows.is_empty() { 0 } else { edge },
+                y: foot,
+                w: match rows.is_empty() {
+                    true => w,
+                    false => (x - between - edge).max(0),
+                },
+                at: part.at,
+                ..Frag::default()
+            }),
+            None => {}
+        }
+    }
     // The rows themselves are only drawn: they lie behind all the cells.
     // The cells that reach down from rows above the one at hand: where they stand and how
     // wide, and the last row they are in.

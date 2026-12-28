@@ -85,6 +85,8 @@ pub struct Loader {
     inline: u32,
     stage: Stage,
     all_read: bool,
+    /// All of the page is there. What a script has left for later is done when it is.
+    whole: bool,
     /// When `load` is told whatever still waits.
     until: f64,
 }
@@ -181,6 +183,13 @@ fn run_plain(vm: &mut Vm, id: Id, text: &str, url: &str) {
 }
 
 impl Loader {
+    pub fn new() -> Self {
+        Loader {
+            whole: true,
+            ..Loader::default()
+        }
+    }
+
     pub fn is_loading(&self) -> bool {
         self.stage != Stage::Whole
     }
@@ -237,7 +246,7 @@ impl Loader {
             }
             None if module => {
                 self.inline += 1;
-                script.url = alloc::format!("{}#{}", script.url, self.inline);
+                script.url = alloc::format!("{}#\u{1}{}", script.url, self.inline);
             }
             None => script.text = Words::Here(text_in(vm, id)),
         }
@@ -448,7 +457,9 @@ impl Loader {
             let id = self.element(vm, at);
             // What comes after it on the page has not been read yet.
             let to_come = nodes::cut_after(vm, id);
+            self.whole = false;
             self.run(vm, at);
+            self.whole = true;
             let new = nodes::put_back(vm, to_come);
             let next = self
                 .first
@@ -570,7 +581,9 @@ impl Loader {
             }
             _ => false,
         };
-        jobs(vm);
+        if self.whole {
+            jobs(vm);
+        }
         if fetched && let Err(fault) = hook(vm, "ended", &[element, Value::Bool(good)]) {
             wrong(vm, fault);
         }

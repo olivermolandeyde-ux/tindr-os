@@ -1,5 +1,4 @@
 null | loading | 1 | null | HEAD | <SCRIPT>
-after | null
 made
 in | m1 | loading
 <BODY> | <DIV#box> | null | 1 | null

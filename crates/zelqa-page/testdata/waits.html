@@ -1,0 +1,6 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<meta charset="utf-8"><title>Moduler som venter</title>
+<script type="module">import { v } from './parts/slow.js'; console.log('first', typeof v);</script>
+<script type="module">import { v } from './parts/slow.js'; console.log('second', typeof v); class A extends v { } console.log(new A().name);</script>
+<script type="module">import * as all from './parts/slow.js'; console.log('third', Object.keys(all).join()); const again = await import('./parts/slow.js'); console.log(again === all, import.meta.url.slice(-10));</script>

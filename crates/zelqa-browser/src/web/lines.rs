@@ -937,9 +937,21 @@ fn whole_over(frag: &Frag<'_>, margin: &[i32; 4], around: &Look) -> i32 {
         Hang::WordsBottom => return whole - letters(around).1,
         _ => {}
     }
+    // A row, a grid or a table stands by its first line, whatever it cuts off.
+    let first = look.is_some_and(|l| {
+        matches!(
+            l.display,
+            Display::InlineFlex | Display::InlineGrid | Display::Table
+        )
+    });
     let over = match (
-        frag.last.or(frag.base),
-        look.is_some_and(|l| l.cut && !l.control),
+        match look {
+            _ if first => frag.base,
+            // A table alone in a box is no line to stand by.
+            Some(l) if l.display == Display::InlineBlock && !l.control => frag.last,
+            _ => frag.last.or(frag.base),
+        },
+        look.is_some_and(|l| l.cut && !l.control) && !first,
     ) {
         (Some(base), false) => margin[0] + base,
         _ => whole,

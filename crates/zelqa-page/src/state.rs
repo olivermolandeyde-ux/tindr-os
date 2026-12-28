@@ -123,6 +123,8 @@ pub struct Page {
     /// Some script wants to know of all that changes, or there are elements of its own.
     pub observed: bool,
     pub customs: bool,
+    /// The names of those elements.
+    pub defined: BTreeSet<Rc<str>>,
     pub quiet: bool,
     /// Shadows that are written out in what is now read are cast.
     pub shades: bool,
@@ -223,6 +225,7 @@ impl Page {
             version: 1,
             observed: false,
             customs: false,
+            defined: BTreeSet::new(),
             quiet: false,
             shades: false,
             asked: BTreeMap::new(),
@@ -288,6 +291,13 @@ impl Page {
     pub fn proto_of(&self, node: &Node) -> Id {
         let known = |name: &str| self.protos.get(name).copied();
         let found = match node.kind {
+            ELEMENT
+                if node.ns.as_ref().is_some_and(|ns| {
+                    !matches!(&**ns, crate::nodes::SVG | crate::nodes::XHTML)
+                }) =>
+            {
+                known("#other")
+            }
             ELEMENT if node.drawn => {
                 known(&alloc::format!("svg:{}", node.tag)).or_else(|| known("#drawn"))
             }

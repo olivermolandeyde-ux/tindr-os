@@ -66,6 +66,9 @@ pub enum Display {
     Group,
     Row,
     Cell,
+    /// `<col>` and `<colgroup>`: only places in a table.
+    Column,
+    Columns,
 }
 
 /// A shadow of a box: how far it is moved, how soft its edge is, and how much larger than
@@ -890,7 +893,9 @@ pub fn looked(
                     _ => 2,
                 };
                 let first_of_font = turn == 2 && d.name == "font";
-                if d.important == heavy && (kind == turn || first_of_font) {
+                // What counts by the height of a line needs that before the rest.
+                let all = turn < 2 && d.name == "all" || turn == 1 && d.name == "line-height";
+                if d.important == heavy && (kind == turn || first_of_font || all) {
                     // `font` is heard again for what it says besides the size. Its size
                     // was weighed in the first turn, against every later `font-size`.
                     let size = look.px;
@@ -1185,6 +1190,29 @@ fn say(look: &mut Look, decl: &Decl, parent: &Look, window: &Window, turn: usize
     let lower = value.to_ascii_lowercase();
     match lower.as_str() {
         "" => return,
+        "inherit" | "unset" | "initial" | "revert" | "revert-layer" if decl.name == "all" => {
+            let from = match lower.as_str() {
+                "inherit" => parent.clone(),
+                "initial" => Look::first(),
+                _ => parent.child(),
+            };
+            // How large its letters are is weighed first of all, and then their colour.
+            match turn {
+                0 => (look.px, look.sized) = (from.px, from.sized),
+                1 => look.ink = from.ink,
+                _ => {}
+            }
+            if turn < 2 {
+                return;
+            }
+            let (px, sized, ink, way) = (look.px, look.sized, look.ink, look.leftward);
+            take(look, "all", &from);
+            (look.px, look.sized, look.ink, look.leftward) = (px, sized, ink, way);
+            if !lower.starts_with("revert") {
+                look.display = from.display;
+            }
+            return;
+        }
         "inherit" => return take(look, &decl.name, parent),
         // Those that are handed down stay so when nothing is wanted of them.
         "unset" | "revert" | "revert-layer" => take(look, &decl.name, &parent.child()),
@@ -2160,7 +2188,8 @@ fn set(
                 "table-row" => Display::Row,
                 "table-cell" => Display::Cell,
                 "table-caption" => Display::Block,
-                "table-column" | "table-column-group" => Display::None,
+                "table-column" => Display::Column,
+                "table-column-group" => Display::Columns,
                 _ => return,
             };
         }

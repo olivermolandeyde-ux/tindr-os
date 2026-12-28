@@ -1190,6 +1190,11 @@ fn fill(value: &str, names: &Names, depth: u32, steps: &mut u32, out: &mut Strin
             Some((name, or)) => (name.trim(), Some(or.trim())),
             None => (inside[..close].trim(), None),
         };
+        // What stood beside each other stays apart, as `4px` and `8px` in `var(--a)var(--b)`.
+        let joins = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '%' | '.' | '#');
+        if out.ends_with(joins) {
+            out.push(' ');
+        }
         let before = out.len();
         let held = names.get(name);
         if held.is_none_or(|v| fill(v, names, depth + 1, steps, out).is_none()) {

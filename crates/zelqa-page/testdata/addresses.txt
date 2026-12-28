@@ -1,0 +1,33 @@
+/static/a.js?q#h , x:/ => x:/static/a.js?q#h null x:  /static/a.js ?q #h
+a/b , x:/c/d => x:/c/a/b null x:  /c/a/b  
+a , x://h/c/d => x://h/c/a null x: h /c/a  
+//h2/a , x:/c => x://h2/a null x: h2 /a  
+x:a => x:a null x:  a  
+?q , x:/c/d => x:/c/d?q null x:  /c/d ?q 
+../e , x:/c/d/f => x:/c/e null x:  /c/e  
+mailto:a@b.no => mailto:a@b.no null mailto:  a@b.no  
+data:text/plain,hei => data:text/plain,hei null data:  text/plain,hei  
+a , data:x ! Failed to construct 'URL': Invalid URL
+ , x:/c => x:/c null x:  /c  
+#k , mailto:q => mailto:q#k null mailto:  q  #k
+blob:http://a.no/1 => blob:http://a.no/1 http://a.no blob:  http://a.no/1  
+app://local/x/../y => app://local/y null app: local /y  
+HTTP://EXAMPLE.com:80/a b/%7e/./c/../d?ø=1#å => http://example.com/a%20b/%7e/d?%C3%B8=1#%C3%A5 http://example.com http: example.com /a%20b/%7e/d ?%C3%B8=1 #%C3%A5
+http://a.no:8080 => http://a.no:8080/ http://a.no:8080 http: a.no:8080 /  
+http://[::1]/ => http://[::1]/ http://[::1] http: [::1] /  
+//b.no/c , https://a.no => https://b.no/c https://b.no https: b.no /c  
+http://blåbær.no/ø => http://xn--blbr-roah.no/%C3%B8 http://xn--blbr-roah.no http: xn--blbr-roah.no /%C3%B8  
+http:/a.no/x => http://a.no/x http://a.no http: a.no /x  
+http:x , http://b.no/c/d => http://b.no/c/x http://b.no http: b.no /c/x  
+javascript:alert(1) => javascript:alert(1) null javascript:  alert(1)  
+file:///C:/a/../b => file:///C:/b file:// file:  /C:/b  
+http://1.2.3/ => http://1.2.0.3/ http://1.2.0.3 http: 1.2.0.3 /  
+http://user:pa@h.no/ => http://user:pa@h.no/ http://h.no http: h.no /  
+http://a.no/\b\c => http://a.no//b/c http://a.no http: a.no //b/c  
+x:///p => x:///p null x:  /p  
+  http://a.no/	
+  => http://a.no/ http://a.no http: a.no /  
+http://a.no?x => http://a.no/?x http://a.no http: a.no / ?x 
+ftp://f.no/a => ftp://f.no/a ftp://f.no ftp: f.no /a  
+ ! Failed to construct 'URL': Invalid URL
+a ! Failed to construct 'URL': Invalid URL

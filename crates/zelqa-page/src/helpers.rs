@@ -106,8 +106,12 @@ const ALL: &[(&str, u32, Native)] = &[
         page(vm).observed = vm.truthy(&vm.arg(a, 0));
         Ok(Value::Undef)
     }),
-    ("customs", 0, |vm, _| {
+    ("customs", 1, |vm, a| {
         page(vm).customs = true;
+        if let Value::Str(name) = vm.arg(a, 0) {
+            page(vm).defined.insert(Rc::from(name.read()));
+            page(vm).changed();
+        }
         Ok(Value::Undef)
     }),
     ("version", 0, |vm, _| {

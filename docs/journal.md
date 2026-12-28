@@ -3427,3 +3427,16 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
 - Skript som setter inn stil og spør med en gang hvordan det ser ut, får rett svar.
 - XPath (`document.evaluate`) er nytt, med 77 svar like Chromium.
 - Plantede feil: stil sluppet ut av skyggen, og `inset` malt som `solid`. Begge ble fanget.
+
+## 2026-12-28, sen kveld: ekte nettsider
+- Oliver åpnet miljøet for 19 nye adresser. NRK, Yr, Finn, Dagbladet, React, Vue, MDN og
+  Bootstrap er prøvd i Nett og holdt opp mot Chromium på samme nett.
+- **Feil de ekte sidene viste, og som er rettet:** regler inni regler i CSS kom i feil rekkefølge
+  (logoen til Dagbladet ble fire ganger så stor), moduler ventet ikke på en annen som selv ventet,
+  egne elementer inne i en skygge ble ikke til (søkefeltet på Finn), `observedAttributes` ble lest for
+  sent (NRK), `@import` i `<style>` ble ikke hentet, og adresser som `x:/` ble ikke lest (MDN).
+- **Nytt:** XML leses som XML, `XMLSerializer`, navn i tegninger med store bokstaver, `SVGAnimatedLength`
+  og dens like, `:defined`, `<col>` har plass, `all: unset`, `lh`, adresser etter standarden
+  (989 av 990 offisielle prøver, og 284 av 284 for endring av deler).
+- `form` og `select` var ikke `instanceof HTMLElement`. Det rammet mange biblioteker.
+- Fire bilder av systemet er godkjent på nytt: prikkene i lista er 5 punkter, som i Chromium (86 punkter).

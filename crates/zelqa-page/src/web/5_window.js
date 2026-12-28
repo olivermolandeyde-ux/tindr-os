@@ -98,8 +98,14 @@
       : /[\x01-\x1f\x7f]|\d/.test(c) ? (c.length > 1 ? '-' : '') + '\\' + c.charCodeAt(c.length - 1).toString(16) + ' ' : '\\' + c),
     supports: (a, b) => b !== undefined ? N.hasCss(String(a), String(b)) : N.asksCss(String(a)) || N.asksCss('(' + a + ')'),
   };
-  class DOMParser { parseFromString(s) { return detached(String(s)); } }
-  class XMLSerializer { serializeToString(n) { if (n.nodeType === 9) return n.documentElement?.outerHTML ?? ''; const d = N.make(1, 'div'); d.append(n.cloneNode(true)); return d.innerHTML; } }
+  class DOMParser {
+    parseFromString(s, type) {
+      if (type === 'text/html') return detached(String(s));
+      if (!/^(text\/xml|application\/xml|application\/xhtml\+xml|image\/svg\+xml)$/.test(type)) throw new TypeError(`Failed to execute 'parseFromString' on 'DOMParser': ${type === undefined ? '2 arguments required, but only 1 present' : `The provided value '${type}' is not a valid enum value of type SupportedType`}.`);
+      return detachedXml(String(s), type);
+    }
+  }
+  class XMLSerializer { serializeToString(n) { return writeXml(n); } }
   const queries = [];
   class MediaQueryList extends EventTarget {
     constructor(q) { super(); this.media = String(q); Object.defineProperty(this, state, { value: N.media(this.media), writable: true }); queries.push(this); }
@@ -271,7 +277,7 @@
   }));
   handlers(Window.prototype, events + ' afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide pageshow popstate rejectionhandled storage unhandledrejection unload DOMContentLoaded');
   Object.setPrototypeOf(G, Window.prototype);
-  for (const [name, C] of Object.entries({ '#element': HTMLElement, '#drawn': SVGElement, '#text': Text, '#comment': Comment, '#document': Document, '#fragment': DocumentFragment })) N.proto(name, C.prototype);
+  for (const [name, C] of Object.entries({ '#element': HTMLElement, '#other': Element, '#drawn': SVGElement, '#text': Text, '#comment': Comment, '#document': Document, '#fragment': DocumentFragment })) N.proto(name, C.prototype);
   document = N.document();
   const denied = why => () => Promise.reject(new DOMException(why, 'NotAllowedError'));
   class Navigator { }

@@ -406,9 +406,6 @@ Hello <span>there</span><a style='float:left;width:50px;height:20px'></a> more
 <span style='font-size:30px'><b style='width:20px;height:20px;vertical-align:middle'></b><b style='width:20px;height:20px;vertical-align:text-top'></b><b style='width:20px;height:20px;vertical-align:text-bottom'></b></span>
 36 B:0,10.8,20,20 B:20,0,20,20 B:40,16,20,20
 
-<div style='columns:2'><p>a</p><p>b</p><p>c</p><p>d</p></div>
-80 DIV:0,0,400,80 P:0,16,192,20 P:0,52,192,20 P:208,0,192,20 P:208,36,192,20
-
 <div style='columns:3;column-gap:10px'>some words that fill lines and are spread out over it and more words that go on for a while so that there are lines</div>
 60 DIV:0,0,400,60
 
@@ -565,7 +562,7 @@ Hello <span>there</span><a style='float:left;width:50px;height:20px'></a> more
 <div style="max-width:20ch;font-size:20px">aaaa bbbb cccc dddd eeee ffff</div>
 40 DIV:0,0,252.4,40
 
-# <div style="height:2lh;line-height:30px">a</div>
+<div style="height:2lh;line-height:30px">a</div>
 60 DIV:0,0,400,60
 
 <div style="display:grid;grid-template-columns:fit-content(60px) 1fr"><div>Longwordlongword</div><div>b</div></div>
@@ -621,4 +618,100 @@ Hello <span>there</span><a style='float:left;width:50px;height:20px'></a> more
 
 <div style="columns:2;column-fill:auto;height:70px"><p style="margin:0">a</p><p style="margin:0">y</p><p style="margin:0">b</p><p style="margin:0">b</p></div>
 70 DIV:0,0,400,70 P:0,0,192,20 P:0,20,192,20 P:0,40,192,20 P:208,0,192,20
+
+<table style="width:200px"><thead><tr><th>a<th>b</thead><tbody></tbody></table>
+26 TABLE:0,0,200,26 THEAD:2,2,196,22 TR:2,2,196,22 TH:2,2,93.6,22 TH:97.6,2,100.4,22 TBODY:2,24,196,0
+
+<table style="width:200px"><thead><tr><th>a<th>b</thead><tbody></tbody><tfoot><tr><td>c</tfoot></table>
+50 TABLE:0,0,200,50 THEAD:2,2,196,22 TR:2,2,196,22 TH:2,2,94.2,22 TH:98.2,2,99.8,22 TBODY:2,24,196,0 TFOOT:2,26,196,22 TR:2,26,196,22 TD:2,26,94.2,22
+
+<table style="width:200px"><thead></thead><tbody></tbody></table>
+0 TABLE:0,0,200,0 THEAD:0,0,200,0 TBODY:0,0,200,0
+
+<table style="border-collapse:collapse"><thead><tr><th>a<th>b</thead><tbody></tbody></table>
+22 TABLE:0,0,22.8,22 THEAD:0,0,22.8,22 TR:0,0,22.8,22 TH:0,0,11,22 TH:11,0,11.8,22 TBODY:0,22,22.8,0
+
+<table style="border-spacing:7px"><tbody><tr><td>a</tbody><tbody></tbody><tbody><tr><td>b</tbody></table>
+65 TABLE:0,0,25.8,65 TBODY:7,7,11.8,22 TR:7,7,11.8,22 TD:7,7,11.8,22 TBODY:7,29,11.8,0 TBODY:7,36,11.8,22 TR:7,36,11.8,22 TD:7,36,11.8,22
+
+<div style="position:relative;display:grid;padding:10px 20px;height:60px;align-items:center;justify-items:center"><i style="position:absolute;width:10px;height:10px;display:block"></i>text</div>
+80 DIV:0,0,400,80 I:195,35,10,10
+
+<div style="display:grid;padding:10px 20px;height:60px"><i style="position:absolute;width:10px;height:10px;display:block"></i>text</div>
+80 DIV:0,0,400,80 I:20,10,10,10
+
+<div style="position:relative;display:grid;padding:10px 20px;border:3px solid"><i style="position:absolute;width:10px;height:10px;display:block"></i>text</div>
+46 DIV:0,0,400,46 I:3,3,10,10
+
+<div style="position:relative;display:flex;padding:10px 20px"><i style="position:absolute;width:10px;height:10px;display:block"></i>text</div>
+40 DIV:0,0,400,40 I:20,10,10,10
+
+<div style="display:flex;position:relative;min-height:56px"><div style="display:flex;min-height:56px;flex:1"><b style="height:100%;width:20px"></b></div></div>
+56 DIV:0,0,400,56 DIV:0,0,400,56 B:0,0,20,56
+
+<div style="display:grid"><div style="display:flex"><div style="display:flex;min-height:56px;align-items:center"><b style="height:100%;width:20px"></b></div></div></div>
+56 DIV:0,0,400,56 DIV:0,0,400,56 DIV:0,0,20,56 B:0,0,20,56
+
+<div style="display:inline-flex;flex-direction:column;border:1px solid"><table style="table-layout:fixed;width:100%"><tr><td>a<td>b</table></div>
+28 DIV:0,0,400,28 TABLE:1,1,398,26 TBODY:3,3,394,22 TR:3,3,394,22 TD:3,3,196,22 TD:201,3,196,22
+
+<div style="display:inline-block"><table style="table-layout:fixed;width:100%"><tr><td>a<td>b</table></div>
+30 DIV:0,0,400,26 TABLE:0,0,400,26 TBODY:2,2,396,22 TR:2,2,396,22 TD:2,2,197,22 TD:201,2,197,22
+
+<b style="width:20px;height:36px;vertical-align:middle">x</b><div style="display:inline-flex;align-items:baseline;height:56px;overflow:hidden"><i style="display:inline-block;width:0;height:40px"></i><span style="position:absolute">N</span><b style="height:28px;width:30px"></b></div>
+56 B:0,17.6,20,36 DIV:20,0,30,56 I:20,0,0,40 B:20,12,30,28
+
+<b style="width:20px;height:36px">x</b><div style="display:inline-flex;align-items:baseline;height:56px"><i style="display:inline-block;width:0;height:40px"></i>N</div>
+60 B:0,24,20,36 DIV:20,0,12.1,56 I:20,0,0,40
+
+<b style="width:20px;height:36px">x</b><div style="display:inline-flex;align-items:baseline;height:56px;overflow:hidden"><i style="display:inline-block;width:0;height:40px"></i>N</div>
+60 B:0,24,20,36 DIV:20,0,12.1,56 I:20,0,0,40
+
+<b style="width:20px;height:36px">x</b><div style="display:inline-block;height:56px;overflow:hidden">N</div>
+76 B:0,40,20,36 DIV:20,0,12.1,56
+
+<div style="all:unset;color:red">a</div><div style="font-size:20px;all:unset;font-size:30px;line-height:1">a</div>
+30 DIV:0,10,9,20 DIV:9,-3,16.9,36
+
+<p style="font-size:30px;all:unset">a</p>
+20 P:0,0,9,20
+
+<div style="--a:4px;--b:8px;padding:var(--a)var(--b)">a</div>
+28 DIV:0,0,400,28
+
+x<div style="display:inline-block"><table><tr><td>a</table></div>
+30 DIV:8.8,0,15,26 TABLE:8.8,0,15,26 TBODY:10.8,2,11,22 TR:10.8,2,11,22 TD:10.8,2,11,22
+
+x<div style="display:inline-block"><div style="display:flex"><p>a</p></div></div>
+52 DIV:8.8,0,9,52 DIV:8.8,0,9,52 P:8.8,16,9,20
+
+x<div style="display:inline-block"><div style="display:grid"><p>a</p><p>b</p></div></div>
+104 DIV:8.8,0,9.8,104 DIV:8.8,0,9.8,104 P:8.8,16,9.8,20 P:8.8,68,9.8,20
+
+x<div style="display:inline-block"><table><tr><td>a</table><p>b</p></div>
+78 DIV:8.8,0,15,78 TABLE:8.8,0,15,26 TBODY:10.8,2,11,22 TR:10.8,2,11,22 TD:10.8,2,11,22 P:8.8,42,15,20
+
+x<div style="display:inline-block"><p>b</p><table><tr><td>a</table></div>
+78 DIV:8.8,0,15,78 P:8.8,16,15,20 TABLE:8.8,52,15,26 TBODY:10.8,54,11,22 TR:10.8,54,11,22 TD:10.8,54,11,22
+
+x<div style="display:inline-block"><p>b</p><div style="display:flex"><p>a</p></div></div>
+104 DIV:8.8,0,9.8,104 P:8.8,16,9.8,20 DIV:8.8,52,9.8,52 P:8.8,68,9,20
+
+x<div style="display:inline-grid;overflow:hidden"><p>b</p><p>c</p></div>
+104 DIV:8.8,0,9.8,104 P:8.8,16,9.8,20 P:8.8,68,9.8,20
+
+x<div style="display:inline-flex;flex-direction:column"><p>b</p><p>c</p></div>
+104 DIV:8.8,0,9.8,104 P:8.8,16,9.8,20 P:8.8,68,9.8,20
+
+<style>.n1{width:50px;@media (min-width:1px){width:80px}&>p{margin:0}}</style><div class=n1><p>a</p></div>
+20 STYLE:0,-19148,0,0 DIV:0,0,80,20 P:0,0,80,20
+
+<style>.n2{width:50px;.q &{width:70px}height:9px;&{height:30px}}</style><div class=q><div class=n2></div></div>
+30 STYLE:0,-19188,0,0 DIV:0,0,400,30 DIV:0,0,70,30
+
+<style>.n3{&.n3{width:80px}width:50px;@supports (display:grid){height:20px}height:30px}</style><div class=n3></div>
+30 STYLE:0,-19238,0,0 DIV:0,0,80,30
+
+<style>.n4{--w:50px;@media (min-width:1px){--w:90px}}.n4 b{width:var(--w);height:5px}</style><div class=n4><b></b></div>
+20 STYLE:0,-19288,0,0 DIV:0,0,400,20 B:0,11,90,5
 

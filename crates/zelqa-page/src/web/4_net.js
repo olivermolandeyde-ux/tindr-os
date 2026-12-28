@@ -1,25 +1,27 @@
   // SPDX-License-Identifier: Apache-2.0
   // The fourth part: addresses, where the page is, time, and what is fetched.
 
-  const special = { 'http:': '80', 'https:': '443', 'ftp:': '21', 'ws:': '80', 'wss:': '443', 'file:': '' };
+  // ----- addresses, read as the standard says (url.spec.whatwg.org) -----
+
+  const special = { ftp: '21', file: '', http: '80', https: '443', ws: '80', wss: '443' };
+  const isSpecial = u => Object.hasOwn(special, u.scheme);
+  const utf8 = { encode: s => N.toBytes(s.toWellFormed()) };
+  // What is written as it is in each part; all other letters by their numbers.
+  const alnum = 'A-Za-z0-9\\-._~!$&()*+,;=:@/', inside = s => new RegExp(`[${s}]`);
+  const inHash = inside(alnum + "'?|\\[\\]{}\\\\^#%"), inQuery = inside(alnum + "'?|\\[\\]{}\\\\^`%"), inKnownQuery = inside(alnum + '?|\\[\\]{}\\\\^`%'), inPath = inside(alnum + "'|\\[\\]\\\\%"), inUser = /[A-Za-z0-9\-._~!$&()*+,'%]/, inPlain = /[ -~]/;
   const coded = (s, plain) => {
     let out = '';
-    for (const c of s) out += plain.test(c) || c === '%' ? c : encodeURIComponent(c >= '\ud800' && c <= '\udfff' && c.length === 1 ? '\ufffd' : c);
+    for (const c of s) if (plain.test(c)) out += c; else for (const b of utf8.encode(c)) out += '%' + (b < 16 ? '0' : '') + b.toString(16).toUpperCase();
     return out;
   };
-  const inPath = /[A-Za-z0-9\-._~!$&'()*+,;=:@\/|\[\]]/, inQuery = /[A-Za-z0-9\-._~!$&()*+,;=:@\/?|\[\]{}\\^`]/, inHash = /[A-Za-z0-9\-._~!$&'()*+,;=:@\/?|\[\]{}\\^#]/;
-  const undotted = path => {
-    const out = [], parts = path.split('/');
-    parts.forEach((p, i) => {
-      const last = i === parts.length - 1, plain = p.toLowerCase().replaceAll('%2e', '.');
-      if (plain === '..') {
-        if (out.length > 1) out.pop();
-        if (last) out.push('');
-      } else if (plain === '.') {
-        if (last) out.push('');
-      } else out.push(p);
-    });
-    return out.join('/');
+  const uncoded = s => {
+    if (!s.includes('%')) return s;
+    const from = utf8.encode(s), out = [];
+    for (let i = 0; i < from.length; i++) {
+      const hex = from[i] === 37 && String.fromCharCode(from[i + 1] ?? 32, from[i + 2] ?? 32);
+      if (hex && /^[\da-f]{2}$/i.test(hex)) { out.push(parseInt(hex, 16)); i += 2; } else out.push(from[i]);
+    }
+    return N.fromBytes(new Uint8Array(out));
   };
   // A name with other letters than those of English, as servers know it (RFC 3492).
   const puny = name => name.split('.').map(part => {
@@ -56,107 +58,297 @@
     }
     return 'xn--' + out;
   }).join('.');
-  const readUrl = (text, base) => {
-    text = String(text).trim().replace(/[\t\n\r]/g, '');
-    const m = /^([a-zA-Z][a-zA-Z0-9+.\-]*):(.*)$/s.exec(text);
-    const scheme = m ? m[1].toLowerCase() + ':' : '';
-    // `https:side` says where from the page it stands in.
-    const beside = base && special[scheme] !== undefined && base.protocol === scheme && m && !/^[\/\\]/.test(m[2]);
-    let u;
-    if (m && !beside) {
-      let rest = m[2];
-      if (special[scheme] === undefined && !rest.startsWith('//')) {
-        const [, pathname, search = '', hash = ''] = /^([^?#]*)(\?[^#]*)?(#.*)?$/s.exec(rest);
-        return { protocol: scheme, username: '', password: '', hostname: '', port: '', pathname, search, hash, opaque: true };
+  const number = part => {
+    if (!part) return NaN;
+    const hex = /^0x/i.test(part), base = hex ? 16 : part.length > 1 && part[0] === '0' ? 8 : 10, own = hex ? part.slice(2) : base === 8 ? part.slice(1) : part;
+    return !own ? 0 : (base === 16 ? /^[\da-f]+$/i : base === 8 ? /^[0-7]+$/ : /^\d+$/).test(own) ? parseInt(own, base) : NaN;
+  };
+  const readFour = name => {
+    const parts = name.split('.');
+    if (parts.at(-1) === '' && parts.length > 1) parts.pop();
+    const all = parts.map(number);
+    if (parts.length > 4 || all.some(isNaN) || all.slice(0, -1).some(n => n > 255) || all.at(-1) >= 256 ** (5 - all.length)) return null;
+    let sum = all.at(-1);
+    all.slice(0, -1).forEach((n, i) => { sum += n * 256 ** (3 - i); });
+    return [24, 16, 8, 0].map(s => Math.floor(sum / 2 ** s) % 256).join('.');
+  };
+  const readSix = text => {
+    const halves = text.split('::');
+    if (halves.length > 2) return null;
+    const read = (half, last) => {
+      if (half === '') return [];
+      const parts = half.split(':'), out = [];
+      for (let i = 0; i < parts.length; i++) {
+        if (last && i === parts.length - 1 && parts[i].includes('.')) {
+          const four = parts[i].split('.');
+          if (four.length !== 4 || four.some(n => !/^(0|[1-9]\d{0,2})$/.test(n) || +n > 255)) return null;
+          out.push(+four[0] * 256 + +four[1], +four[2] * 256 + +four[3]);
+        } else if (/^[\da-f]{1,4}$/i.test(parts[i])) out.push(parseInt(parts[i], 16));
+        else return null;
       }
-      if (special[scheme] !== undefined) rest = rest.replace(/^[\/\\]*/, '//');
-      u = { protocol: scheme, username: '', password: '', hostname: '', port: '', pathname: '', search: '' };
-      text = rest;
-    } else {
-      if (m) text = m[2];
-      if (!base || base.opaque && !text.startsWith('#')) return null;
-      u = { ...base, params: null };
+      return out;
+    };
+    const a = read(halves[0], halves.length === 1), b = halves.length === 2 ? read(halves[1], true) : [];
+    if (!a || !b || (halves.length === 1 ? a.length !== 8 : a.length + b.length > 7)) return null;
+    const all = [...a, ...Array(8 - a.length - b.length).fill(0), ...b];
+    // The longest run of nothing is left out.
+    let best = [-1, 1];
+    for (let i = 0; i < 8; i++) { let n = 0; while (all[i + n] === 0) n++; if (n > best[1]) best = [i, n]; i += n; }
+    const words = all.map(n => n.toString(16));
+    return '[' + (best[0] < 0 ? words.join(':') : words.slice(0, best[0]).join(':') + '::' + words.slice(best[0] + best[1]).join(':')) + ']';
+  };
+  const readHost = (text, known) => {
+    if (text[0] === '[') return text.at(-1) === ']' ? readSix(text.slice(1, -1)) : null;
+    if (!known) return /[\0\t\n\r #/:<>?@[\\\]^|]/.test(text) ? null : coded(text, inPlain);
+    let name = uncoded(text).replace(/[\xad\u200b\u2060\ufeff\ufe00-\ufe0f]/g, '').normalize('NFKC').toLowerCase().normalize('NFC').replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).toLowerCase().replace(/[\u3002\uff61]/g, '.');
+    // Letters that are none, and those that are never written in a name.
+    if (/[\ufffd\uffff\ufdd0-\ufdef\u3000\ufffe]/.test(name)) return null;
+    name = puny(name);
+    if (!name || /[\0-\x20#%/:<>?@[\\\]^|\x7f]/.test(name)) return null;
+    const last = name.replace(/\.$/, '').split('.').at(-1);
+    return /^\d+$/.test(last) || /^0x[\da-f]*$/i.test(last) ? readFour(name) : name;
+  };
+  const isDrive = s => /^[a-z][:|]$/i.test(s), leadsToDrive = s => /^[a-z][:|]([/\\?#]|$)/i.test(s);
+  const shorten = u => { if (!(u.scheme === 'file' && u.path.length === 1 && /^[a-z]:$/i.test(u.path[0]))) u.path.pop(); };
+  // `u` and `only` are given when a part of an address is written by itself.
+  const readUrl = (text, base, u, only) => {
+    if (!u) {
+      u = { scheme: '', username: '', password: '', host: null, port: '', path: [], query: null, fragment: null };
+      text = text.replace(/^[\0-\x20]+|[\0-\x20]+$/g, '');
     }
-    let [, path, search, hash = ''] = /^([^?#]*)(\?[^#]*)?(#.*)?$/s.exec(text);
-    const known = special[u.protocol] !== undefined;
-    if (known) path = path.replaceAll('\\', '/');
-    if (path.startsWith('//')) {
-      const end = path.indexOf('/', 2);
-      let who = path.slice(2, end < 0 ? undefined : end);
-      path = end < 0 ? '' : path.slice(end);
-      const at = who.lastIndexOf('@');
-      [u.username, u.password] = ['', ''];
-      if (at >= 0) {
-        const [name, ...rest] = who.slice(0, at).split(':');
-        [u.username, u.password] = [name, rest.join(':')];
-        who = who.slice(at + 1);
+    text = text.replace(/[\t\n\r]/g, '');
+    // A whole file written out: long, and with nothing in it to be made otherwise.
+    if (!only && /^data:[!-"$-.0-9:;<=>@-~][!-"$->@-~]*$/i.test(text)) return Object.assign(u, { scheme: 'data', path: text.slice(5) });
+    const all = [...text], end = all.length, rest = i => all.slice(i).join('');
+    let at = only ?? 'scheme start', held = '', signs = false, bracket = false, named = false;
+    for (let i = 0; i <= end; i++) {
+      const c = all[i], known = isSpecial(u), slash = c === '/' || known && c === '\\';
+      switch (at) {
+        case 'scheme start':
+          if (c && /[a-z]/i.test(c)) { held = c.toLowerCase(); at = 'scheme'; } else if (!only) { at = 'no scheme'; i--; } else return null;
+          break;
+        case 'scheme':
+          if (c && /[a-z0-9+\-.]/i.test(c)) held += c.toLowerCase();
+          else if (c === ':') {
+            if (only) {
+              if (isSpecial(u) !== Object.hasOwn(special, held) || held === 'file' && (u.username || u.password || u.port) || u.scheme === 'file' && !u.host) return u;
+              u.scheme = held;
+              if (u.port === special[held]) u.port = '';
+              return u;
+            }
+            u.scheme = held;
+            held = '';
+            if (u.scheme === 'file') at = 'file';
+            else if (isSpecial(u) && base && base.scheme === u.scheme) at = 'special relative or authority';
+            else if (isSpecial(u)) at = 'special authority slashes';
+            else if (all[i + 1] === '/') { at = 'path or authority'; i++; }
+            else { u.path = ''; at = 'opaque path'; }
+          } else if (!only) { held = ''; at = 'no scheme'; i = -1; } else return null;
+          break;
+        case 'no scheme':
+          if (!base || typeof base.path === 'string' && c !== '#') return null;
+          if (typeof base.path === 'string') { Object.assign(u, { scheme: base.scheme, path: base.path, query: base.query, fragment: '' }); at = 'fragment'; }
+          else { at = base.scheme === 'file' ? 'file' : 'relative'; i--; }
+          break;
+        case 'special relative or authority':
+          if (c === '/' && all[i + 1] === '/') { at = 'special authority ignore slashes'; i++; } else { at = 'relative'; i--; }
+          break;
+        case 'path or authority':
+          if (c === '/') at = 'authority'; else { at = 'path'; i--; }
+          break;
+        case 'relative':
+          u.scheme = base.scheme;
+          if (c === '/' || isSpecial(u) && c === '\\') at = 'relative slash';
+          else {
+            Object.assign(u, { username: base.username, password: base.password, host: base.host, port: base.port, path: [...base.path], query: base.query });
+            if (c === '?') { u.query = ''; at = 'query'; } else if (c === '#') { u.fragment = ''; at = 'fragment'; }
+            else if (c !== undefined) { u.query = null; shorten(u); at = 'path'; i--; }
+          }
+          break;
+        case 'relative slash':
+          if (known && slash) at = 'special authority ignore slashes';
+          else if (c === '/') at = 'authority';
+          else { Object.assign(u, { username: base.username, password: base.password, host: base.host, port: base.port }); at = 'path'; i--; }
+          break;
+        case 'special authority slashes':
+          at = 'special authority ignore slashes';
+          if (c === '/' && all[i + 1] === '/') i++; else i--;
+          break;
+        case 'special authority ignore slashes':
+          if (c !== '/' && c !== '\\') { at = 'authority'; i--; }
+          break;
+        case 'authority':
+          if (c === '@') {
+            if (signs) held = '%40' + held;
+            signs = true;
+            for (const p of held) {
+              if (p === ':' && !named) { named = true; continue; }
+              u[named ? 'password' : 'username'] += coded(p, inUser);
+            }
+            held = '';
+          } else if (c === undefined || slash || c === '?' || c === '#') {
+            if (signs && !held) return null;
+            i -= [...held].length + 1;
+            held = '';
+            at = 'host';
+          } else held += c;
+          break;
+        case 'host': case 'hostname':
+          if (only && u.scheme === 'file') { i--; at = 'file host'; }
+          else if (c === ':' && !bracket) {
+            if (!held || only === 'hostname') return null;
+            const host = readHost(held, known);
+            if (host === null) return null;
+            u.host = host; held = ''; at = 'port';
+          } else if (c === undefined || slash || c === '?' || c === '#') {
+            i--;
+            if (known && !held || only && !held && (u.username || u.password || u.port)) return null;
+            const host = held ? readHost(held, known) : '';
+            if (host === null) return null;
+            u.host = host; held = ''; at = 'path start';
+            if (only) return u;
+          } else { if (c === '[') bracket = true; if (c === ']') bracket = false; held += c; }
+          break;
+        case 'port':
+          if (c && /\d/.test(c)) held += c;
+          else if (c === undefined || slash || c === '?' || c === '#' || only) {
+            if (held) { if (+held > 65535) return only === 'host' ? u : null; u.port = String(+held); if (u.port === special[u.scheme]) u.port = ''; held = ''; if (only) return u; }
+            if (only) return only === 'host' ? u : null;
+            at = 'path start'; i--;
+          } else return null;
+          break;
+        case 'file':
+          u.scheme = 'file';
+          u.host = '';
+          if (c === '/' || c === '\\') at = 'file slash';
+          else if (base && base.scheme === 'file') {
+            Object.assign(u, { host: base.host, path: [...base.path], query: base.query });
+            if (c === '?') { u.query = ''; at = 'query'; } else if (c === '#') { u.fragment = ''; at = 'fragment'; }
+            else if (c !== undefined) { u.query = null; if (!leadsToDrive(rest(i))) shorten(u); else u.path = []; at = 'path'; i--; }
+          } else { at = 'path'; i--; }
+          break;
+        case 'file slash':
+          if (c === '/' || c === '\\') at = 'file host';
+          else {
+            if (base && base.scheme === 'file') { u.host = base.host; if (!leadsToDrive(rest(i)) && /^[a-z]:$/i.test(base.path[0] ?? '')) u.path.push(base.path[0]); }
+            at = 'path'; i--;
+          }
+          break;
+        case 'file host':
+          if (c === undefined || c === '/' || c === '\\' || c === '?' || c === '#') {
+            i--;
+            if (!only && isDrive(held)) at = 'path';
+            else {
+              let host = held ? readHost(held, isSpecial(u)) : '';
+              if (host === null) return null;
+              if (host === 'localhost') host = '';
+              u.host = host;
+              if (only) return u;
+              held = ''; at = 'path start';
+            }
+          } else held += c;
+          break;
+        case 'path start':
+          if (known) { at = 'path'; if (c !== '/' && c !== '\\') i--; }
+          else if (!only && c === '?') { u.query = ''; at = 'query'; } else if (!only && c === '#') { u.fragment = ''; at = 'fragment'; }
+          else if (c !== undefined) { at = 'path'; if (c !== '/') i--; }
+          else if (only && u.host === null) u.path.push('');
+          break;
+        case 'path':
+          if (c === undefined || slash || !only && (c === '?' || c === '#')) {
+            const plain = held.toLowerCase().replaceAll('%2e', '.');
+            if (plain === '..') { shorten(u); if (!slash) u.path.push(''); }
+            else if (plain === '.') { if (!slash) u.path.push(''); }
+            else { if (u.scheme === 'file' && !u.path.length && isDrive(held)) held = held[0] + ':'; u.path.push(coded(held, inPath)); }
+            held = '';
+            if (c === '?') { u.query = ''; at = 'query'; }
+            if (c === '#') { u.fragment = ''; at = 'fragment'; }
+          } else held += c;
+          break;
+        case 'opaque path':
+          if (c === '?') { u.query = ''; at = 'query'; } else if (c === '#') { u.fragment = ''; at = 'fragment'; }
+          else if (c === ' ') u.path += all[i + 1] === '?' || all[i + 1] === '#' ? '%20' : ' ';
+          else if (c !== undefined) u.path += coded(c, inPlain);
+          break;
+        case 'query': {
+          const to = only ? -1 : all.indexOf('#', i), own = to < 0 ? rest(i) : all.slice(i, to).join('');
+          u.query += coded(own, known ? inKnownQuery : inQuery);
+          if (to < 0) return u;
+          i = to; u.fragment = ''; at = 'fragment';
+          break;
+        }
+        case 'fragment':
+          u.fragment += coded(rest(i), inHash);
+          return u;
       }
-      const hp = /^(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(who);
-      if (!hp || hp[2] > 65535) return null;
-      let name = hp[1];
-      if (known) {
-        try { name = decodeURIComponent(name).toLowerCase(); } catch { return null; }
-        if (!name && u.protocol !== 'file:' || /[\s<>^|%#?\\]/.test(name)) return null;
-        name = puny(name);
-      }
-      u.hostname = name;
-      u.port = hp[2] ? String(+hp[2]) : '';
-      if (u.port === special[u.protocol]) u.port = '';
-      u.pathname = undotted(coded(path || (known ? '/' : ''), inPath));
-      u.search = '';
-    } else if (path) {
-      const from = path.startsWith('/') ? '' : u.pathname.slice(0, u.pathname.lastIndexOf('/') + 1);
-      u.pathname = undotted(coded(from + path, inPath));
-      u.search = '';
     }
-    if (search !== undefined) u.search = search === '?' ? '' : coded(search, inQuery);
-    u.hash = hash === '#' ? '' : coded(hash, inHash);
     return u;
   };
   const blobs = new Map();
+  const pathIn = u => typeof u.path === 'string' ? u.path : u.path.map(p => '/' + p).join('');
+  const hostIn = u => u.host === null ? '' : u.host + (u.port ? ':' + u.port : '');
+  const writeUrl = u => u.scheme + ':' + (u.host === null ? typeof u.path !== 'string' && u.path.length > 1 && u.path[0] === '' ? '/.' : ''
+    : '//' + (u.username || u.password ? u.username + (u.password ? ':' + u.password : '') + '@' : '') + hostIn(u)) + pathIn(u) + (u.query === null ? '' : '?' + u.query) + (u.fragment === null ? '' : '#' + u.fragment);
+  // One part is read by itself, and nothing is changed when it cannot be.
+  const setPart = (me, v, only) => {
+    const copy = { ...me[state], params: undefined, path: typeof me[state].path === 'string' ? me[state].path : [...me[state].path] };
+    const got = readUrl(v, null, copy, only);
+    if (got) { delete got.params; Object.assign(me[state], got); }
+  };
+  const bareOf = u => u.host === null || u.host === '' || u.scheme === 'file';
   class URL {
     constructor(text, base) {
-      const from = base === undefined ? null : base instanceof URL ? base[state] : readUrl(base, null);
-      const u = base !== undefined && !from ? null : readUrl(text, from);
+      if (!arguments.length) throw new TypeError("Failed to construct 'URL': 1 argument required, but only 0 present.");
+      const from = base === undefined ? null : base instanceof URL ? base[state] : readUrl(String(base), null);
+      if (base !== undefined && !from) throw new TypeError("Failed to construct 'URL': Invalid base URL");
+      const u = readUrl(String(text), from);
       if (!u) throw new TypeError("Failed to construct 'URL': Invalid URL");
       Object.defineProperty(this, state, { value: u, writable: true });
     }
-    get href() {
-      const u = this[state], end = u.pathname + u.search + u.hash;
-      if (u.opaque) return u.protocol + end;
-      const who = u.username || u.password ? u.username + (u.password ? ':' + u.password : '') + '@' : '';
-      return u.protocol + '//' + who + this.host + end;
+    get href() { return writeUrl(this[state]); }
+    set href(v) {
+      const u = readUrl(String(v), null), { params } = this[state];
+      if (!u) throw new TypeError("Failed to set the 'href' property on 'URL': Invalid URL");
+      this[state] = u;
+      if (params) { u.params = params; params[state].url = u; params[state].all = readParams(u.query ?? ''); }
     }
-    set href(v) { const u = readUrl(v, null); if (!u) throw new TypeError('Invalid URL'); this[state] = u; }
     get origin() {
       const u = this[state];
-      if (u.protocol === 'blob:') try { return new URL(u.pathname).origin; } catch { }
-      return special[u.protocol] ? u.protocol + '//' + this.host : 'null';
+      if (u.scheme === 'blob') { const own = readUrl(pathIn(u), null); return own && /^https?$/.test(own.scheme) ? own.scheme + '://' + hostIn(own) : 'null'; }
+      return isSpecial(u) && u.scheme !== 'file' ? u.scheme + '://' + hostIn(u) : u.scheme === 'file' ? 'file://' : 'null';
     }
-    get protocol() { return this[state].protocol; } set protocol(v) { this[state].protocol = String(v).replace(/:.*$/, '') + ':'; }
-    get username() { return this[state].username; } set username(v) { this[state].username = encodeURIComponent(v); }
-    get password() { return this[state].password; } set password(v) { this[state].password = encodeURIComponent(v); }
-    get host() { const u = this[state]; return u.hostname + (u.port ? ':' + u.port : ''); }
-    set host(v) { const [name, port = ''] = String(v).split(':'); this[state].hostname = name.toLowerCase(); this.port = port; }
-    get hostname() { return this[state].hostname; } set hostname(v) { this[state].hostname = String(v).toLowerCase(); }
-    get port() { return this[state].port; } set port(v) { this[state].port = String(v) === special[this[state].protocol] ? '' : String(v); }
-    get pathname() { return this[state].pathname; }
-    set pathname(v) { v = String(v); this[state].pathname = undotted(coded(v.startsWith('/') ? v : '/' + v, inPath)); }
-    get search() { return this[state].search; }
+    get protocol() { return this[state].scheme + ':'; } set protocol(v) { setPart(this, String(v) + ':', 'scheme start'); }
+    get username() { return this[state].username; } set username(v) { if (!bareOf(this[state])) this[state].username = coded(String(v), inUser); }
+    get password() { return this[state].password; } set password(v) { if (!bareOf(this[state])) this[state].password = coded(String(v), inUser); }
+    get host() { return hostIn(this[state]); } set host(v) { if (typeof this[state].path !== 'string') setPart(this, String(v), 'host'); }
+    get hostname() { return this[state].host ?? ''; } set hostname(v) { if (typeof this[state].path !== 'string') setPart(this, String(v), 'hostname'); }
+    get port() { return this[state].port; }
+    set port(v) { v = String(v); if (!bareOf(this[state])) { if (v === '') this[state].port = ''; else setPart(this, v, 'port'); } }
+    get pathname() { return pathIn(this[state]); }
+    set pathname(v) { const u = this[state]; if (typeof u.path === 'string') return; u.path = []; setPart(this, String(v), 'path start'); }
+    get search() { const { query } = this[state]; return query ? '?' + query : ''; }
     set search(v) {
-      const s = this[state];
-      v = String(v).replace(/^\?/, '');
-      s.search = v ? coded('?' + v, inQuery) : '';
-      if (s.params) s.params[state].all = readParams(s.search);
+      const u = this[state];
+      v = String(v);
+      u.query = v ? '' : null;
+      v = v.replace(/^\?/, '');
+      if (v) setPart(this, v, 'query');
+      if (u.params) u.params[state].all = readParams(v);
     }
-    get hash() { return this[state].hash; } set hash(v) { v = String(v).replace(/^#/, ''); this[state].hash = v ? coded('#' + v, inHash) : ''; }
+    get hash() { const { fragment } = this[state]; return fragment ? '#' + fragment : ''; }
+    set hash(v) {
+      v = String(v);
+      this[state].fragment = v ? '' : null;
+      v = v.replace(/^#/, '');
+      if (v) setPart(this, v, 'fragment');
+    }
     get searchParams() {
-      const s = this[state];
-      if (!s.params) {
-        s.params = new URLSearchParams(s.search);
-        s.params[state].url = s;
+      const u = this[state];
+      if (!u.params) {
+        u.params = new URLSearchParams(u.query ?? '');
+        u.params[state].url = u;
       }
-      return s.params;
+      return u.params;
     }
     toString() { return this.href; }
     toJSON() { return this.href; }
@@ -201,7 +393,7 @@
     toString() { return this[state].all.map(([k, v]) => asForm(k) + '=' + asForm(v)).join('&'); }
   }
   hide(URLSearchParams.prototype, pairs);
-  const wrote = p => { const u = p[state].url; if (u) u.search = p[state].all.length ? '?' + p : ''; };
+  const wrote = p => { const u = p[state].url; if (u) u.query = p[state].all.length ? String(p) : null; };
 
   // ----- where the page is -----
 
@@ -721,7 +913,12 @@
     getAllResponseHeaders() { return this.#got ? [...this.#got].map(([k, v]) => k + ': ' + v + '\r\n').join('') : ''; }
     overrideMimeType() { }
     get responseText() { return this.#body ? N.fromBytes(this.#body) : ''; }
-    get responseXML() { return this.#body ? new DOMParser().parseFromString(this.responseText, 'text/xml') : null; }
+    get responseXML() {
+      if (!this.#body) return null;
+      if (/html/.test(this.responseType === 'document' ? this.getResponseHeader('content-type') ?? '' : '')) return detached(this.responseText);
+      const doc = detachedXml(this.responseText, 'text/xml');
+      return doc[unread] ? null : doc;
+    }
     get response() {
       const type = this.responseType;
       if (!type || type === 'text') return this.responseText;

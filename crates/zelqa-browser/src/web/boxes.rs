@@ -68,6 +68,9 @@ pub struct Bx {
     pub span: (u16, u16),
     /// How wide the columns of a table are said to be, apart from its cells.
     pub columns: Vec<Len>,
+    /// The `<col>`s and their groups: which element, the first column and how many, and how
+    /// it looks.
+    pub cols: Vec<(usize, usize, usize, Rc<Look>)>,
     /// How its mark looks, when the page says that by itself.
     pub marker: Option<Rc<Look>>,
     /// A picture: its shape is that of what it holds, whatever its edges.
@@ -96,6 +99,7 @@ impl Bx {
             sign: None,
             span: (1, 1),
             columns: Vec::new(),
+            cols: Vec::new(),
             marker: None,
             replaced: false,
             natural: false,
@@ -171,7 +175,7 @@ table[frame=lhs i] { border-style: hidden hidden hidden outset } table[frame=rhs
 tr { display: table-row } td, th { display: table-cell; padding: 1px; vertical-align: middle }
 td[valign=top], th[valign=top] { vertical-align: top } td[valign=bottom], th[valign=bottom] { vertical-align: bottom }
 th { font-weight: bold }
-col, colgroup { display: none }
+col { display: table-column } colgroup { display: table-column-group }
 p, blockquote, ul, ol, dl, figure, pre, menu, dir, xmp, listing { margin: 1em 0 }
 blockquote, figure { margin-left: 40px; margin-right: 40px }
 ul, ol, menu, dir { padding-inline-start: 40px } ul, menu, dir { list-style: disc } ol { list-style: decimal }
@@ -387,7 +391,10 @@ impl Maker<'_> {
         let node = &self.dom.nodes[at];
         let el = node.el;
         let mut look = self.look(at, parent, None);
-        if look.display == Display::None {
+        if matches!(
+            look.display,
+            Display::None | Display::Column | Display::Columns
+        ) {
             return;
         }
         if el.tag == "button" {
@@ -574,7 +581,7 @@ impl Maker<'_> {
         made.sign = sign;
         made.span = span;
         if el.tag == "table" {
-            made.columns = self.columns(at, &made.look);
+            (made.columns, made.cols) = self.columns(at, &made.look);
         }
         out.push(made);
     }
@@ -808,6 +815,18 @@ impl Maker<'_> {
                 };
             }
             own.line = LineHeight::Normal;
+            // One the page makes smaller than that has less of it.
+            for (size, sides) in [(&own.width, [1, 3]), (&own.height, [0, 2])] {
+                let Some(mut left) = size.size(None).filter(|_| own.border_box) else {
+                    continue;
+                };
+                left -= sides.iter().map(|&n| own.border[n]).sum::<i32>();
+                for n in sides {
+                    let pad = own.padding[n].size(None).unwrap_or(0).min(left.max(0));
+                    own.padding[n] = Len::px(pad as f32);
+                    left -= pad;
+                }
+            }
         }
         let edge = |own: &Look, n: usize| own.padding[n].size(None).unwrap_or(0) + own.border[n];
         // To the part of a pixel, which counts for how high it is.
@@ -833,6 +852,13 @@ impl Maker<'_> {
         // It stands on the line by its own foot, not by the room under it.
         if kind == Control::Slide {
             own.lift -= own.margin[2].exact(0.0);
+        }
+        // The words of a field have room for their letters, whatever the page says.
+        if matches!(kind, Control::Line(_)) {
+            let (over, under, between) = own.tall();
+            if own.line_exact() < (over + under + between) as f32 {
+                own.line = LineHeight::Normal;
+            }
         }
         let line = own.line_exact().max(1.0);
         // Room for so many letters of middling width, and the last may be the widest.
@@ -1296,8 +1322,10 @@ impl Maker<'_> {
 
     /// How wide the `<col>`s of a table say its columns are.
     #[inline(never)]
-    fn columns(&self, at: usize, table: &Look) -> Vec<Len> {
+    #[allow(clippy::type_complexity)]
+    fn columns(&self, at: usize, table: &Look) -> (Vec<Len>, Vec<(usize, usize, usize, Rc<Look>)>) {
         let mut out = Vec::new();
+        let mut cols = Vec::new();
         let inner = |at: usize| {
             self.dom.nodes[at].children.iter().filter_map(|c| match c {
                 Child::Element(inner) => Some(*inner),
@@ -1309,22 +1337,42 @@ impl Maker<'_> {
             let count = count
                 .and_then(|n| n.trim().parse::<usize>().ok())
                 .unwrap_or(1);
-            let wide = self.look(at, table, None).width.clone();
+            let look = self.look(at, table, None);
+            let wide = look.width.clone();
+            let from = out.len();
             for _ in 0..count.clamp(1, 100) {
                 if out.len() < 400 {
                     out.push(wide.clone());
                 }
             }
+            (from, out.len() - from, look)
         };
         for kid in inner(at) {
             match self.dom.nodes[kid].el.tag.as_str() {
-                "col" => add(kid),
-                "colgroup" if inner(kid).next().is_none() => add(kid),
-                "colgroup" => inner(kid).for_each(&mut add),
+                "col" => {
+                    let (from, count, look) = add(kid);
+                    cols.push((kid, from, count, look));
+                }
+                "colgroup" if inner(kid).next().is_none() => {
+                    let (from, count, look) = add(kid);
+                    cols.push((kid, from, count, look));
+                }
+                "colgroup" => {
+                    let group = cols.len();
+                    cols.push((kid, 0, 0, self.look(kid, table, None)));
+                    for col in inner(kid) {
+                        let (from, count, look) = add(col);
+                        if cols.len() == group + 1 {
+                            cols[group].1 = from;
+                        }
+                        cols[group].2 += count;
+                        cols.push((col, from, count, look));
+                    }
+                }
                 _ => {}
             }
         }
-        out
+        (out, cols)
     }
 
     /// What the page draws before or after the element.
