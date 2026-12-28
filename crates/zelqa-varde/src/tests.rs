@@ -8440,3 +8440,79 @@ fn a_site_remembers_its_reader_also_when_the_browser_is_started_again() {
     assert_eq!(told(&b, "https://klubb.no/hjem"), [""]);
     assert!(page_text(&b).contains("|false|0|"), "{}", page_text(&b));
 }
+
+/// What sites keep, over a disk of its own: a change is given to `keep`, and written when
+/// it is due.
+fn kept_on(machine: &Machine) -> crate::keep::Kept {
+    let mut disk = machine.0.borrow_mut();
+    for folder in ["/n", "/n/data"] {
+        if !disk.folders.iter().any(|f| f == folder) {
+            disk.folders.push(folder.into());
+        }
+    }
+    crate::keep::Kept::new("/n")
+}
+
+fn keeps(machine: &Machine, kept: &mut crate::keep::Kept, site: &str, value: &str) {
+    let mut system = machine.clone();
+    let address = format!("https://{site}/");
+    let keeper = kept.keeper(&address, &mut system).expect("a site");
+    assert!(keeper.store(true, "n", Some(value)));
+}
+
+fn passes(machine: &Machine, kept: &mut crate::keep::Kept, ms: i64) {
+    let mut system = machine.clone();
+    kept.save(&mut system);
+    machine.0.borrow_mut().now_ns += ms * 1_000_000;
+    kept.save(&mut system);
+}
+
+#[test]
+fn what_could_not_be_written_is_written_later() {
+    let machine = Machine::default();
+    let mut kept = kept_on(&machine);
+    keeps(&machine, &mut kept, "a.no", "1");
+    machine.0.borrow_mut().full = true;
+    passes(&machine, &mut kept, 400);
+    assert!(machine.0.borrow().files.is_empty());
+    let now = machine.0.borrow().now_ns;
+    assert!(
+        kept.due(now).is_some_and(|due| due > now),
+        "it is tried again"
+    );
+    machine.0.borrow_mut().full = false;
+    passes(&machine, &mut kept, 10_100);
+    let file = machine
+        .0
+        .borrow()
+        .files
+        .get("/n/data/lager-https-a.no-443")
+        .cloned();
+    assert_eq!(file.as_deref(), Some(&b"n\t1\n"[..]));
+    assert_eq!(kept.due(now), None, "and then it is done");
+}
+
+#[test]
+fn sites_long_away_make_room_and_the_readers_files_keep_theirs() {
+    let machine = Machine::default();
+    let mut kept = kept_on(&machine);
+    let much = "x".repeat(600_000);
+    // By name the first is not the oldest.
+    for site in ["m.no", "b.no", "c.no"] {
+        keeps(&machine, &mut kept, site, &much);
+        passes(&machine, &mut kept, 400);
+    }
+    let sites = |machine: &Machine| -> Vec<String> {
+        let disk = machine.0.borrow();
+        let names = disk
+            .files
+            .keys()
+            .filter_map(|n| n.split("lager-https-").nth(1));
+        names.map(|n| n.trim_end_matches("-443").into()).collect()
+    };
+    assert_eq!(sites(&machine), ["b.no", "c.no"]);
+    // One with more than its part does not push the others out, and is not left as it was.
+    keeps(&machine, &mut kept, "b.no", &much.repeat(3));
+    passes(&machine, &mut kept, 400);
+    assert_eq!(sites(&machine), ["c.no"]);
+}

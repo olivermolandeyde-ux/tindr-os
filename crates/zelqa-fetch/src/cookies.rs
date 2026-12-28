@@ -252,6 +252,11 @@ impl Jar {
         self.changed
     }
 
+    /// What was written did not get where it should: it is to be written again.
+    pub fn mark_changed(&mut self) {
+        self.changed = true;
+    }
+
     /// Forgets all there is.
     pub fn clear(&mut self) {
         self.all.clear();

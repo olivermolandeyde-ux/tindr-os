@@ -538,7 +538,11 @@ impl HostState {
     /// How long until something is due, in nanoseconds.
     pub fn next_due(&self) -> Option<i64> {
         let now = self.system.monotonic_ns();
-        let next = self.pending.iter().map(|p| (p.due - now).max(0)).min();
+        let answers = self.pending.iter().map(|p| p.due);
+        let next = answers
+            .chain(self.kept.due(now))
+            .map(|due| (due - now).max(0));
+        let next = next.min();
         // What is being fetched is moved along by asking after it, so ask often.
         let all = pages_of(&self.tree);
         let mut pages = all.iter();

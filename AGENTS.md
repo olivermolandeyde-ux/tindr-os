@@ -64,6 +64,14 @@ worktree`). Er planen tom, finn nytt arbeid selv: svakheter i nettleseren, teste
 utseende, neste punkt i `docs/nett-plan.md`. Rekkefølgen nå: skjemaer til karakter 5, så
 Surfy, så JavaScript (si fra om bytte til Opus), så én prøve på HP-en.
 
+**Natt til 29. desember (Olivers ord):** «Jeg skal sove nå så bare fortsett og jobb jobb og
+jobb så mye som du klarer og ikke stop når jeg vokner opp så sender jeg en melding og du gir
+meg full rapport». Jobb uten stopp til han skriver. Ta alle avgjørelser selv og før dem i
+`docs/decisions.md`; send ham ingen forespørsler mens han sover. Reglene om hva som aldri skal
+gjøres uten hans ja, gjelder fortsatt: slikt føres i `docs/NEEDS-OLIVER.md`, og arbeidet går
+videre med noe annet. Før alt fortløpende i `docs/natt.md`: rapporten lages av den når han
+skriver. Målet nå: Nett skal virke på alle nettsider, ikke én og én.
+
 **Olivers server i Azure (Surfy):** bare legg til Surfy sine egne ting. Aldri fjern,
 omstart eller endre noe annet som ligger der. Innlogging skjer i GitHub-jobben
 `.github/workflows/surfy.yml` med hemmeligheter Oliver selv legger inn; skymiljøet kan ikke
