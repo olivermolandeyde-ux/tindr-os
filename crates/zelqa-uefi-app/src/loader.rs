@@ -17,7 +17,7 @@ use zelqa_efi::raw::{
 use zelqa_efi::{Status, guid, ucs2};
 
 /// Largest file the loader reads (the kernel image plus generous room).
-pub const MAX_FILE: u64 = 64 << 20;
+pub const MAX_FILE: u64 = 256 << 20;
 
 /// Why a file could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

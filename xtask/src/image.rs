@@ -6,7 +6,7 @@ use crate::util::{cmd, repo_root, run};
 use std::path::{Path, PathBuf};
 use zelqa_efi::crc32::crc32;
 
-const ESP_SECTORS: u64 = 131_072; // 64 MiB with 512-byte sectors: large enough for FAT32.
+pub const ESP_SECTORS: u64 = 262_144; // 128 MiB with 512-byte sectors: large enough for FAT32.
 
 /// GPT partition entry array: 128 entries of 128 bytes (32 sectors at LBA 2).
 const GPT_ENTRY_COUNT: u32 = 128;
@@ -154,10 +154,10 @@ fn make_esp_sized(arch: Arch, efi: &Path, out: &Path, sectors: u64) -> Result<()
 
 const VOLUME: &str = "5a454c51";
 
-/// The EFI system partition inside the ISO image: 56 MiB. El Torito counts it in
+/// The EFI system partition inside the ISO image: 96 MiB. El Torito counts it in
 /// 512-byte sectors in a 16-bit field, which holds less than 32 MiB; a larger one is
 /// marked with a count of 1, which UEFI firmware reads as "to the end of the disc".
-const ISO_ESP_SECTORS: u64 = 114_688;
+const ISO_ESP_SECTORS: u64 = 196_608;
 const ISO_SECTOR: usize = 2048;
 /// Where the boot catalog, the root directory and the boot image start.
 const ISO_CATALOG_LBA: u32 = 19;

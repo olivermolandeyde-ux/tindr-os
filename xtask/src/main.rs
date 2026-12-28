@@ -2381,9 +2381,9 @@ fn make_disk_images(a: Arch) -> Result<Vec<std::path::PathBuf>, String> {
         Arch::Aarch64 => {
             let out = repo_root().join("build/zelqa-vmware-fusion-aarch64.img");
             image::make_zelqa_gpt(a, &out, FUSION_DISK_GUID, FUSION_PART_GUID, None)?;
-            // Platform ESPs are 64 MiB (see image::make_zelqa_gpt); use the
+            // Platform ESPs are 128 MiB (see image::make_zelqa_gpt); use the
             // same size computation as the image builder for the extent.
-            let sectors = image::gpt_image_len(64 * 1024 * 1024) / 512;
+            let sectors = image::gpt_image_len(image::ESP_SECTORS * 512) / 512;
             if std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) != sectors * 512 {
                 return Err(format!("unexpected platform image size: {}", out.display()));
             }

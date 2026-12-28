@@ -2869,3 +2869,7 @@ Kinesiske tegnformer brukes også for japansk der de to er ulike.
 
 Endret test: `a_font_may_stand_in_the_sheet_and_letters_come_from_several` ventet at bare sidens
 egen skrift ble bedt om. Nå brukes systemets skrift mens sidens er på vei, og testen krever begge.
+
+Følger for størrelsen: kjernefila er nå 71 MB. Oppstartslasteren tar imot opptil 256 MB (før
+64), den samme grensen som ELF-leseren alt hadde. Testdiskene er 128 MB (før 64), og ISO-ens
+oppstartsdel 96 MB (før 56).

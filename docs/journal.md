@@ -3279,3 +3279,5 @@ binder seg sammen, og hebraisk og arabisk går fra høyre til venstre, også mid
 med tall og parenteser riktig vei. Sammenlignet med Chromium på en side med 17 språk.
 **Kjente svakheter:** hindi, bengali og lignende mangler sammenslåtte former, og noen vokaltegn
 står på feil side av bokstaven. Skrivefelt og andre apper har ikke skriftene ennå.
+Nett kan heller ikke huske mer enn 2 MB `localStorage` per nettsted når den lukkes, fordi
+filtjenesten tar høyst 2 MB per fil.

@@ -1372,7 +1372,7 @@ fn main() {
     b.add("system/unix-script.sh", &unix_script_bytes)
         .expect("unix script name");
     // The fonts for other languages, which apps read one at a time as they need them.
-    let fonts = manifest_dir.join("../assets/fonts/noto-world");
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/fonts/noto-world");
     println!("cargo:rerun-if-changed={}", fonts.display());
     let mut names: Vec<_> = std::fs::read_dir(&fonts)
         .expect("the fonts")
