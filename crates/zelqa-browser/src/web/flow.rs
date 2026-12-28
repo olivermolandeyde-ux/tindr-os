@@ -244,6 +244,29 @@ fn opens(look: &Look, n: usize, wide: i32) -> bool {
     look.border[n] == 0 && !some && look.padding[n].of(wide) <= 0
 }
 
+/// Puts boxes in a room `w` wide as far from the right as they were from the left. The
+/// margin of each stays on the side it is on.
+#[inline(never)]
+fn mirror(kids: &mut [Frag<'_>], w: i32) {
+    for kid in kids {
+        let margin = |side: usize| kid.look.as_ref().and_then(|l| l.margin[side].size(Some(w)));
+        let floats = kid
+            .look
+            .as_ref()
+            .is_some_and(|l| l.float.is_some() || l.is_free());
+        let (left, right) = match kid.look {
+            Some(_) => (margin(3), margin(1)),
+            None => (Some(0), Some(0)),
+        };
+        // One pushed by the room on one side of it is where that puts it.
+        if floats || left.is_some() != right.is_some() {
+            continue;
+        }
+        let (left, right) = (left.unwrap_or(0), right.unwrap_or(0));
+        kid.x = w - (kid.x + kid.w + right) + left;
+    }
+}
+
 /// Puts the mark of an item before its first line. Out of line: a look is large, and
 /// boxes are laid out inside each other.
 #[inline(never)]
@@ -253,6 +276,8 @@ fn mark_item<'b>(b: &'b Bx, sign: &str, corner: (i32, i32), frag: &mut Frag<'b>)
     let look: &Look = b.marker.as_deref().unwrap_or(look);
     let wide = super::boxes::whole(super::boxes::wide(sign, look));
     let first = look.line_height() * 3 / 4 + corner.1;
+    // What there is between the words and the right side.
+    let edge = b.look.border[1] + b.look.padding[1].of(frag.w);
     let base = frag.first_line().unwrap_or(first);
     let sign = if sign.is_empty() {
         let size = (look.size() as i32 * 3 / 8).max(3);
@@ -266,7 +291,11 @@ fn mark_item<'b>(b: &'b Bx, sign: &str, corner: (i32, i32), frag: &mut Frag<'b>)
             own.paper = look.ink;
         }
         Mark::Back {
-            x: corner.0 - size - 9,
+            x: if b.look.leftward {
+                frag.w - edge + 9
+            } else {
+                corner.0 - size - 9
+            },
             y: base - look.size() as i32 * 3 / 8 - size / 2,
             w: size,
             h: size,
@@ -274,7 +303,11 @@ fn mark_item<'b>(b: &'b Bx, sign: &str, corner: (i32, i32), frag: &mut Frag<'b>)
         }
     } else {
         Mark::Words {
-            x: corner.0 - wide - if sign == "•" { 8 } else { 5 },
+            x: if b.look.leftward {
+                frag.w - edge + if sign == "•" { 8 } else { 5 }
+            } else {
+                corner.0 - wide - if sign == "•" { 8 } else { 5 }
+            },
             base,
             text: sign.to_string(),
             wide,
@@ -667,6 +700,9 @@ impl Flow {
         frag.last = inside.last;
         frag.filled = inside.h + edges.down();
         frag.above = inside.above;
+        if look.leftward && !b.in_lines() {
+            mirror(&mut frag.kids, inner_w);
+        }
         // What a field or a button holds stands in its middle, however high it is made.
         let outer = matches!(
             look.display,

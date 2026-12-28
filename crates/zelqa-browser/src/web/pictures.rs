@@ -12,9 +12,9 @@ use super::sheet::{split_top, window_is};
 use super::value::{Units, length};
 use crate::html::Element;
 
-/// The most pictures of one page, and the most pixels of them all together: 24 MiB.
-pub const MOST: usize = 400;
-pub const MOST_PIXELS: usize = 6 * 1024 * 1024;
+/// The most pictures of one page, and the most pixels of them all together: 96 MiB.
+pub const MOST: usize = 1000;
+pub const MOST_PIXELS: usize = 24 * 1024 * 1024;
 
 /// A picture that has been unpacked: its pixels from the top left, `0xAARRGGBB`, the
 /// colours multiplied by how opaque they are.
@@ -92,6 +92,11 @@ impl Pictures {
         });
         self.held.borrow_mut().insert(source.to_string(), state);
         came
+    }
+
+    /// The picture at `source` if it is here, without its being asked for.
+    pub fn have(&self, source: &str) -> Option<Rc<Pix>> {
+        self.is_here(source).flatten()
     }
 
     /// Puts one that is made here in its place, or anew: the one that was there.
@@ -290,6 +295,12 @@ pub const BOARD: &str = "\u{1}board";
 /// What the pixels of the canvas with this number go by.
 pub fn board(key: u32) -> String {
     alloc::format!("\u{1}canvas:{key}")
+}
+
+/// Whether the page lets the picture of this element wait until it is nearly seen.
+pub fn waits(el: &Element) -> bool {
+    el.attr("loading")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("lazy"))
 }
 
 /// Where the picture of `<img>` is. Pages that put it in later by script keep it in

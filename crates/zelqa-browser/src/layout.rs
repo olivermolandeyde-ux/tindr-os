@@ -661,6 +661,8 @@ pub struct Layout {
     /// Where each element a `#` link can lead to begins: its name and height.
     pub anchors: Vec<(String, i32)>,
     pub pictures: Vec<alloc::rc::Rc<crate::web::pictures::Pix>>,
+    /// Pictures that are to be asked for when the page is moved near them: how far down.
+    pub waiting: Vec<(i32, String)>,
     /// Where each box stands, by the number scripts know its element by.
     pub places: Vec<(u32, PxRect)>,
     /// What stays in sight as the page is moved, the last on top.
@@ -1152,6 +1154,7 @@ pub fn layout_document(
         sizes: Vec::new(),
         inside: Vec::new(),
         pictures: Vec::new(),
+        waiting: Vec::new(),
         places: Vec::new(),
         stuck: Vec::new(),
     }

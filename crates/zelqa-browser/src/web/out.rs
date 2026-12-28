@@ -216,12 +216,20 @@ impl<'a> Painter<'a> {
     }
 
     /// The picture of an `<img>`, inside its edges.
+    #[inline(never)]
     fn picture(&mut self, frag: &Frag<'_>, rect: PxRect, inside: &Inside) {
         let (Some(at), Some(look)) = (frag.at, &frag.look) else {
             return;
         };
         let el = self.dom.nodes[at].el;
         let drawing = self.drawings.get(&at).cloned();
+        if el.tag == "img" && super::pictures::waits(el) && self.layout.waiting.len() < 4000 {
+            let window = (self.maker.window.wide, self.maker.window.high);
+            let source = source(el, window).filter(|s| self.pictures.is_here(s).is_none());
+            if let Some(source) = source {
+                self.layout.waiting.push((rect.y, source.to_string()));
+            }
+        }
         if (!matches!(el.tag.as_str(), "img" | "canvas") && drawing.is_none()) || inside.fade <= 0.0
         {
             return;
@@ -246,7 +254,7 @@ impl<'a> Painter<'a> {
             Some(_) => None,
             None => {
                 let window = (self.maker.window.wide, self.maker.window.high);
-                source(el, window).and_then(|s| self.pictures.get(s))
+                source(el, window).and_then(|s| self.pictures.have(s))
             }
         };
         let Some(pix) = pix else {

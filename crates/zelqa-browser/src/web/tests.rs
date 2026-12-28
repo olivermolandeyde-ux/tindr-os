@@ -600,8 +600,8 @@ fn the_paper_is_that_of_the_page_and_colours_mix_with_what_is_behind() {
     assert_eq!(ink, Some(0x88));
 }
 
-/// As little stack as an app has, less what is above the page in it.
-const STACK: usize = 400 * 1024;
+/// A fifth of the stack an app has (`APP_STACK` in `kernel/build.rs`), for what is above.
+const STACK: usize = 800 * 1024;
 
 #[test]
 fn deep_wide_and_hostile_pages_come_to_an_end() {
@@ -2673,10 +2673,10 @@ fn a_picture_is_asked_for_once_and_its_name_stands_until_it_comes() {
     assert!(pictures.wants().is_none());
     // No more than there is room for.
     let pictures = Pictures::default();
-    assert!(!pictures.take("a.png", Some(picture_of(3000, 3000))));
-    assert!(pictures.take("b.png", Some(picture_of(2000, 2000))));
-    assert!(!pictures.take("c.png", Some(picture_of(2000, 2000))));
-    let many: String = (0..500).map(|n| format!("<img src={n}.png>")).collect();
+    assert!(!pictures.take("a.png", Some(picture_of(6000, 5000))));
+    assert!(pictures.take("b.png", Some(picture_of(5000, 4000))));
+    assert!(!pictures.take("c.png", Some(picture_of(4000, 2000))));
+    let many: String = (0..1200).map(|n| format!("<img src={n}.png>")).collect();
     let pictures = Pictures::default();
     pictured("", &many, &pictures);
     assert_eq!(
@@ -5230,4 +5230,55 @@ fn the_name_of_a_box_stands_in_its_upper_line() {
     assert!((5..12).contains(&first), "{rows:?}");
     assert_eq!(px[first * 200 + 25] & 0xff_ffff, 0xff_ffff);
     assert_eq!(px[first * 200 + 120] & 0xff_ffff, 0xff_0000);
+}
+
+#[test]
+fn boxes_stand_from_the_right_where_words_go_left() {
+    let css = "body{margin:0} main{direction:rtl;width:300px} i{display:block;height:20px}\
+               .a{background:#0000fe} .b{background:#00fe00}";
+    for (how, a, b) in [
+        ("display:flex", 260, 200),
+        ("display:grid;grid-template-columns:40px 60px", 260, 200),
+        ("", 260, 240),
+    ] {
+        let body = format!(
+            "<main style='{how}'><i class=a style=width:40px></i><i class=b style=width:60px></i></main>"
+        );
+        let shown = page(css, &body);
+        assert_eq!(
+            (one(&shown, "#0000fe").0, one(&shown, "#00fe00").0),
+            (a, b),
+            "{how}"
+        );
+    }
+    // A margin stays on its own side, and what is said of the start is on the right.
+    let shown = page(
+        css,
+        "<main><i class=a style='width:40px;margin-right:7px'></i>\
+         <i class=b style='margin-inline-start:9px'></i></main>",
+    );
+    assert_eq!(one(&shown, "#0000fe").0, 253);
+    let (x, _, w, _) = one(&shown, "#00fe00");
+    assert_eq!((x, w), (0, 291));
+}
+
+#[test]
+fn what_is_to_be_as_at_first_is_so_also_for_one_side() {
+    let css = "body{margin:0} p{margin:0 0 0 30px;padding:5px;border:2px solid #f00;height:20px;\
+               background:#0000fe}";
+    let of = |more: &str| {
+        let shown = page(css, &format!("<p style='{more}'></p>"));
+        one(&shown, "#0000fe")
+    };
+    assert_eq!(of("").0, 30);
+    assert_eq!(of("margin-left:initial").0, 0);
+    assert_eq!(of("margin-left:unset").0, 0);
+    assert_eq!(of("").3 - of("padding-top:initial").3, 5);
+    assert_eq!(of("").3 - of("border-top:unset").3, 2);
+    // Handed down from the one around it, when that is asked for.
+    let shown = page(
+        css,
+        "<p><b style='display:block;margin-left:inherit;height:4px;background:#00fe00'>",
+    );
+    assert_eq!(one(&shown, "#00fe00").0, 30 + 2 + 5 + 30);
 }

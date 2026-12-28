@@ -2873,3 +2873,8 @@ egen skrift ble bedt om. Nå brukes systemets skrift mens sidens er på vei, og 
 Følger for størrelsen: kjernefila er nå 71 MB. Oppstartslasteren tar imot opptil 256 MB (før
 64), den samme grensen som ELF-leseren alt hadde. Testdiskene er 128 MB (før 64), og ISO-ens
 oppstartsdel 96 MB (før 56).
+
+## 2026-12-28: Prøven av dype sider får 800 KB stakk
+Prøven hadde 400 KB, fra da en app hadde 512 KB. En app har nå 4 MB. Etter at boksene fikk flere
+egenskaper, trengte 98 nivåer litt over 400 KB. 800 KB er en femdel av det en app har, så prøven
+fanger fortsatt en side som bruker for mye.

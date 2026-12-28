@@ -755,7 +755,7 @@ pub fn looked(
             for d in all() {
                 let kind = match d.name.as_str() {
                     "font-size" | "font" => 0,
-                    "color" => 1,
+                    "color" | "direction" => 1,
                     _ => 2,
                 };
                 let first_of_font = turn == 2 && d.name == "font";
@@ -1011,12 +1011,22 @@ fn say(look: &mut Look, decl: &Decl, parent: &Look, window: &Window, turn: usize
         "" => return,
         "inherit" => return take(look, &decl.name, parent),
         // Those that are handed down stay so when nothing is wanted of them.
-        "unset" | "revert" | "revert-layer" => {
-            return take(look, &decl.name, &parent.child());
-        }
-        "initial" => return take(look, &decl.name, &Look::first()),
+        "unset" | "revert" | "revert-layer" => take(look, &decl.name, &parent.child()),
+        "initial" => take(look, &decl.name, &Look::first()),
         _ => {}
     }
+    // What is said of nothing else is as the standard has it at first.
+    let first = match lower.as_str() {
+        "unset" | "revert" | "revert-layer" | "initial" => match first_word(&decl.name) {
+            Some(first) => first,
+            None => return,
+        },
+        _ => "",
+    };
+    let (value, lower) = match first {
+        "" => (value, lower),
+        first => (first, first.to_string()),
+    };
     let units = Units {
         em: if turn == 0 { parent.px } else { look.px },
         rem: window.rem,
@@ -1027,10 +1037,63 @@ fn say(look: &mut Look, decl: &Decl, parent: &Look, window: &Window, turn: usize
     set(look, &decl.name, value, &lower, &units, parent, turn);
 }
 
+/// The name of a property that speaks of where words begin and end, for words that go left.
+fn other_way(name: &str) -> String {
+    for (a, b) in [
+        ("inline-start", "inline-end"),
+        ("inline-end", "inline-start"),
+        ("start-start", "start-end"),
+        ("start-end", "start-start"),
+        ("end-start", "end-end"),
+        ("end-end", "end-start"),
+    ] {
+        if name.contains(a) {
+            return name.replace(a, b);
+        }
+    }
+    match name {
+        "margin-inline" | "padding-inline" | "inset-inline" => format!("{name}-back"),
+        _ => name.to_string(),
+    }
+}
+
 /// Whether a property says how something moves by itself.
 fn moves(name: &str) -> bool {
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
     name.starts_with("animation") || name.starts_with("transition")
+}
+
+/// What a property that [`take`] does not know is at first.
+fn first_word(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "flex" => "0 1 auto",
+        "grid-area" | "grid-column" | "grid-row" => "auto",
+        "transition" | "animation" | "outline" => "none",
+        _ if name.starts_with("flex")
+            || name.starts_with("grid")
+            || name.starts_with("align")
+            || name.starts_with("justify")
+            || matches!(
+                name,
+                "object-fit"
+                    | "object-position"
+                    | "aspect-ratio"
+                    | "clip"
+                    | "text-overflow"
+                    | "table-layout"
+                    | "order"
+                    | "clear"
+                    | "vertical-align"
+                    | "text-indent"
+                    | "letter-spacing"
+                    | "overflow-wrap"
+                    | "word-break"
+            ) =>
+        {
+            super::style::first_of(name)?
+        }
+        _ => return None,
+    })
 }
 
 /// Takes one property as it is in `from`.
@@ -1117,7 +1180,46 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         "filter" | "clip-path" | "mix-blend-mode" => look.finish = from.finish.clone(),
         "backdrop-filter" => look.behind = from.behind.clone(),
         "box-shadow" => look.shades = from.shades.clone(),
-        _ => {}
+        "align-items" => look.align = from.align,
+        "align-self" => look.align_self = from.align_self,
+        "justify-content" => look.justify = from.justify,
+        "z-index" => look.layer = from.layer,
+        "cursor" | "pointer-events" => {}
+        _ => {
+            let (kind, rest) = name.split_once('-').unwrap_or((name, ""));
+            let (side, what) = match kind {
+                "border" => rest.rsplit_once('-').unwrap_or((rest, "")),
+                "margin" | "padding" | "inset" => (rest, ""),
+                _ => (name, ""),
+            };
+            // One side, or what is said of the lines of all.
+            let (side, what) = match side {
+                "width" | "style" | "color" => ("", side),
+                side => (side, what),
+            };
+            for &n in sides(side) {
+                match kind {
+                    "margin" => look.margin[n] = from.margin[n].clone(),
+                    "padding" => look.padding[n] = from.padding[n].clone(),
+                    "border" => {
+                        if matches!(what, "" | "width") {
+                            look.border[n] = from.border[n];
+                        }
+                        if matches!(what, "" | "style") {
+                            look.lined[n] = from.lined[n];
+                            look.strokes[n] = from.strokes[n];
+                        }
+                        if matches!(what, "" | "color") {
+                            look.border_ink[n] = from.border_ink[n];
+                        }
+                    }
+                    "inset" | "top" | "right" | "bottom" | "left" => {
+                        look.inset[n] = from.inset[n].clone();
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 }
 
@@ -1130,6 +1232,7 @@ fn sides(name: &str) -> &'static [usize] {
         "left" | "inline-start" => &[3],
         "block" => &[0, 2],
         "inline" => &[3, 1],
+        "inline-back" => &[1, 3],
         "" => &[0, 1, 2, 3],
         _ => &[],
     }
@@ -1797,6 +1900,15 @@ fn set(
     parent: &Look,
     turn: usize,
 ) {
+    // What is said by where words begin and end is by the other side where they go left.
+    let turned;
+    let name = match look.leftward && (name.contains("inline") || name.starts_with("border-")) {
+        true => {
+            turned = other_way(name);
+            turned.as_str()
+        }
+        false => name,
+    };
     let len = |text: &str| length(text, units);
     let current = look.ink;
     let color = |text: &str| ink(text, current);
@@ -1865,7 +1977,7 @@ fn set(
         "top" | "right" | "bottom" | "left" => four(name, value, len, &mut look.inset),
         "inset" => four("", value, len, &mut look.inset),
         "inset-block" | "inset-inline" | "inset-block-start" | "inset-block-end"
-        | "inset-inline-start" | "inset-inline-end" => {
+        | "inset-inline-start" | "inset-inline-end" | "inset-inline-back" => {
             four(&name[6..], value, len, &mut look.inset);
         }
         "float" => {

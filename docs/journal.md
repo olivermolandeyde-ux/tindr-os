@@ -3313,3 +3313,8 @@ hentes nå ordentlig, og skriptet hører når de er kommet eller feilet. `blob:`
 `createImageBitmap`, `OffscreenCanvas` og `Path2D` er med.
 **Mangler:** `filter` på tegneflaten, og 3D (WebGL). JavaScript-motoren sier ikke fra når samme navn
 er satt med `const` to ganger.
+
+**Høyre til venstre speiler oppsettet:** `flex`, `grid`, tabeller, bokser, lister og kanter
+begynner til høyre der språket gjør det. `initial`, `unset` og `inherit` virker for hver side for
+seg. Bilder med `loading="lazy"` hentes først når de er nær vinduet, og en side kan ha 96 MB
+bilder (før 24). Offisielle testbilder: 1227 av 2410.

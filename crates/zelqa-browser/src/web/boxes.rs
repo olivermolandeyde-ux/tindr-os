@@ -17,7 +17,7 @@ use super::letters::{Fonts, Lettering};
 use super::look::{
     Counts, Display, Letters, LineHeight, Look, Piece, Sign, Spaces, Window, family, looked,
 };
-use super::pictures::{Pictures, said_wide, source};
+use super::pictures::{Pictures, said_wide, source, waits};
 use super::sheet::{Beside, Decl, Holding, Sheets, declarations};
 use super::value::{Ink, Len, filled};
 use super::{signs, ways};
@@ -154,12 +154,12 @@ th { font-weight: bold }
 col, colgroup { display: none }
 p, blockquote, ul, ol, dl, figure, pre, menu { margin: 1em 0 }
 blockquote, figure { margin-left: 40px; margin-right: 40px }
-ul, ol, menu { padding-left: 40px } ul { list-style: disc } ol { list-style: decimal }
+ul, ol, menu { padding-inline-start: 40px } ul { list-style: disc } ol { list-style: decimal }
 ol[type=a] { list-style: lower-alpha } ol[type=A] { list-style: upper-alpha }
 ol[type=i] { list-style: lower-roman } ol[type=I] { list-style: upper-roman }
 ul ul, ul ol, ol ul, ol ol { margin: 0 } ul ul, ol ul { list-style: circle } ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style: square }
 q::before { content: open-quote } q::after { content: close-quote }
-dd { margin-left: 40px }
+dd { margin-inline-start: 40px }
 h1 { font-size: 2em; margin: .67em 0; font-weight: bold } h2 { font-size: 1.5em; margin: .83em 0; font-weight: bold }
 h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold } h4 { margin: 1.33em 0; font-weight: bold }
 h5 { font-size: .83em; margin: 1.67em 0; font-weight: bold } h6 { font-size: .67em; margin: 2.33em 0; font-weight: bold }
@@ -457,6 +457,8 @@ impl Maker<'_> {
                 let own = Rc::make_mut(&mut look);
                 own.display = Display::Block;
                 own.faint = 1.0;
+                // Its blocks stand in the box around it, and by which way words go there.
+                own.leftward = parent.leftward;
                 own.inset = [const { Len::Auto }; 4];
             }
             // What stands free in a few words is placed by those, as by a box.
@@ -510,7 +512,11 @@ impl Maker<'_> {
         if later && self.followed_by_noscript(at) {
             return;
         }
-        let here = from.and_then(|s| self.pictures.get(s));
+        // One that may wait is asked for when it is known where it stands.
+        let here = from.and_then(|s| match waits(el) {
+            true => self.pictures.have(s),
+            false => self.pictures.get(s),
+        });
         // As wide as the page says it is shown, where the file was one of a set.
         let set = from.filter(|_| from != el.attr("src") && !later);
         let said_wide = set.and_then(|_| said_wide(el, window));

@@ -540,7 +540,9 @@ impl Page {
             match source(&el, window) {
                 Some(source) => {
                     // Asked for, if it is not already.
-                    self.pictures.get(source);
+                    if !pictures::waits(&el) {
+                        self.pictures.get(source);
+                    }
                     awaited.push((el.key, source.to_string()));
                     self.came.set(true);
                 }
@@ -694,6 +696,18 @@ impl Page {
     /// How far down in the page one is, in CSS pixels.
     pub(crate) fn set_down(&self, down: i32) {
         self.down.set(down);
+        if let Some((_, layout, _)) = &*self.laid.borrow() {
+            self.ask_for_near(layout);
+        }
+    }
+
+    /// Asks for the pictures that wait and are no further off than a window or two.
+    fn ask_for_near(&self, layout: &Layout) {
+        let high = self.view.get();
+        let near = self.down.get() + high + (2 * high).max(1200);
+        for (_, source) in layout.waiting.iter().filter(|w| w.0 < near) {
+            self.pictures.get(source);
+        }
     }
 
     /// Whether its scripts have changed it since it was last put together.
@@ -1209,6 +1223,7 @@ impl Page {
         if let Some(scripts) = &mut *self.scripts.borrow_mut() {
             scripts.set_places(stands_in(&layout), layout.height as f32);
         }
+        self.ask_for_near(&layout);
         self.rolled(&layout);
         layout.stick(self.down.get(), size.1);
         let layout = Rc::new(layout);
