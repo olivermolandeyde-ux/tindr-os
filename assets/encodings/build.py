@@ -31,6 +31,9 @@ for name in ONE:
 for name in TWO:
     for lead in range(0x81, 0xFF):
         out += [letter(bytes([lead, trail]), name) for trail in range(256)]
+# The rare letters of EUC-JP, which stand after a byte of 0x8f.
+for lead in range(0x81, 0xFF):
+    out += [letter(bytes([0x8F, lead, trail]), "euc_jp") for trail in range(256)]
 data = struct.pack(f"<{len(out)}H", *out)
 (Path(__file__).parent / "old.bin").write_bytes(data)
 print(len(data), "bytes")

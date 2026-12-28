@@ -6,7 +6,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::boxes::Bx;
-use super::flow::{Flow, Frag, InsideOf, Room};
+use super::flow::{Flow, Frag, InsideOf, Room, Total};
 use super::joined::{Joined, bare};
 use super::look::{Display, Hang, Stands};
 use super::value::{Ink, Len, PARTS};
@@ -22,6 +22,17 @@ pub struct Row<'b> {
     /// The part of the table it is in.
     pub group: Option<&'b Bx>,
     pub cells: Vec<(&'b Bx, usize)>,
+}
+
+/// The last row the cell that begins in row `n` is in. It never leaves its part of the table.
+pub fn last_row(rows: &[Row<'_>], n: usize, cell: &Bx) -> usize {
+    let same = |r: &&Row<'_>| match (r.group, rows[n].group) {
+        (Some(a), Some(b)) => core::ptr::eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    let most = usize::from(cell.span.1).max(1) - 1;
+    n + rows[n + 1..].iter().take(most).take_while(same).count()
 }
 
 /// The rows of a table or a part of one, in order.
@@ -168,7 +179,7 @@ pub fn wide_for_shares(rows: &[Row<'_>], said: &[Len], columns: &[(i32, i32)]) -
     let own = columns.iter().zip(&shares).filter(|(_, s)| **s > 0.0);
     let own = own.map(|(c, s)| c.1 as f32 * 100.0 / s).fold(0.0, f32::max);
     let rest = columns.iter().zip(&shares).filter(|(_, s)| **s <= 0.0);
-    let rest = rest.map(|(c, _)| c.1).sum::<i32>() as f32;
+    let rest = rest.map(|(c, _)| c.1).total() as f32;
     let beside = match rest > 0.0 {
         true => rest * 100.0 / (100.0 - sum).max(0.001),
         false => 0.0,
@@ -196,7 +207,7 @@ pub fn columns_of(
             let mut wants = flow.wants(cell);
             if let Some(joined) = joined {
                 // Of the lines it shares only its part counts.
-                let shared = joined.cell(cell, n, *at);
+                let shared = joined.cell(cell, (n, last_row(rows, n, cell)), *at);
                 let own = (cell.look.border[1] + cell.look.border[3]) * PARTS;
                 let more = shared[1] + shared[3] - own;
                 wants = ((wants.0 + more).max(0), (wants.1 + more).max(0));
@@ -343,7 +354,7 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
             .zip(&asked)
             .map(|(own, want)| (want.unwrap_or(*own) - own).max(0))
             .collect();
-        let sum = more.iter().sum::<i32>();
+        let sum = more.iter().copied().total();
         let parts = match sum > left {
             true => part_out(left, more.iter().copied()),
             false => more,
@@ -369,7 +380,7 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     };
     // What is left over goes to those that have not said how wide they are, by how much
     // each has, or else to all.
-    let left = room - wide.iter().sum::<i32>();
+    let left = room - wide.iter().copied().total();
     if left > 0 && count > 0 {
         let mut open = alloc::vec![true; count];
         for row in &rows {
@@ -457,12 +468,14 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
             let room = Room {
                 wide: own,
                 w: Some(own.max(0)),
-                lines: joined.as_ref().map(|j| j.cell(cell, n, *at)),
+                lines: joined
+                    .as_ref()
+                    .map(|j| j.cell(cell, (n, last_row(&rows, n, cell)), *at)),
                 ..Room::default()
             };
             let mut frag = flow.alone(cell, room);
             frag.x = starts[*at];
-            let last = (n + usize::from(cell.span.1) - 1).min(rows.len() - 1);
+            let last = last_row(&rows, n, cell);
             if last == n {
                 high = high.max(frag.h);
             }
@@ -473,7 +486,8 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     }
     for cells in &laid {
         for (frag, from, to) in cells.iter().filter(|c| c.2 > c.1) {
-            let has: i32 = highs[*from..=*to].iter().sum::<i32>() + apart * (*to - *from) as i32;
+            let has: i32 =
+                highs[*from..=*to].iter().copied().total() + apart * (*to - *from) as i32;
             // What they lack is shared out by how high each is.
             let (more, mut given) = ((frag.h - has).max(0), 0);
             let sum: i64 = highs[*from..=*to].iter().map(|&h| i64::from(h)).sum();
@@ -490,7 +504,7 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
         }
     }
     // Higher than what is in it: the rows share out the rest.
-    let used = y + highs.iter().sum::<i32>() + apart * (rows.len() as i32 - 1) + apart;
+    let used = y + highs.iter().copied().total() + apart * (rows.len() as i32 - 1) + apart;
     let rest = h.map_or(0, |h| h - used);
     if rest > 0 && !highs.is_empty() {
         let count = highs.len() as i32;

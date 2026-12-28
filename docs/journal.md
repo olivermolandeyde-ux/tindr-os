@@ -3394,3 +3394,11 @@ bilder i `<object>` og `<embed>`, kolonner i prosent.
 **Fast prøve:** `testdata/places` har sju småsider med Chromiums egne tall for hvert element. Prøven
 `elements_stand_where_other_browsers_have_them` krever at alle står der, på ett punkt nær.
 Linjer merket «not yet» er kjente avvik.
+
+**Vurdering av en fersk underagent: 4 for sidetegning og 4 for kode** (kravet er 5). Den prøvde 180 000
+ødelagte sider uten krasj. Funn som er rettet: bilder som mangler sto for lavt og mistet margen sin;
+bokser med `margin: 0 auto` i en kvadratisk ramme ble midtstilt også loddrett; `rowspan` over 100 og
+`rowspan=0`; understreking brøt mellom deler av en lenke; `<meta>` i kommentarer og i vanlig tekst
+ble lest som tegnsett; sjeldne kinesiske og japanske tegn; store mål kunne gå rundt.
+Beholdt med vilje: den mykere blåfargen på lenker uten stil, og trekanten i nedtrekkslister.
+Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er bestilt.

@@ -534,10 +534,17 @@ impl Maker<'_> {
         }
         let spans = |name: &str| -> u16 {
             let said = el.attr(name).and_then(|v| v.trim().parse().ok());
-            said.unwrap_or(1).clamp(1, 100)
+            said.unwrap_or(1)
         };
         let span = match look.display {
-            Display::Cell => (spans("colspan"), spans("rowspan")),
+            Display::Cell => {
+                // None at all is as many as there are.
+                let rows = match spans("rowspan") {
+                    0 => u16::MAX - 1,
+                    rows => rows.min(u16::MAX - 1),
+                };
+                (spans("colspan").clamp(1, 1000), rows)
+            }
             _ => (1, 1),
         };
         let mut made = finished(look, kids, link);
@@ -652,7 +659,7 @@ impl Maker<'_> {
                 let sizeless = own.width.is_auto() && own.height.is_auto();
                 own.ratio = own.ratio.or(shape);
                 // What it is called is kept inside a box that has a size of its own.
-                if !own.width.is_auto() && (!own.height.is_auto() || own.ratio.is_some()) {
+                if !own.width.is_auto() || !own.height.is_auto() || own.ratio.is_some() {
                     own.cut = true;
                 }
                 let inner = child_of(own);
@@ -665,7 +672,9 @@ impl Maker<'_> {
                 }
                 // One in a line with a name is no more than its words then.
                 if in_line && gone && !quiet && el.tag == "img" {
-                    own.display = Display::Inline;
+                    (own.width, own.height) = (Len::Auto, Len::Auto);
+                    own.ratio = None;
+                    own.cut = false;
                     let mut made = finished(look, kids, link);
                     made.at = Some(at);
                     out.push(made);
@@ -673,7 +682,12 @@ impl Maker<'_> {
                 }
                 if kids.is_empty() && sizeless {
                     (own.width, own.height) = (Len::ZERO, Len::ZERO);
-                } else if quiet && sizeless && kids.len() == 1 {
+                } else if quiet
+                    && in_line
+                    && kids.len() == 1
+                    && (own.width.is_auto() || own.height.is_auto())
+                {
+                    own.ratio = None;
                     (own.width, own.height) = (Len::px(16.0), Len::px(16.0));
                     own.cut = true;
                 }
@@ -765,11 +779,16 @@ impl Maker<'_> {
             Control::Tick | Control::Radio | Control::Area | Control::Slide
         );
         let edge = |own: &Look, n: usize| own.padding[n].size(None).unwrap_or(0) + own.border[n];
+        // To the part of a pixel, which counts for how high it is.
+        let exact = |n: usize| match own.padding[n].is_share() {
+            true => own.border[n] as f32,
+            false => own.padding[n].exact(0.0) + own.border[n] as f32,
+        };
         let is_file = el.tag == "input" && fields::kind_of(el) == "file";
         let down = if own.border_box {
-            edge(own, 0) + edge(own, 2)
+            exact(0) + exact(2)
         } else {
-            0
+            0.0
         };
         let across = if own.border_box {
             edge(own, 1) + edge(own, 3)
@@ -857,7 +876,7 @@ impl Maker<'_> {
                     }
                 }
                 // It is as high as its lines, and what does not fit is scrolled.
-                let high = line * rows + down as f32;
+                let high = line * rows + down;
                 if own.height.is_auto() && kind == Control::Area {
                     own.height = Len::px(high);
                 } else if own.height.is_auto() && own.least[1].size(None).unwrap_or(0) < high as i32
@@ -1455,7 +1474,18 @@ fn missing(text: &Look) -> Bx {
     look.border = [1; 4];
     look.border_ink = [text.ink.faded(0.5); 4];
     look.radius = look.radius.map(|_| Len::px(2.0));
-    Bx::new(Rc::new(look), Kind::Box, Vec::new(), None)
+    // A sun over a hill, as on a picture.
+    let part = |wide: f32, high: f32, from: [f32; 2]| {
+        let mut part = look.child();
+        part.display = Display::Block;
+        (part.width, part.height) = (Len::px(wide), Len::px(high));
+        (part.margin[0], part.margin[3]) = (Len::px(from[0]), Len::px(from[1]));
+        part.paper = look.border_ink[0];
+        part.radius = part.radius.map(|_| Len::px(1.0));
+        Bx::new(Rc::new(part), Kind::Box, Vec::new(), None)
+    };
+    let kids = Vec::from([part(2.0, 2.0, [2.0, 2.0]), part(8.0, 3.0, [1.0, 2.0])]);
+    Bx::new(Rc::new(look), Kind::Box, kids, None)
 }
 
 fn child_of(look: &Look) -> Rc<Look> {

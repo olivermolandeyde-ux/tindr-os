@@ -16,6 +16,19 @@ use super::value::{Len, PARTS, in_parts, nearest, round};
 
 /// The furthest anything is from anything.
 const FAR: i32 = 1 << 28;
+/// Where sums of sizes end, so that a few more may be added to them.
+const FURTHEST: i32 = 1 << 29;
+
+/// Sums that stop at [`FURTHEST`]: pages may say any size, and many of them.
+pub trait Total: Iterator<Item = i32> + Sized {
+    fn total(self) -> i32 {
+        let far = i64::from(FURTHEST);
+        self.map(i64::from).sum::<i64>().clamp(-far, far) as i32
+    }
+}
+
+impl<I: Iterator<Item = i32>> Total for I {}
+
 /// How deep boxes are followed. Those further in are left out.
 pub const DEEPEST: usize = 220;
 
@@ -1035,7 +1048,7 @@ impl Flow {
                 out.take(frag);
                 continue;
             }
-            y = top + frag.h;
+            y = (top + frag.h).min(FURTHEST);
             under = frag.margin.1;
             if out.base.is_none() {
                 out.base = frag.base.map(|b| b + top);
@@ -1278,13 +1291,10 @@ impl Flow {
             room.h = Some((size.1 - t - u - margin[0] - margin[2]).max(0));
         }
         let mut frag = self.alone(b, room);
-        let place = |near: Option<i32>, far: Option<i32>, own: i32, whole: i32, m: [i32; 2]| {
-            let auto = |n: usize| look.margin[n].is_auto();
-            let both = if whole == size.0 && own == frag.w {
-                auto(1) && auto(3)
-            } else {
-                auto(0) && auto(2)
-            };
+        // Along the sides `n`: those at the left and right, or at the top and foot.
+        let place = |near: Option<i32>, far: Option<i32>, own: i32, whole: i32, n: [usize; 2]| {
+            let both = n.iter().all(|&n| look.margin[n].is_auto());
+            let m = n.map(|n| margin[n]);
             match (near, far) {
                 (Some(n), Some(f)) if both => n + (whole - n - f - own) / 2,
                 (Some(n), _) => n + m[0],
@@ -1292,8 +1302,8 @@ impl Flow {
                 (None, None) => FAR,
             }
         };
-        let x = place(left, right, frag.w, size.0, [margin[3], margin[1]]);
-        let y = place(top, bottom, frag.h, size.1, [margin[0], margin[2]]);
+        let x = place(left, right, frag.w, size.0, [3, 1]);
+        let y = place(top, bottom, frag.h, size.1, [0, 2]);
         // With no numbers it stands where it would have stood.
         let (mut still, mut down) = (one.x, one.y);
         if let Some((room, how)) = one.within {
@@ -1545,7 +1555,7 @@ impl Flow {
         let mut rows: Vec<RowLine<'b>> = Vec::new();
         for mut line in lines {
             let gaps = gap * (line.len() as i32 - 1);
-            let fixed: i32 = line.iter().map(|m| m.margin).sum::<i32>() + gaps;
+            let fixed: i32 = line.iter().map(|m| m.margin).total() + gaps;
             let mut parts: Vec<Flexed> = line
                 .iter()
                 .map(|m| Flexed {
@@ -1600,7 +1610,7 @@ impl Flow {
             rows.push((cells, high, bases));
         }
         // Room left over under several lines.
-        let sum: i32 = rows.iter().map(|r| r.1).sum::<i32>() + row_gap * (count as i32 - 1).max(0);
+        let sum: i32 = rows.iter().map(|r| r.1).total() + row_gap * (count as i32 - 1).max(0);
         let whole = h.unwrap_or(sum.max(least.unwrap_or(0)));
         let spare = (whole - sum).max(0);
         let (mut y, between, more) = match look.align_all {
@@ -1616,13 +1626,13 @@ impl Flow {
             let used: i32 = cells
                 .iter()
                 .map(|(c, _)| c.frag.w + c.margin[1] + c.margin[3])
-                .sum::<i32>()
+                .total()
                 + gap * (cells.len() as i32 - 1).max(0);
             let spare = w - used;
             let autos = cells
                 .iter()
                 .map(|(c, _)| i32::from(c.auto[1]) + i32::from(c.auto[3]))
-                .sum::<i32>();
+                .total();
             let each = if autos > 0 { spare.max(0) / autos } else { 0 };
             let (mut x, between_them) = match autos {
                 0 => spread(turned(look.justify, look.backwards), spare, cells.len()),
@@ -1714,13 +1724,13 @@ impl Flow {
         let count = cells.len() as i32;
         let taken = |cells: &[(Cell<'b>, i32)]| {
             let each = cells.iter().map(|(c, h)| h + c.margin[0] + c.margin[2]);
-            each.sum::<i32>() + gap * (count - 1).max(0)
+            each.total() + gap * (count - 1).max(0)
         };
         let used = taken(&cells);
         let own = limit.map_or(used, |most| used.min(most));
         let whole = h.unwrap_or(own.max(least.unwrap_or(0)));
         if whole != used {
-            let fixed = used - cells.iter().map(|c| c.1).sum::<i32>();
+            let fixed = used - cells.iter().map(|c| c.1).total();
             share_out(&mut flexed, whole - fixed);
             for ((_, size), part) in cells.iter_mut().zip(&flexed) {
                 *size = part.size;
@@ -1730,7 +1740,7 @@ impl Flow {
         let autos = cells
             .iter()
             .map(|(c, _)| i32::from(c.auto[0]) + i32::from(c.auto[2]))
-            .sum::<i32>();
+            .total();
         let each = if autos > 0 { spare.max(0) / autos } else { 0 };
         let (mut y, between) = match autos {
             0 => spread(turned(look.justify, look.backwards), spare, cells.len()),

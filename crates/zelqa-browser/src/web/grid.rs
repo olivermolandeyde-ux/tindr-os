@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 
 use super::boxes::Bx;
-use super::flow::{Cell, Flow, Frag, InsideOf, own_align, spread};
+use super::flow::{Cell, Flow, Frag, InsideOf, Total, own_align, spread};
 use super::look::{Align, Line, Look, Track};
 use super::value::{Len, round};
 
@@ -210,7 +210,7 @@ impl<'t> Sizes<'t> {
             }
             return out;
         };
-        let mut left = room - gaps - out.iter().sum::<i32>();
+        let mut left = room - gaps - out.iter().copied().total();
         // First those with an end of their own, evenly, up to it.
         for _ in 0..8 {
             let can: Vec<usize> = (0..count)
@@ -425,8 +425,8 @@ pub fn wants(flow: &mut Flow, b: &Bx) -> (i32, i32) {
             most.fill(p.column.0, p.column.1, (high, high), gap);
         }
     }
-    let least = least.low.iter().sum::<i32>() + gaps;
-    (least, (most.high.iter().sum::<i32>() + gaps).max(least))
+    let least = least.low.iter().copied().total() + gaps;
+    (least, (most.high.iter().copied().total() + gaps).max(least))
 }
 
 #[inline(never)]
@@ -489,7 +489,7 @@ pub fn lay<'b>(
     let gaps = gap.0 * (there - 1).max(0);
     let fills = matches!(look.justify, Align::Stretch | Align::Auto | Align::Start);
     let wide = sizes.end(Some(w), gaps, fills);
-    let used: i32 = wide.iter().sum::<i32>() + gaps;
+    let used: i32 = wide.iter().copied().total() + gaps;
     let (mut x, between) = spread(look.justify, w - used, there as usize);
     let mut lefts = Vec::with_capacity(count);
     for (own, gone) in wide.iter().zip(&gone) {
@@ -523,11 +523,11 @@ pub fn lay<'b>(
     let gaps = gap.1 * (rows.len() as i32 - 1).max(0);
     let asked = h.or(least);
     let fills = matches!(look.align_all, Align::Stretch | Align::Auto);
-    let natural: i32 = sizes.low.iter().sum::<i32>() + gaps;
+    let natural: i32 = sizes.low.iter().copied().total() + gaps;
     // At least so high, but never lower than what is in it.
     let room = asked.filter(|&a| h.is_some() || a > natural);
     let high = sizes.end(room, gaps, fills);
-    let used: i32 = high.iter().sum::<i32>() + gaps;
+    let used: i32 = high.iter().copied().total() + gaps;
     let whole = h.unwrap_or(used.max(least.unwrap_or(0)));
     let (mut y, between) = spread(look.align_all, whole - used, rows.len());
     let mut tops = Vec::with_capacity(rows.len());

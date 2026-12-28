@@ -5449,3 +5449,44 @@ fn what_is_to_be_as_at_first_is_so_also_for_one_side() {
     );
     assert_eq!(one(&shown, "#00fe00").0, 30 + 2 + 5 + 30);
 }
+
+#[test]
+fn a_cell_may_cover_very_many_rows() {
+    let css = "table { border-spacing: 0 } td { padding: 0; width: 30px; height: 10px } .b { background: #fe0000 }";
+    let rows = |n: usize| "<tr><td>x".repeat(n);
+    let table = |said: &str| {
+        let body = format!(
+            "<table><tr><td rowspan={said}>a<td>x{}<tr><td class=b>y</table>",
+            rows(148)
+        );
+        one(&page(css, &body), RED).0
+    };
+    assert_eq!(table("150"), 30, "beside it to its last row");
+    assert_eq!(table("149"), 0, "and under it after that");
+    assert_eq!(table("0"), 30, "none said is all there are");
+}
+
+#[test]
+fn boxes_of_any_size_end_somewhere() {
+    let shown = page("", &"<p style='height:33554428px'>x</p>".repeat(12));
+    assert!(shown.layout.height > 0);
+    let row = "<b style='flex:0 0 33554428px'>x</b>".repeat(12);
+    assert!(
+        page("", &format!("<div style='display:flex'>{row}</div>"))
+            .layout
+            .height
+            > 0
+    );
+}
+
+#[test]
+fn the_line_under_a_link_goes_on_between_what_is_in_it() {
+    let shown = page("", "<a href=/x><b>en</b> <b>to</b></a> <b>tre</b>");
+    let spaces = shown.layout.paints.iter().filter_map(|p| match p {
+        Paint::Text {
+            text, underline, ..
+        } if text.trim().is_empty() => Some(*underline),
+        _ => None,
+    });
+    assert_eq!(spaces.collect::<Vec<_>>(), [true, false]);
+}

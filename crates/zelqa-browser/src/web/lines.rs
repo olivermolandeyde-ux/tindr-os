@@ -708,13 +708,16 @@ impl<'b> Lines<'b> {
                 }
                 Put::Space(_) => {
                     run = None;
+                    // It looks as what it stands in: a line under that goes on under it.
+                    let within = self.spans.last().map(|s| s.0);
+                    let look = within.map_or(&self.look, |b| &b.look);
                     words.push(Mark::Words {
-                        x: from,
-                        base,
+                        x: from + look.drift.0 * PARTS,
+                        base: base - look.raised * PARTS + look.drift.1 * PARTS,
                         text: String::from(" "),
                         wide,
-                        look: self.look.clone(),
-                        link: None,
+                        look: look.clone(),
+                        link: within.and_then(|b| b.link),
                     });
                 }
                 Put::Whole { mut frag, margin } => {

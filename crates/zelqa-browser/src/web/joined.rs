@@ -90,7 +90,7 @@ impl Joined {
         for (r, row) in table.iter().enumerate() {
             for (cell, c) in &row.cells {
                 let right = (c + usize::from(cell.span.0).max(1)).min(columns);
-                let foot = (r + usize::from(cell.span.1).max(1)).min(rows);
+                let foot = super::table::last_row(&table, r, cell) + 1;
                 own.around(&cell.look, (r, foot), (*c, right));
                 for r in r + 1..foot {
                     within.extend((*c..right).map(|c| (r, c)));
@@ -151,9 +151,9 @@ impl Joined {
 
     /// How much of the lines around it is inside the cell in these rows and columns, in
     /// parts of a pixel.
-    pub fn cell(&self, cell: &Bx, r: usize, c: usize) -> [i32; 4] {
+    pub fn cell(&self, cell: &Bx, (r, last): (usize, usize), c: usize) -> [i32; 4] {
         let right = (c + usize::from(cell.span.0).max(1)).min(self.columns);
-        let foot = (r + usize::from(cell.span.1).max(1)).min(self.rows);
+        let foot = (last + 1).min(self.rows);
         if self.rows == 0 || c >= right {
             return [0; 4];
         }
