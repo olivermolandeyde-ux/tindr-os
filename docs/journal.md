@@ -3262,3 +3262,10 @@ Plantet feil: slippes andre nettsteder til, feiler testen.
 
 **Kjente svakheter:** listen over navn mange deler (`github.io`, `co.uk`) er kort og skrevet for
 hånd. Kapslene ligger ukryptert på disken. Ingen innlogging på et ekte nettsted er prøvd ennå.
+
+**Bildeformater.** GIF, BMP, TIFF og WebP vises nå på nettsider og i Bilder, i tillegg til PNG,
+JPEG og SVG. Koden er skrevet fra spesifikasjonene. 25 prøvefiler gir nøyaktig de samme
+punktene som Pillow. WebP med tap skiller høyst 2 av 255 i noen punkter, der fargene
+spres ut. Tre plantede feil ble alle fanget. Ødelagte filer gir ingen krasj.
+Mangler: AVIF, HEIC, og GIF og WebP som beveger seg (bare første bilde vises). TIFF med JPEG
+inni leses ikke. OBJ og FBX er 3D-modeller, ikke bilder, og er ikke begynt på.

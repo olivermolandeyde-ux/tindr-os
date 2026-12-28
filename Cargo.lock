@@ -1283,6 +1283,13 @@ name = "zelqa-pci"
 version = "0.0.1"
 
 [[package]]
+name = "zelqa-pictures"
+version = "0.0.1"
+dependencies = [
+ "zelqa-png",
+]
+
+[[package]]
 name = "zelqa-png"
 version = "0.0.1"
 
@@ -1360,6 +1367,7 @@ dependencies = [
  "zelqa-jpeg",
  "zelqa-look",
  "zelqa-page",
+ "zelqa-pictures",
  "zelqa-png",
  "zelqa-shell",
 ]

@@ -20,6 +20,14 @@ struct Funn {
     var orden: String
 }
 
+/// The ends of names that picture files have.
+fn erBildeslutt(slutt: String) -> Bool {
+    for s in ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"] {
+        if s == slutt { return true }
+    }
+    return false
+}
+
 /// The folders looked in, besides home itself.
 fn mapper() -> [String] {
     return ["Bilder", "Foto", "Nedlastinger"]
@@ -35,7 +43,7 @@ fn erBilde(navn: String) -> Bool {
     let deler = navn.små().splitt(".")
     if deler.antall < 2 { return false }
     let slutt = deler[deler.antall - 1]
-    return slutt == "png" || slutt == "jpg" || slutt == "jpeg"
+    return erBildeslutt(slutt)
 }
 
 /// A long name with its middle left out: cameras tell their pictures apart at the end.

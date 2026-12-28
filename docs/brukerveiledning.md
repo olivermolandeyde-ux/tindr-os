@@ -57,7 +57,7 @@ sifre på e-post, logger inn med den og velger et nytt passord. Kommer ikke kode
   **Alt+høyre** går tilbake og frem. Piltastene, Page Up, Page Down og mellomrom ruller.
 - Ved adressen står en **lås** når forbindelsen er kryptert, ellers **Ikke sikker**.
 - Nettleseren viser sidene med sine egne farger, spalter, kort og tabeller. Den viser
-  bilder (PNG, JPEG og SVG), fyller ut skjemaer og kjører skript. Den viser ikke video og har
+  bilder (PNG, JPEG, SVG, GIF, WebP, BMP og TIFF), fyller ut skjemaer og kjører skript. Den viser ikke video og har
   ikke faner. Emoji vises på nettsider, men ikke ennå i felt du skriver i eller i andre apper.
 - Nettsider husker innloggingen din til neste gang. Nederst på startsiden kan du logge ut av
   alle nettsider på én gang.

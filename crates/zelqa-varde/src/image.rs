@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Picture files (`Bilde`, contract V41.7): PNG and JPEG, decoded in the app's own
+//! Picture files (`Bilde`, contract V41.7): PNG, JPEG, GIF, BMP, TIFF and WebP, decoded in the app's own
 //! process. The size a file claims is looked at before anything of it is unpacked, so a
 //! small file cannot ask for more memory than there is.
 
@@ -15,7 +15,7 @@ pub const THUMB: i32 = 280;
 /// The longest side taken.
 const MAX_SIDE: u32 = 16_384;
 
-/// The width and height the head of a PNG or JPEG file says it has.
+/// The width and height the head of a file says its picture has.
 pub fn size(data: &[u8]) -> Option<(u32, u32)> {
     if is_ico(data) {
         return size(&zelqa_png::ico::png_of(data)?);
@@ -26,7 +26,7 @@ pub fn size(data: &[u8]) -> Option<(u32, u32)> {
         return Some((be32(16)?, be32(20)?));
     }
     if !data.starts_with(&[0xff, 0xd8]) {
-        return None;
+        return zelqa_pictures::size(data);
     }
     // The segments of a JPEG, up to the one that starts the frame (ITU T.81, B.2).
     let mut at = 2;
@@ -56,9 +56,10 @@ fn is_ico(data: &[u8]) -> bool {
 /// pixels: a large one is made smaller.
 pub fn held(data: &[u8], most: u64) -> Option<(u32, u32)> {
     let (w, h) = size(data)?;
-    let by = match data.starts_with(&[0xff, 0xd8]) {
-        true => zelqa_jpeg::shrink_for(w, h, most)?,
-        false => zelqa_png::shrink_for(w, h, most)?,
+    let by = match data {
+        [0xff, 0xd8, ..] => zelqa_jpeg::shrink_for(w, h, most)?,
+        [0x89, b'P', ..] => zelqa_png::shrink_for(w, h, most)?,
+        _ => zelqa_pictures::shrink_for(w, h, most)?,
     };
     // The rows of an interlaced PNG do not come in order.
     let mixed = data.starts_with(&[0x89, b'P']) && data.get(28) == Some(&1);
@@ -93,6 +94,9 @@ pub fn decode_within(data: &[u8], most: u64) -> Option<Picture> {
         let image = zelqa_jpeg::decode_within(data, most).ok()?;
         let px = image.pixels.iter().map(|p| argb(p.r, p.g, p.b, 255));
         (image.width, image.height, px.collect())
+    } else if zelqa_pictures::size(data).is_some() {
+        let image = zelqa_pictures::decode_within(data, most).ok()?;
+        (image.w, image.h, image.px)
     } else {
         let image = zelqa_png::decode_within(data, most).ok()?;
         let px = image.pixels().iter().map(|p| argb(p.r, p.g, p.b, p.a));
@@ -440,5 +444,30 @@ mod icon_tests {
         assert_eq!(super::size(&file), Some((2, 2)));
         let picture = super::decode(&file).expect("a picture");
         assert_eq!((picture.w, picture.h, picture.px[0]), (2, 2, 0xff07_0809));
+    }
+
+    #[test]
+    fn all_kinds_of_picture_files_are_taken_and_made_smaller() {
+        use crate::image::{decode, decode_within, held, size};
+        macro_rules! file {
+            ($name:literal) => {
+                include_bytes!(concat!("../../zelqa-pictures/testdata/", $name)) as &[u8]
+            };
+        }
+        for (file, w, h) in [
+            (file!("farger.gif"), 45, 31),
+            (file!("a24.bmp"), 45, 31),
+            (file!("lzw.tif"), 45, 31),
+            (file!("tapsfri.webp"), 45, 31),
+            (file!("tap.webp"), 200, 150),
+        ] {
+            assert_eq!(size(file), Some((w, h)));
+            let picture = decode(file).expect("a picture");
+            assert_eq!((picture.w, picture.h), (w as i32, h as i32));
+            let small = decode_within(file, 400).expect("a smaller one");
+            assert_eq!(held(file, 400), Some((small.w as u32, small.h as u32)));
+            assert!(small.w * small.h <= 400);
+        }
+        assert!(decode(&file!("tap.webp")[..40]).is_none());
     }
 }

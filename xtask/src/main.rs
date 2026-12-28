@@ -1880,6 +1880,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-varde",
     "zelqa-window",
     "zelqa-desktop",
+    "zelqa-pictures",
     "zelqa-png",
     "zelqa-audio",
     "zelqa-jpeg",

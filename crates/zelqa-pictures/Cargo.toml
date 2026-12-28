@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-pictures"
+description = "Picture files beside PNG and JPEG: GIF, BMP, TIFF and WebP (no_std)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zelqa-png = { path = "../zelqa-png" }
+
+[lints]
+workspace = true

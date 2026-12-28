@@ -264,3 +264,9 @@ signaturen fra kontotjenesten.
 - **Node** og **Chromium** (Playwright) lager fasiten til egne prøver: `.txt`-filene i
   `crates/zelqa-js/testdata` og `crates/zelqa-page/testdata`. Bare det de skriver ut, brukes.
 - `sha1` og `sha2` (MIT/Apache-2.0, alt i bruk) regner ut `crypto.subtle.digest` på sider.
+
+## Prøvebilder i `zelqa-pictures`
+
+| Path | What | License | Use |
+|---|---|---|---|
+| `crates/zelqa-pictures/testdata/` | Our own test pictures, written by `build.py` with Pillow (MIT-CMU) on the host, which also gives the expected pixels | our own | tests only |

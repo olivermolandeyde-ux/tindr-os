@@ -693,7 +693,10 @@ impl HostState {
                 let request = WebRequest {
                     method: "GET".into(),
                     url,
-                    headers: vec![("Accept".into(), "image/png,image/jpeg,*/*;q=0.1".into())],
+                    headers: vec![(
+                        "Accept".into(),
+                        "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5".into(),
+                    )],
                     body: Vec::new(),
                     cookies,
                 };
