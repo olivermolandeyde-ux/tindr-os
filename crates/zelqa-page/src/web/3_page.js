@@ -234,6 +234,8 @@
     });
   };
 
+  H.detached = detached;
+
   // Going through a tree. `fits` says 1 for what is wanted, 2 for what is passed by with
   // all that is in it, and 3 for what is passed by itself.
   class TreeWalker {

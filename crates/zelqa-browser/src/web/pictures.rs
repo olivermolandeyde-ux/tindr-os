@@ -315,6 +315,23 @@ pub fn waits(el: &Element) -> bool {
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("lazy"))
 }
 
+/// Whether what is brought in by an `<object>` or `<embed>` is a picture.
+pub fn is_pictured(el: &Element) -> bool {
+    let from = match el.tag.as_str() {
+        "object" => el.attr("data"),
+        "embed" => el.attr("src"),
+        _ => return false,
+    };
+    let from = from.unwrap_or("").trim().to_ascii_lowercase();
+    let end = from.split(['?', '#']).next().unwrap_or("");
+    const ENDS: [&str; 7] = [".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
+    let said = el
+        .attr("type")
+        .is_some_and(|t| t.trim().starts_with("image/"));
+    !from.is_empty()
+        && (said || from.starts_with("data:image/") || ENDS.iter().any(|e| end.ends_with(e)))
+}
+
 /// Where the picture of `<img>` is. Pages that put it in later by script keep it in
 /// `data-src`, and some name only a set to choose from.
 pub fn source(el: &Element, window: (f32, f32)) -> Option<&str> {
@@ -324,6 +341,9 @@ pub fn source(el: &Element, window: (f32, f32)) -> Option<&str> {
     // Of a film, the picture that stands there until it is played.
     if el.tag == "video" {
         return el.attr("poster").map(str::trim).filter(|p| !p.is_empty());
+    }
+    if el.tag == "object" {
+        return el.attr("data").map(str::trim);
     }
     let said = |name: &str| {
         let value = el.attr(name)?.trim();

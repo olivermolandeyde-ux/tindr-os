@@ -67,6 +67,8 @@ pub struct Font {
     /// How far its lines go over and under the one the letters stand on, and the room
     /// between them, in its units, and how high its small letters are.
     tall: [i16; 4],
+    /// How wide its letters are, taken together, and the widest there may be.
+    broad: [i16; 2],
 }
 
 /// What the font says of its lines: where it has a flag for it, that of `OS/2`.
@@ -121,6 +123,13 @@ impl Font {
             glide,
             swaps: tables.get(b"GSUB").map_or(Vec::new(), <[u8]>::to_vec),
             tall: tall(&tables),
+            broad: {
+                let own = tables.need(b"OS/2").and_then(|t| t.u16(2));
+                let box_of = |at: usize| tables.need(b"head").and_then(|t| t.u16(at));
+                let wide = |v: u16| v as i16;
+                let (from, to) = (box_of(36).map_or(0, wide), box_of(40).map_or(0, wide));
+                [own.map_or(0, wide), to.saturating_sub(from)]
+            },
         })
     }
 
@@ -130,6 +139,13 @@ impl Font {
     pub fn tall(&self) -> Option<[f32; 4]> {
         let all = self.tall.map(|v| f32::from(v) / f32::from(self.units));
         (all[0] + all[1] > 0.1 && all[0] < 4.0 && all[1] < 4.0).then_some(all)
+    }
+
+    /// How wide its letters are, taken together, and the widest there may be, as parts of
+    /// their size.
+    pub fn broad(&self) -> Option<[f32; 2]> {
+        let all = self.broad.map(|v| f32::from(v) / f32::from(self.units));
+        (all[0] > 0.05 && all[1] > 0.05 && all[1] < 20.0).then_some(all)
     }
 
     pub fn units(&self) -> u16 {

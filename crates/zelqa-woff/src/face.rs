@@ -28,6 +28,8 @@ pub struct Face {
     swaps: BTreeMap<u16, u16>,
     /// How far it leans when it was not drawn leaning, in thousandths of its height.
     lean: i32,
+    /// It was not drawn as heavy as it is to be, and its lines are made thicker.
+    thick: bool,
     held: RefCell<BTreeMap<u16, Rc<Drawn>>>,
 }
 
@@ -38,8 +40,22 @@ impl Face {
             font,
             weight,
             lean: if lean { 200 } else { 0 },
+            thick: false,
             held: RefCell::default(),
         }
+    }
+
+    /// The same with thicker lines, when `thick`: for a font that has no heavy letters.
+    pub fn thickened(self, thick: bool) -> Self {
+        Face { thick, ..self }
+    }
+
+    /// How much is added to the lines of letters this large, in parts of a font unit: a
+    /// 24th of their size when they are small, and a 32nd when they are large.
+    fn added(&self, size: u32) -> f32 {
+        let part = (size.clamp(9, 36) - 9) as f32 / 27.0;
+        let part = 1.0 / 24.0 + part * (1.0 / 32.0 - 1.0 / 24.0);
+        f32::from(self.font.units()) * PARTS * part
     }
 
     pub fn read(file: &[u8], weight: u16) -> Result<Self, Broken> {
@@ -74,6 +90,65 @@ impl Face {
         let whole = i64::from(self.font.units()) * PARTS as i64;
         (i64::from(parts) * i64::from(size) * i64::from(FP) / whole) as i32
     }
+}
+
+/// Outlines whose lines are `more` thicker, half of it to each side, and moved so that
+/// their left and their foot stay where they were.
+fn swollen_by(lines: &[Contour], more: f32) -> Vec<Contour> {
+    let area = |line: &Contour| -> i64 {
+        let next = line.iter().cycle().skip(1);
+        let each = line.iter().zip(next);
+        each.map(|(a, b)| i64::from(a.0) * i64::from(b.1) - i64::from(b.0) * i64::from(a.1))
+            .sum()
+    };
+    // Which way round the outer ones go: they are larger than the holes in them.
+    let way = if lines.iter().map(area).sum::<i64>() < 0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let half = more / 2.0;
+    let swell = |line: &Contour| -> Contour {
+        let mut points = line.clone();
+        points.dedup();
+        while points.len() > 1 && points.first() == points.last() {
+            points.pop();
+        }
+        let count = points.len();
+        if count < 3 {
+            return points;
+        }
+        let toward = |a: (i32, i32), b: (i32, i32)| {
+            let (x, y) = ((b.0 - a.0) as f32, (b.1 - a.1) as f32);
+            let long = root(x * x + y * y).max(0.001);
+            (x / long, y / long)
+        };
+        (0..count)
+            .map(|n| {
+                let here = points[n];
+                let into = toward(points[(n + count - 1) % count], here);
+                let out = toward(here, points[(n + 1) % count]);
+                // Out along the middle of the corner, but not far where it is sharp.
+                let open = (1.0 + into.0 * out.0 + into.1 * out.1).max(0.5);
+                let x = (into.1 + out.1) / open * half * way;
+                let y = -(into.0 + out.0) / open * half * way;
+                (here.0 + (x + half) as i32, here.1 + (y + half) as i32)
+            })
+            .collect()
+    };
+    lines.iter().map(swell).collect()
+}
+
+/// The square root, found by going nearer a few times.
+fn root(v: f32) -> f32 {
+    if v <= 0.0 {
+        return 0.0;
+    }
+    let mut near = f32::from_bits((v.to_bits() >> 1) + 0x1fbd_1df5);
+    for _ in 0..3 {
+        near = 0.5 * (near + v / near);
+    }
+    near
 }
 
 impl Typeface for Face {
@@ -114,8 +189,15 @@ impl Typeface for Face {
                 baseline - self.scaled(py, style.size),
             )
         };
-        let lines: Vec<Contour> = drawn
-            .lines
+        let swollen;
+        let own = match self.thick {
+            true => {
+                swollen = swollen_by(&drawn.lines, self.added(style.size));
+                &swollen
+            }
+            false => &drawn.lines,
+        };
+        let lines: Vec<Contour> = own
             .iter()
             .map(|line| line.iter().map(place).collect())
             .collect();

@@ -1258,6 +1258,16 @@ const HELPERS: &[Do] = &[
         };
         Ok(Value::Obj(read_markup(vm, &text, inside)))
     }),
+    // What is to be seen in a frame with no address of its own.
+    ("fill", 2, |vm, a| {
+        let id = node_arg(vm, a, 0)?;
+        let text = string_arg(vm, a, 1)?;
+        if let Some(n) = node_mut(vm, id) {
+            n.rules = text;
+        }
+        touch(vm, id);
+        Ok(Value::Undef)
+    }),
     // A whole page, in a fragment.
     ("readPage", 1, |vm, a| {
         let text = string_arg(vm, a, 0)?;
@@ -1394,6 +1404,8 @@ pub fn picture_of(vm: &Vm, id: Id, depth: u32) -> Option<html::Node> {
     match &*n.tag {
         // Nothing of these is drawn, but that they are there may count.
         "script" | "template" | "noscript" => return Some(html::Node::Element(el)),
+        // What scripts have put in a frame with no address of its own.
+        "iframe" if !n.rules.is_empty() => el.attrs.push(("srcdoc".to_string(), n.rules.clone())),
         "html" if page_of(vm).old_ways => {
             el.attrs.push((OLD_WAYS.to_string(), String::new()));
         }

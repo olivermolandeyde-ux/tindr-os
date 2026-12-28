@@ -2821,12 +2821,12 @@ fn pictures_are_as_large_as_they_are_unless_the_page_says_otherwise() {
 }
 
 #[test]
-fn a_picture_is_asked_for_once_and_its_name_stands_until_it_comes() {
+fn a_picture_is_asked_for_once_and_its_name_stands_when_it_does_not_come() {
     let pictures = Pictures::default();
     let body = "<img src=a.png alt=Fjell><img src=a.png><img src=b.png alt=Tre>";
     let shown = pictured("", body, &pictures);
     let said = words(&shown.layout);
-    assert!(said.contains("[Fjell]") && said.contains("[Tre]") && places(&shown).is_empty());
+    assert!(!said.contains("Fjell") && !said.contains("Tre") && places(&shown).is_empty());
     let mut wanted = [pictures.wants(), pictures.wants(), pictures.wants()];
     wanted.sort();
     assert_eq!(wanted, [None, Some("a.png".into()), Some("b.png".into())]);
@@ -2834,7 +2834,7 @@ fn a_picture_is_asked_for_once_and_its_name_stands_until_it_comes() {
     assert!(!pictures.take("b.png", None));
     let shown = pictured("", body, &pictures);
     let said = words(&shown.layout);
-    assert!(!said.contains("Fjell") && said.contains("[Tre]"));
+    assert!(!said.contains("Fjell") && said.contains("Tre"));
     assert_eq!(places(&shown).len(), 2);
     assert!(pictures.wants().is_none());
     // No more than there is room for.
@@ -3081,6 +3081,7 @@ fn pictures_with_a_height_in_percent_are_shown() {
 #[test]
 fn a_picture_that_does_not_come_keeps_the_room_the_page_gave_it() {
     let pictures = Pictures::default();
+    pictures.take("no.png", None);
     let css = "img { display: block; max-width: 100%; height: auto } p { margin: 0 }";
     let body = "<div style='width:300px'><img src=no.png width=600 height=400 alt='A mountain'></div><p>after</p>";
     let shown = pictured(css, body, &pictures);
@@ -3730,7 +3731,7 @@ fn fields_are_boxes_of_their_size_which_the_page_may_style() {
     let body = "<input name=a><br><input name=b style='width:80px;height:30px;background:#0000fe;border:0'>";
     let (shown, px) = typed(body, |_, _| {});
     let rects: Vec<PxRect> = shown.layout.interactive.iter().map(|i| i.rect).collect();
-    assert_eq!((rects[0].w, rects[0].h), (177, 22));
+    assert_eq!((rects[0].w, rects[0].h), (158, 22));
     assert_eq!((rects[1].w, rects[1].h), (84, 32));
     assert!(count(&px, 0x0000fe) > 2200);
 }
@@ -4371,8 +4372,8 @@ fn a_mute_picture_of_a_size_says_nothing_while_it_is_missing() {
     let icon = "<img alt='' width=16 height=16 src=/a.ico>";
     assert!(!said(icon).contains("bilde"), "{}", said(icon));
     // Without a size, a picture that is a link must still leave something to click.
-    assert!(said("<img alt='' src=/a.ico>").contains("[bilde]"));
-    assert!(said("<img width=16 height=16 src=/a.ico>").contains("[bilde]"));
+    assert!(said("<img alt='' src=/a.ico>").contains("bilde"));
+    assert!(said("<img width=16 height=16 src=/a.ico>").contains("bilde"));
 }
 
 #[test]

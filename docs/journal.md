@@ -3383,3 +3383,14 @@ mellom to pakker (viktig for svar som strømmer inn).
 **Offisielle prøver:** tegnede 1363 av 2410 (før 1267), deltester 2603 av 5721 (før 2558).
 **Svakheter:** ruby, `<audio>` med kontroller og listebokser (`<select multiple>`) mangler. Skript når
 ikke inn i rammer. Av de gamle måtene er bare de vanligste med.
+
+## 2026-12-28 (formiddag) – Alle 421 sidemalene: 93 % rett
+**Rettet:** marger som møtes, holdes fra hverandre til alle er kjent (14, 70 og −70 er 0, ikke 14);
+bredden på felt følger skriftens egne mål; bilder som mangler, viser navnet sitt etter et lite
+merke, og tar ingen plass mens de er på vei; fet skrift lages når siden bare har én tykkelse;
+det som tegnes før og etter et element, ligger i riktig rekkefølge over og under andre.
+**Nytt:** lister der flere valg vises (`<select multiple>` og `size`), knappen i filfelt, `<ruby>`,
+bilder i `<object>` og `<embed>`, kolonner i prosent.
+**Fast prøve:** `testdata/places` har sju småsider med Chromiums egne tall for hvert element. Prøven
+`elements_stand_where_other_browsers_have_them` krever at alle står der, på ett punkt nær.
+Linjer merket «not yet» er kjente avvik.

@@ -1,0 +1,13 @@
+# Where Chromium 159 has each element: its place, and x, y, width and height.
+b body 8 16 1264 104
+b.0 p 8 16 1264 24
+b.0.0 ruby 21.2 18 21.5 20
+b.0.0.0 rt 21.2 11 21.5 10
+# not yet: b.0.1 ruby 60.7 18 43.3 20
+b.0.1.0 rp 0 0 0 0
+# not yet: b.0.1.1 rt 56.7 11 36.8 10
+b.0.1.2 rp 0 0 0 0
+# not yet: b.0.1.3 rt 93.6 11 10.5 10
+b.1 p 8 72 1264 48
+b.1.0 ruby 8 76 89.5 39
+b.1.0.0 rt 8 61 89.5 20

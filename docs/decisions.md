@@ -2920,3 +2920,10 @@ innebygde sidene, der feil skal stoppe bygget.
 Prøvesider uten `<!doctype html>` vises nå på gammel måte, som i andre nettlesere. Hjelperne i prøvene
 skriver derfor doctype; ingen krav er senket. Det `<?` begynner, og `<selectedcontent>`, er ikke avgjort
 i standarden ennå og er utenfor.
+
+## 2026-12-28: Bilder som ikke er kommet
+Før sto navnet i hakeparentes til bildet kom. Alternativer: (a) beholde det, (b) ingenting før det er
+klart at bildet mangler. Valgt (b), som andre nettlesere: siden hopper ikke mens den hentes.
+Unntak: et bilde som er en lenke, viser navnet, så det alltid finnes noe å trykke på.
+Prøvene som ventet navnet med en gang, venter det nå når bildet er kjent borte. Bredden på et felt uten
+stil er 158 punkter, etter målene til skriften andre nettlesere bruker i felt (før 177).

@@ -60,6 +60,8 @@ pub struct Frag<'b> {
     pub h: i32,
     pub look: Option<Rc<Look>>,
     pub at: Option<usize>,
+    /// Where it is among the elements of the page, in the order they are written.
+    pub order: usize,
     pub link: Option<usize>,
     pub marks: Vec<Mark>,
     pub kids: Vec<Frag<'b>>,
@@ -77,7 +79,7 @@ pub struct Frag<'b> {
     /// How high what is in it is, with its edges, whatever height it was given.
     pub filled: i32,
     /// The empty room it wants over and under it, with that of what is at its edges.
-    pub(super) margin: (i32, i32),
+    pub(super) margin: (Gap, Gap),
     /// What is to be placed by the first box around that others are placed by.
     pub(super) free: Vec<Free<'b>>,
 }
@@ -370,13 +372,37 @@ struct Inside<'b> {
     base: Option<i32>,
     last: Option<i32>,
     /// Room under the last block that goes out through an open bottom.
-    under: i32,
+    under: Gap,
     above: (i32, i32),
 }
 
-/// Two margins that meet are one: the largest, less the most that pulls back.
-fn meet(a: i32, b: i32) -> i32 {
-    a.max(b).max(0) + a.min(b).min(0)
+/// Margins that have met: the largest of them, and the one that pulls back the most. They
+/// are kept apart, for others may still meet them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Gap {
+    more: i32,
+    less: i32,
+}
+
+impl Gap {
+    fn of(margin: i32) -> Self {
+        Gap {
+            more: margin.max(0),
+            less: margin.min(0),
+        }
+    }
+
+    /// The room they come to.
+    fn room(self) -> i32 {
+        self.more + self.less
+    }
+}
+
+fn meet(a: Gap, b: Gap) -> Gap {
+    Gap {
+        more: a.more.max(b.more),
+        less: a.less.min(b.less),
+    }
 }
 
 #[derive(Debug)]
@@ -434,7 +460,7 @@ impl Flow {
         };
         let mut floats = Floats::default();
         let mut page = self.block(root, room, &mut floats, (0, 0));
-        page.y = page.margin.0;
+        page.y = page.margin.0.room();
         let mut free = core::mem::take(&mut page.free);
         let window = self.window;
         // The window begins above the margin at the top of the page. What is fixed in
@@ -553,6 +579,8 @@ impl Flow {
                     .iter()
                     .fold((between, between), |s, c| (s.0 + c.0, s.1 + c.1));
                 sum = (sum.0.max(0), sum.1.max(0));
+                let shared = super::table::wide_for_shares(&rows, &b.columns, &columns);
+                sum.1 = sum.1.max(shared + between);
                 // Never narrower than the longest word over it, which stands outside its lines.
                 let edges = Edges::of_shared(b, 0, None).across();
                 for kid in b.kids.iter().filter(|k| k.look.display == Display::Block) {
@@ -605,8 +633,8 @@ impl Flow {
 
     /// The margin over a box, together with those of the first boxes inside it when
     /// nothing is between them.
-    fn over(&self, b: &Bx, wide: i32, depth: usize) -> i32 {
-        let own = side(&b.look.margin, 0, wide);
+    fn over(&self, b: &Bx, wide: i32, depth: usize) -> Gap {
+        let own = Gap::of(side(&b.look.margin, 0, wide));
         if !opens(&b.look, 0, wide) || Self::is_closed(&b.look) || depth > 40 || b.in_lines() {
             return own;
         }
@@ -623,7 +651,7 @@ impl Flow {
             if !holds_nothing(kid, wide, 0) {
                 break;
             }
-            own = meet(own, side(&kid.look.margin, 2, wide));
+            own = meet(own, Gap::of(side(&kid.look.margin, 2, wide)));
         }
         own
     }
@@ -643,6 +671,7 @@ impl Flow {
                 false => b.look.clone(),
             }),
             at: b.at,
+            order: b.at.map_or(b.beside, |at| 2 * at),
             link: b
                 .link
                 .filter(|_| b.at.is_some() || b.look.content.is_some()),
@@ -800,8 +829,10 @@ impl Flow {
                 frag.h = (frag.h - lift).max(least_h.unwrap_or(0));
             }
         }
-        let open_below = opens(look, 2, room.wide) && said_h.is_none() && least_h.unwrap_or(0) == 0;
-        let under = side(&look.margin, 2, room.wide);
+        // One held higher than what is in it keeps the margins in there to itself.
+        let held = least_h.unwrap_or(0) > frag.filled;
+        let open_below = opens(look, 2, room.wide) && said_h.is_none() && !held;
+        let under = Gap::of(side(&look.margin, 2, room.wide));
         frag.margin = (
             self.over(b, room.wide, 0),
             if open_below {
@@ -896,20 +927,20 @@ impl Flow {
         }
         let mut out = Inside::default();
         // Down to here is taken, and the last box wants this much room under it.
-        let (mut y, mut under) = (0, 0);
+        let (mut y, mut under) = (0, Gap::default());
         let mut first = !closed && opens(&b.look, 0, w);
         for kid in &b.kids {
             if kid.look.is_free() {
                 out.free.push(Free {
                     b: kid,
                     x: 0,
-                    y: y + under,
+                    y: y + under.room(),
                     within: None,
                 });
                 continue;
             }
             if let Some(side) = kid.look.float {
-                let from = (at.0, at.1 + y + under.max(0));
+                let from = (at.0, at.1 + y + under.room().max(0));
                 let frag = self.float(kid, side, w, h, floats, from);
                 out.kids.push(frag.moved_by(-at.0, -at.1));
                 continue;
@@ -917,7 +948,11 @@ impl Flow {
             let over = self.over(kid, w, 0);
             let first_here = first;
             first &= holds_nothing(kid, w, 0);
-            let mut top = y + if first_here { 0 } else { meet(under, over) };
+            let mut top = y + if first_here {
+                0
+            } else {
+                meet(under, over).room()
+            };
             let below = floats.cleared(kid.look.clear) - at.1;
             let cleared = below > top;
             top = top.max(below);
@@ -981,7 +1016,7 @@ impl Flow {
                 && !frag.kids.iter().any(whole);
             if nothing && cleared {
                 // It is there only to bring what follows below what floats.
-                (y, under) = (top, frag.margin.1.max(0));
+                (y, under) = (top, Gap::of(frag.margin.1.room().max(0)));
                 out.take(frag);
                 continue;
             }
@@ -994,7 +1029,7 @@ impl Flow {
                 frag.y = y + if first_here {
                     0
                 } else {
-                    meet(under, over).max(0)
+                    meet(under, over).room().max(0)
                 };
                 under = meet(under, meet(over, frag.margin.1));
                 out.take(frag);
@@ -1014,8 +1049,8 @@ impl Flow {
         let open = !closed && opens(&b.look, 2, w) && h.is_none();
         if !open {
             // One that pulls back makes it lower.
-            out.h = (out.h + under).max(0);
-            out.under = 0;
+            out.h = (out.h + under.room()).max(0);
+            out.under = Gap::default();
         }
         out
     }
@@ -1104,13 +1139,13 @@ impl Flow {
             (x0 - at.0, x1 - at.0)
         };
         if kid.look.is_free() {
+            if kid.look.was_inline {
+                lines.leave(kid);
+                return;
+            }
             // A block would have begun a line of its own under this one.
-            let place = match (kid.look.was_inline, lines.is_begun()) {
-                (true, _) => (lines.next_x(), lines.y),
-                (false, true) => (lines.start(), lines.y + lines.high()),
-                (false, false) => (lines.start(), lines.y),
-            };
-            lines.free.push((kid, place.0, place.1));
+            let down = if lines.is_begun() { lines.high() } else { 0 };
+            lines.free.push((kid, lines.start(), lines.y + down));
             return;
         }
         if let Some(side) = kid.look.float {

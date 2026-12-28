@@ -2,6 +2,7 @@
 //! Words on lines: broken where they must be, with what stands among them, and with the
 //! boxes parts of a line may have around them.
 
+use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -11,7 +12,7 @@ use zelqa_gfx::FP;
 use super::boxes::{Bx, Kind, Word, wide};
 use super::flow::{Flow, Frag, Mark};
 use super::look::{Across, Display, Hang, Look};
-use super::value::{PARTS, in_parts};
+use super::value::{Len, PARTS, in_parts};
 use super::ways::{self, Way};
 
 /// How far the letters go over and under their line, and half the room around them.
@@ -53,11 +54,13 @@ enum Put<'b> {
     /// Between words of different kinds: it belongs to neither.
     Space(i32),
     Whole {
-        frag: Frag<'b>,
+        frag: Box<Frag<'b>>,
         margin: [i32; 4],
     },
     Open(&'b Bx, i32),
     Close(i32),
+    /// Something that stands free, and would have stood here.
+    Free(&'b Bx),
 }
 
 impl Put<'_> {
@@ -67,6 +70,7 @@ impl Put<'_> {
             Put::Word { wide, .. } | Put::Space(wide) => *wide,
             Put::Whole { frag, margin } => parts(frag.w + margin[1] + margin[3]),
             Put::Open(_, wide) | Put::Close(wide) => parts(*wide),
+            Put::Free(_) => 0,
         }
     }
 }
@@ -238,10 +242,6 @@ impl<'b> Lines<'b> {
         whole(self.used)
     }
 
-    pub fn next_x(&self) -> i32 {
-        self.edges.0 + self.used()
-    }
-
     /// Where the line being filled begins.
     pub fn start(&self) -> i32 {
         self.edges.0
@@ -267,18 +267,20 @@ impl<'b> Lines<'b> {
 
     /// Whether what was put on the line last is room between words.
     fn is_spaced(&self) -> bool {
-        let passes = |p: &&Put<'_>| !matches!(p, Put::Open(..) | Put::Close(_));
+        let passes = |p: &&Put<'_>| !matches!(p, Put::Open(..) | Put::Close(_) | Put::Free(_));
         matches!(self.row.iter().rev().find(passes), Some(Put::Space(_)))
     }
 
     /// Room that waits for a word stands where it was written: before what now begins or
     /// ends. Of more in a row only the first is seen.
     fn put_space(&mut self) {
-        if self.look.spaces.holds() || !self.is_begun() {
+        if !self.is_begun() {
             return;
         }
         if let Some(space) = self.pending.take().filter(|_| !self.is_spaced()) {
-            self.may = Some(self.row.len());
+            if !self.look.spaces.holds() {
+                self.may = Some(self.row.len());
+            }
             self.push(Put::Space(space));
         }
     }
@@ -493,11 +495,19 @@ impl<'b> Lines<'b> {
         if self.is_begun() && !holds {
             self.may = Some(self.row.len());
         }
-        self.push(Put::Whole { frag, margin });
+        self.push(Put::Whole {
+            frag: Box::new(frag),
+            margin,
+        });
         // A word right after it may go on to the next line.
         if !holds {
             self.may = Some(self.row.len());
         }
+    }
+
+    /// One that stands free is where the words had come to.
+    pub fn leave(&mut self, b: &'b Bx) {
+        self.push(Put::Free(b));
     }
 
     pub fn open(&mut self, b: &'b Bx, w: i32) {
@@ -546,6 +556,11 @@ impl<'b> Lines<'b> {
         let used: i32 = row.iter().map(Put::wide).sum();
         (self.used, self.may) = (0, None);
         if self.look.clamp.is_some_and(|most| self.lines >= most) {
+            for put in &row {
+                if let Put::Free(b) = put {
+                    self.free.push((b, self.edges.0, self.y));
+                }
+            }
             if !self.over && row.iter().any(|p| matches!(p, Put::Word { .. })) {
                 self.over = true;
                 self.shorten(0);
@@ -564,6 +579,18 @@ impl<'b> Lines<'b> {
         };
         // What stands at the top or the bottom of the line only makes it high enough.
         let mut tall = 0;
+        // A part with edges of its own is there, also with nothing in it.
+        let edged = |b: &Bx| {
+            let own = &b.look;
+            let some = |l: &Len| !l.is_auto() && *l != Len::ZERO;
+            [1, 3]
+                .iter()
+                .any(|&n| own.border[n] > 0 || some(&own.padding[n]) || some(&own.margin[n]))
+        };
+        if row.iter().any(|p| matches!(p, Put::Open(b, _) if edged(b))) {
+            seen = true;
+            (up, down) = least(&self.look);
+        }
         for put in &row {
             let (over, under) = match put {
                 Put::Word { b, .. } => {
@@ -705,8 +732,9 @@ impl<'b> Lines<'b> {
                         frag.x += look.drift.0 * PARTS;
                         frag.y += look.drift.1 * PARTS;
                     }
-                    self.frags.push(frag);
+                    self.frags.push(*frag);
                 }
+                Put::Free(b) => self.free.push((b, from, self.y)),
                 Put::Open(b, _) => {
                     run = None;
                     self.spans

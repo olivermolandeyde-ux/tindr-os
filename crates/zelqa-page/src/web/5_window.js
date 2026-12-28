@@ -328,6 +328,39 @@
     others.set(to, w);
     return w;
   };
+  // The page in a frame with no address of its own: its scripts are this page's, and what
+  // they put in it is seen there.
+  const blanks = new WeakMap();
+  H.blankOf = el => {
+    const src = made.getAttribute.call(el, 'src');
+    if (made.hasAttribute.call(el, 'srcdoc') || src && !/^\s*(about:blank|javascript:)/i.test(src)) return null;
+    if (blanks.has(el)) return blanks.get(el);
+    const doc = H.detached(''), w = Object.create(G), top = doc.documentElement;
+    let said = null;
+    const show = () => { if (doc.body?.firstChild || doc.head?.firstChild) N.fill(el, N.whole(doc.documentElement)); };
+    const put = text => {
+      const read = N.readPage(text).querySelector('html'), at = doc.documentElement;
+      for (const a of [...at.attributes]) at.removeAttribute(a.name);
+      for (const a of read.attributes) at.setAttribute(a.name, a.value);
+      at.replaceChildren(...read.childNodes);
+      show();
+    };
+    hide(doc, {
+      open() { said = ''; put(''); return doc; }, close() { said = null; },
+      write(...all) { said = (said ?? N.whole(doc.documentElement)) + all.join(''); put(said); }, writeln(...all) { doc.write(...all, '\n'); },
+      readyState: 'complete', URL: 'about:blank', documentURI: 'about:blank', cookie: '', activeElement: null, designMode: 'off', location: { href: 'about:blank' },
+      compatMode: 'BackCompat', styleSheets: [], hasFocus: () => false, execCommand: () => false, getSelection: () => null,
+    });
+    Object.defineProperty(doc, 'defaultView', { value: w, configurable: true });
+    const heard = new EventTarget();
+    for (const name of ['addEventListener', 'removeEventListener', 'dispatchEvent']) Object.defineProperty(w, name, { value: heard[name].bind(heard), writable: true, configurable: true });
+    const own = { document: doc, window: w, self: w, frames: w, globalThis: w, parent: G, top: G.top, frameElement: el, length: 0, name: '', closed: false, opener: null, location: doc.location };
+    for (const k of Object.keys(own)) Object.defineProperty(w, k, { value: own[k], writable: true, configurable: true });
+    for (const [name, side] of [['innerWidth', 'clientWidth'], ['innerHeight', 'clientHeight']]) Object.defineProperty(w, name, { get: () => el[side], configurable: true });
+    new MutationObserver(show).observe(top, { childList: true, subtree: true, attributes: true, characterData: true });
+    blanks.set(el, doc);
+    return doc;
+  };
   H.windowOf = el => windowOf(el, to => { el.src = String(to); });
   H.message = (from, text, origin) => {
     let v;

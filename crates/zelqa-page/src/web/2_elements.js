@@ -360,7 +360,10 @@
   const source = kind('HTMLSourceElement', 'source');
   links('src', source);
   text('type media srcset sizes', source);
-  const frame = kind('HTMLIFrameElement', 'iframe', { get contentWindow() { return this.isConnected ? H.windowOf(this) : null; }, contentDocument: null, getSVGDocument() { return null; } });
+  const frame = kind('HTMLIFrameElement', 'iframe', {
+    get contentWindow() { return this.isConnected ? H.blankOf(this)?.defaultView ?? H.windowOf(this) : null; },
+    get contentDocument() { return this.isConnected ? H.blankOf(this) : null; }, getSVGDocument() { return null; },
+  });
   links('src', frame);
   text('name srcdoc allow width height loading referrerPolicy', frame);
   flag('allowFullscreen', frame);
@@ -506,11 +509,15 @@
     get options() { const all = this.querySelectorAll('option'); return hide(all, { add: o => this.add(o) }); }, get length() { return this.options.length; },
     get selectedIndex() {
       const v = N.value(this);
+      if (this.multiple) return this.options.findIndex(o => o.selected);
       if (v !== null) return +v;
       const all = this.options, at = all.findLastIndex(o => o.hasAttribute('selected'));
-      return at >= 0 ? at : all.length && !this.multiple ? 0 : -1;
+      return at >= 0 ? at : all.length && !(this.size > 1) ? 0 : -1;
     },
-    set selectedIndex(v) { N.setValue(this, String(v)); },
+    set selectedIndex(v) {
+      if (this.multiple) this.options.forEach((o, n) => N.setTicked(o, n === +v));
+      else N.setValue(this, String(v));
+    },
     get selectedOptions() { return this.options.filter(o => o.selected); },
     get value() { const o = this.options[this.selectedIndex]; return o ? o.value : ''; }, set value(v) { this.selectedIndex = this.options.findIndex(o => o.value === String(v)); },
     add(o, before) { this.insertBefore(o, typeof before === 'number' ? this.options[before] ?? null : before || null); }, item(i) { return this.options[i] ?? null; },
@@ -518,6 +525,7 @@
   });
   hide(select, field);
   text('name autocomplete', select);
+  whole('size', select, 0);
   flag('disabled required multiple', select);
   text('htmlFor', kind('HTMLLabelElement', 'label', { get control() { const id = made.getAttribute.call(this, 'for'); return id !== null ? document.getElementById(id) : this.querySelector('input,select,textarea,button'); }, get form() { return this.control ? this.control.form : null; } }), { htmlFor: 'for' });
   kind('HTMLOutputElement', 'output', { get value() { return this.textContent; }, set value(v) { this.textContent = v; } });
@@ -569,7 +577,7 @@
   // A press, as the user or a script makes it: what the element does by itself follows
   // unless a script says no.
   const press = (el, how) => {
-    const field = el.closest ? el.closest('input,button,a[href],label,summary,select') : null;
+    const field = el.closest ? el.closest('input,button,a[href],label,summary,select,option') : null;
     let undo = null;
     if (field && field.localName === 'input' && !field.disabled && isTick(field)) {
       const was = field.checked;
@@ -583,6 +591,16 @@
       return;
     }
     if (!field || field.disabled) return;
+    if (field.localName === 'option') {
+      const s = field.closest('select');
+      if (!s || s.disabled || !(s.multiple || s.size > 1) || field.closest('optgroup[disabled]')) return;
+      if (s.multiple) field.selected = !field.selected;
+      else if (field.selected) return;
+      else field.selected = true;
+      s.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      return;
+    }
     if (undo) {
       field.dispatchEvent(new Event('input', { bubbles: true }));
       field.dispatchEvent(new Event('change', { bubbles: true }));

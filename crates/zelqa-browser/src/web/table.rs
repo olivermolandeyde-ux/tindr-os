@@ -129,6 +129,53 @@ fn gather<'b>(b: &'b Bx, out: &mut Vec<Row<'b>>, covered: &mut Vec<u16>, depth: 
     }
 }
 
+/// `room` in parts as large beside each other as `sizes` are, or even when those are none.
+fn part_out(room: i32, sizes: impl Iterator<Item = i32>) -> Vec<i32> {
+    let sizes: Vec<i64> = sizes.map(|s| i64::from(s.max(0))).collect();
+    let (sum, count) = (sizes.iter().sum::<i64>(), sizes.len() as i64);
+    let (mut before, mut given) = (0, 0);
+    let ends = sizes.iter().map(|size| {
+        before += if sum > 0 { *size } else { 1 };
+        let end = i64::from(room) * before / sum.max(if sum > 0 { 1 } else { count }).max(1);
+        end as i32 - core::mem::replace(&mut given, end as i32)
+    });
+    ends.collect()
+}
+
+/// How wide a table must be for the columns that ask for a share of it to have the most
+/// they want, and for the others to have that in the rest.
+pub fn wide_for_shares(rows: &[Row<'_>], said: &[Len], columns: &[(i32, i32)]) -> i32 {
+    let mut shares = alloc::vec![0.0f32; columns.len()];
+    let share = |len: &Len| match len {
+        Len::Sum(_, share) => share.max(0.0),
+        _ => 0.0,
+    };
+    for (own, said) in shares.iter_mut().zip(said) {
+        *own = share(said);
+    }
+    for (cell, at) in rows.iter().flat_map(|r| &r.cells) {
+        if cell.span.0 == 1
+            && let Some(own) = shares.get_mut(*at)
+        {
+            *own = own.max(share(&cell.look.width));
+        }
+    }
+    let sum: f32 = shares.iter().sum();
+    if sum <= 0.0 {
+        return 0;
+    }
+    const MOST_WIDE: f32 = (1 << 26) as f32;
+    let own = columns.iter().zip(&shares).filter(|(_, s)| **s > 0.0);
+    let own = own.map(|(c, s)| c.1 as f32 * 100.0 / s).fold(0.0, f32::max);
+    let rest = columns.iter().zip(&shares).filter(|(_, s)| **s <= 0.0);
+    let rest = rest.map(|(c, _)| c.1).sum::<i32>() as f32;
+    let beside = match rest > 0.0 {
+        true => rest * 100.0 / (100.0 - sum).max(0.001),
+        false => 0.0,
+    };
+    own.max(beside).min(MOST_WIDE) as i32
+}
+
 /// The least and the most width of each column.
 #[inline(never)]
 pub fn columns_of(
@@ -174,14 +221,24 @@ pub fn columns_of(
         let sum = part.iter().fold((0, 0), |s, c| (s.0 + c.0, s.1 + c.1));
         // The room between them is theirs too.
         let gaps = between * (count - 1);
-        let lacks = (
-            (wants.0 - gaps - sum.0).max(0),
-            (wants.1 - gaps - sum.1).max(0),
-        );
-        for (n, column) in part.iter_mut().enumerate() {
-            let rest = |v: i32| v / count + i32::from((n as i32) < v % count);
-            column.0 += rest(lacks.0);
-            column.1 = (column.1 + rest(lacks.1)).max(column.0);
+        let (least, most) = (wants.0 - gaps, wants.1 - gaps);
+        if least > sum.0 {
+            // Each grows toward the most it wants, and then all by how much that is.
+            let open = sum.1 - sum.0;
+            if least <= sum.1 && open > 0 {
+                let more = part_out(least - sum.0, part.iter().map(|c| c.1 - c.0));
+                part.iter_mut().zip(more).for_each(|(c, v)| c.0 += v);
+            } else {
+                let more = part_out(least - sum.1, part.iter().map(|c| c.1));
+                part.iter_mut().zip(more).for_each(|(c, v)| c.0 = c.1 + v);
+            }
+        }
+        if most > sum.1 {
+            let more = part_out(most - sum.1, part.iter().map(|c| c.1));
+            part.iter_mut().zip(more).for_each(|(c, v)| c.1 += v);
+        }
+        for column in part.iter_mut() {
+            column.1 = column.1.max(column.0);
         }
     }
     columns
@@ -263,10 +320,20 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     } else if asked.iter().any(Option::is_some) {
         let mut wide: Vec<i32> = columns.iter().map(|c| c.0).collect();
         let mut left = room - low;
-        for (own, want) in wide.iter_mut().zip(&asked) {
-            let more = (want.unwrap_or(*own) - *own).clamp(0, left);
-            *own += more;
-            left -= more;
+        // Those that ask for more than there is share it by how much they ask for.
+        let more: Vec<i32> = wide
+            .iter()
+            .zip(&asked)
+            .map(|(own, want)| (want.unwrap_or(*own) - own).max(0))
+            .collect();
+        let sum = more.iter().sum::<i32>();
+        let parts = match sum > left {
+            true => part_out(left, more.iter().copied()),
+            false => more,
+        };
+        for (own, part) in wide.iter_mut().zip(parts) {
+            *own += part;
+            left -= part;
         }
         for (n, own) in wide.iter_mut().enumerate() {
             if asked[n].is_none() {

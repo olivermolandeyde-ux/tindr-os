@@ -257,3 +257,6 @@ kommandokøen, så vi kan snakke tilbake.
 - Ny HTML-leser etter standarden: 1830 av 1831 offisielle prøver.
 - Eldre sider i japanske, kinesiske, koreanske, russiske og andre tegnsett kan leses.
 - Hele testsettet (133 på Intel, 135 på ARM) grønt på det som var klart ved midnatt.
+- Alle 421 sidemalene: 93 % av elementene står rett, 329 sider er helt like Chromium.
+- Lister der man kan velge flere, filfelt, ruby, laget fet skrift, bilder i `<object>`.
+- Skript kan bygge innholdet i tomme rammer (`iframe` uten adresse), og det vises.

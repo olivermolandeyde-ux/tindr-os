@@ -1018,7 +1018,17 @@ fn hints(el: &Element, look: &mut Look) {
     };
     if matches!(
         el.tag.as_str(),
-        "img" | "svg" | "table" | "td" | "th" | "video" | "iframe" | "col" | "hr"
+        "img"
+            | "svg"
+            | "table"
+            | "td"
+            | "th"
+            | "video"
+            | "iframe"
+            | "col"
+            | "hr"
+            | "object"
+            | "embed"
     ) {
         if let Some(w) = pixels("width") {
             look.width = w;

@@ -328,15 +328,45 @@ impl Fields {
         }
     }
 
+    /// Whether the choice at `option` of the `<select>` at `at` is taken.
+    pub fn is_taken(&self, dom: &Dom<'_>, at: usize, option: usize) -> bool {
+        let n = || options(dom, at).iter().position(|&o| o == option);
+        if dom.nodes[at].el.attr("multiple").is_none() {
+            return self.choice(dom, at) == n();
+        }
+        if let Some(&on) = self.ticked.get(&option) {
+            return on;
+        }
+        match self.chosen.get(&at) {
+            Some(&chosen) => Some(chosen) == n(),
+            None => dom.nodes[option].el.attr("selected").is_some(),
+        }
+    }
+
+    /// A press on the choice at `option` of a list: where several may be taken it is taken
+    /// with the others, or let go of.
+    pub fn press_option(&mut self, dom: &Dom<'_>, option: usize) {
+        let Some(at) = list_of(dom, option).filter(|_| usable(dom, option)) else {
+            return;
+        };
+        if dom.nodes[at].el.attr("multiple").is_some() {
+            let on = self.is_taken(dom, at, option);
+            self.ticked.insert(option, !on);
+        } else if let Some(n) = options(dom, at).iter().position(|&o| o == option) {
+            self.chosen.insert(at, n);
+        }
+    }
+
     /// The values the `<select>` at `at` sends.
     fn taken(&self, dom: &Dom<'_>, at: usize) -> Vec<String> {
         let all = options(dom, at);
         let many = dom.nodes[at].el.attr("multiple").is_some();
-        let taken: Vec<usize> = if many && !self.chosen.contains_key(&at) {
-            let said = |o: &usize| dom.nodes[*o].el.attr("selected").is_some();
-            all.into_iter().filter(said).collect()
-        } else {
-            self.choice(dom, at).map(|n| all[n]).into_iter().collect()
+        let taken: Vec<usize> = match many {
+            true => {
+                let is = |o: &usize| self.is_taken(dom, at, *o);
+                all.into_iter().filter(is).collect()
+            }
+            false => self.choice(dom, at).map(|n| all[n]).into_iter().collect(),
         };
         let taken = taken.into_iter().filter(|&o| usable(dom, o));
         taken.map(|o| value_of(dom, o)).collect()
@@ -362,10 +392,9 @@ impl Fields {
                 }
                 Some(Control::Choice) => {
                     let all = options(dom, at);
-                    let many = el.attr("multiple").is_some() && !self.chosen.contains_key(&at);
-                    if many {
-                        let said = |o: &usize| dom.nodes[*o].el.attr("selected").is_some();
-                        ticked.extend(all.into_iter().filter(said));
+                    if el.attr("multiple").is_some() {
+                        let is = |o: &usize| self.is_taken(dom, at, *o);
+                        ticked.extend(all.into_iter().filter(is));
                     } else if let Some(n) = self.choice(dom, at) {
                         ticked.insert(all[n]);
                         if value_of(dom, all[n]).is_empty() {
@@ -579,6 +608,34 @@ fn in_a(dom: &Dom<'_>, at: usize, tag: &str) -> bool {
         up = dom.nodes[p].parent;
     }
     false
+}
+
+/// Whether it is a `<select>` that shows several of its choices at once.
+pub fn is_list(el: &Element) -> bool {
+    el.tag == "select" && (el.attr("multiple").is_some() || said_rows(el).is_some_and(|n| n > 1))
+}
+
+fn said_rows(el: &Element) -> Option<usize> {
+    let said = el.attr("size")?.trim().parse::<usize>().ok()?;
+    (said > 0).then_some(said.min(1000))
+}
+
+/// How many of its choices such a one shows.
+pub fn rows(el: &Element) -> usize {
+    said_rows(el).unwrap_or(4)
+}
+
+/// The `<select>` that shows the choice at `option` on a line of its own.
+pub fn list_of(dom: &Dom<'_>, option: usize) -> Option<usize> {
+    let node = dom.nodes.get(option).filter(|n| n.el.tag == "option")?;
+    let mut up = node.parent;
+    while let Some(at) = up {
+        if dom.nodes[at].el.tag == "select" {
+            return Some(at).filter(|&s| is_list(dom.nodes[s].el));
+        }
+        up = dom.nodes[at].parent;
+    }
+    None
 }
 
 /// The `<option>`s of the `<select>` at `at`.

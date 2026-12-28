@@ -1171,7 +1171,9 @@ impl Page {
             None => zelqa_browser::web::out::drawn_file(file),
         });
         self.came.set(true);
-        self.pictures.take(source, picture)
+        // One that did not come changes the page too: its name is shown.
+        self.pictures.take(source, picture);
+        true
     }
 
     /// The file a `blob:` address of its scripts stands for.
@@ -1410,7 +1412,7 @@ impl Page {
         let doc = self.doc();
         let dom = Dom::new(&doc.root);
         let el = dom.nodes.get(at)?.el;
-        let one = fields::control(el) == Some(Control::Choice) && el.attr("multiple").is_none();
+        let one = fields::control(el) == Some(Control::Choice) && !fields::is_list(el);
         if !one || fields::disabled(&dom, at) {
             return None;
         }
@@ -1570,6 +1572,10 @@ impl Page {
         let dom = Dom::new(&doc.root);
         if at >= dom.nodes.len() || fields::disabled(&dom, at) {
             return Did::Nothing;
+        }
+        if fields::list_of(&dom, at).is_some() {
+            self.fields.borrow_mut().press_option(&dom, at);
+            return self.changed();
         }
         let kind = fields::control(dom.nodes[at].el);
         if matches!(kind, Some(Control::Line(_) | Control::Area)) {
@@ -2122,8 +2128,8 @@ fn drop_what_is_not_shown(el: &mut Element) {
             return true;
         };
         // What is hidden but holds fields is kept, for those are sent; the style hides it.
-        let hidden = matches!(inner.tag.as_str(), "template" | "object")
-            || (inner.attr("hidden").is_some() && !holds_fields(inner));
+        let hidden =
+            inner.tag == "template" || (inner.attr("hidden").is_some() && !holds_fields(inner));
         if !hidden {
             drop_what_is_not_shown(inner);
         }

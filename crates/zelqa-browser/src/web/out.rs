@@ -253,7 +253,9 @@ impl<'a> Painter<'a> {
                 self.layout.waiting.push((rect.y, source.to_string()));
             }
         }
-        if (!matches!(el.tag.as_str(), "img" | "canvas" | "video") && drawing.is_none())
+        if (!matches!(el.tag.as_str(), "img" | "canvas" | "video")
+            && !super::pictures::is_pictured(el)
+            && drawing.is_none())
             || inside.fade <= 0.0
         {
             return;
@@ -756,8 +758,15 @@ impl<'a> Painter<'a> {
 
     /// A field that can be used, at `rect`.
     fn pressable(&mut self, at: usize, rect: PxRect, cut: PxRect) {
-        let Some(kind) = fields::control(self.dom.nodes[at].el) else {
-            return;
+        let el = self.dom.nodes[at].el;
+        let kind = match fields::control(el) {
+            // Its choices are pressed, one by one.
+            _ if fields::is_list(el) => return,
+            Some(kind) => kind,
+            None => match fields::list_of(self.dom, at) {
+                Some(list) if !fields::disabled(self.dom, list) => Control::Plain,
+                _ => return,
+            },
         };
         let rect = cross(rect, cut);
         let full = self.layout.interactive.len() >= MAX_INTERACTIVE;
@@ -941,7 +950,9 @@ impl<'a> Painter<'a> {
                     fill(self, r, 0, white);
                 }
             }
-            Some(Control::Choice) if rect.w >= 16 && !look_is_bare => {
+            Some(Control::Choice)
+                if rect.w >= 16 && !look_is_bare && !fields::is_list(self.dom.nodes[at].el) =>
+            {
                 let (x, y) = (rect.x + rect.w - 13, rect.y + rect.h / 2 - 2);
                 for row in 0..4 {
                     let r = PxRect::new(x + row, y + row, 8 - 2 * row, 1);
@@ -1033,7 +1044,7 @@ impl<'a> Painter<'a> {
         self.own(frag, inside, linked, &mut late, Part::All);
         let opened = self.opened.take();
         let ground = core::mem::replace(&mut self.ground, before);
-        late.sort_by_key(|l| (l.0, l.1.at.unwrap_or(usize::MAX)));
+        late.sort_by_key(|l| (l.0, l.1.order));
         let over = late.split_off(late.partition_point(|l| l.0 < 0));
         for (_, frag, inside) in over {
             self.stack(frag, inside, linked, Some(&mut late));

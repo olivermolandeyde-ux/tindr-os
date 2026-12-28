@@ -427,7 +427,8 @@ impl Lettering {
         })?;
         let (low, high) = font.weights().unwrap_or((400, 400));
         let weight = self.0.weight.clamp(low, high);
-        let face = Rc::new(Face::new(font, weight, self.0.leans));
+        let thick = self.0.weight >= 600 && high < 600;
+        let face = Rc::new(Face::new(font, weight, self.0.leans).thickened(thick));
         world.faces.borrow_mut().insert(file, face.clone());
         Some(face)
     }
@@ -442,6 +443,16 @@ impl Lettering {
         for_space.find_map(|p| self.0.fonts.get(&p.rule.name())?.tall())
     }
 
+    /// How wide its letters are, in the same way: see
+    /// [`Font::broad`](zelqa_woff::Font::broad).
+    pub fn broad(&self) -> Option<[f32; 2]> {
+        if self.0.world.is_some() {
+            return None;
+        }
+        let mut for_space = self.0.parts.iter().filter(|p| p.rule.covers(' '));
+        for_space.find_map(|p| self.0.fonts.get(&p.rule.name())?.broad())
+    }
+
     fn face(&self, c: char) -> Option<Rc<Face>> {
         if let Some(world) = &self.0.world {
             return self.far_face(world, c);
@@ -453,7 +464,10 @@ impl Lettering {
                 let font = self.0.fonts.get(&part.rule.name())?;
                 let (low, high) = font.weights().unwrap_or(part.rule.weights);
                 let weight = self.0.weight.clamp(low, high);
-                *held = Some(Rc::new(Face::new(font, weight, self.0.leans)));
+                let thick = self.0.weight >= 600 && part.rule.weights.1 < 600;
+                *held = Some(Rc::new(
+                    Face::new(font, weight, self.0.leans).thickened(thick),
+                ));
             }
             held.clone().filter(|f| f.has_glyph(c))
         })

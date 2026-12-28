@@ -4826,7 +4826,8 @@ fn a_long_page_scrolls_and_the_keyboard_goes_through_its_links() {
         .pages
         .insert("http://fjell.no/lang".into(), (200, body));
     visit(&mut b, "http://fjell.no/lang");
-    assert!(page_text(&b).contains("[Et fjell]"));
+    settle(&mut b);
+    assert!(page_text(&b).contains("Et fjell"));
     let r = b.app.layout.rects[b.first(Kind::Web)];
     // Only the page: the rest of the window shows where the keyboard is.
     let paper = |b: &mut Bench| {
@@ -4933,7 +4934,7 @@ fn links_that_lead_nowhere_here_say_so_and_names_on_the_page_are_found() {
          <h2 id=ned>Her nede</h2>{filler}"
     ));
     assert!(
-        page_text(&b).contains("[bilde]"),
+        page_text(&b).contains("bilde"),
         "a picture link can be clicked"
     );
     follow(&mut b, "mailto:a@b.no");
@@ -6534,15 +6535,15 @@ fn a_page_fetches_its_pictures_and_shows_them() {
     };
     b.machine.0.borrow_mut().slow = "https://fjell.no/rot/r.png".into();
     visit(&mut b, "https://fjell.no/rot/side");
-    // Until it comes, what the page calls it.
-    assert!(page_text(&b).contains("[rodt]"));
+    // Until it is known not to come, nothing stands in its place.
+    assert!(!page_text(&b).contains("rodt"));
     assert!(shown(&b).is_empty());
     b.machine.0.borrow_mut().slow.clear();
     settle(&mut b);
     assert_eq!(shown(&b), [(40, 20, 40, 20, 0xffff_0000)]);
     let text = page_text(&b);
     assert!(
-        !text.contains("rodt") && text.contains("[borte]") && text.contains("[skrot]"),
+        !text.contains("rodt") && text.contains("borte") && text.contains("skrot"),
         "{text}"
     );
     let asked = b.machine.0.borrow().fetches.clone();
@@ -8681,4 +8682,70 @@ fn what_is_written_on_the_start_page_is_an_address() {
     b.key(Key::Enter);
     settle(&mut b);
     assert!(page_text(&b).contains("Blåbærturen"));
+}
+
+/// Small pages with what Chromium says of them beside them: where each element is, to a
+/// pixel. The files are made with the letters of `assets/fonts/inter`, so that words are as
+/// wide in both.
+#[test]
+fn elements_stand_where_other_browsers_have_them() {
+    const LOOK: &str = "<style>@font-face{font-family:T;src:url(/T.otf)}*{font-family:T!important}</style>\
+        <script>addEventListener('load',()=>setTimeout(()=>{const go=(e,p)=>{const r=e.getBoundingClientRect();\
+        console.log([p,e.localName,r.x+scrollX,r.y+scrollY,r.width,r.height].join(' '));\
+        if(e.localName=='svg'||e.localName=='select')return;let n=0;for(const k of e.children)go(k,p+'.'+n++)};\
+        go(document.body,'b');console.log('OVER')},700))</script>";
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/places");
+    let font = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/inter/Inter-Regular.otf"
+    );
+    let font = std::fs::read(font).unwrap();
+    let mut wrong = Vec::new();
+    let mut seen = 0;
+    for name in [
+        "fields", "tables", "lines", "lists", "items", "marks", "ruby",
+    ] {
+        let page = std::fs::read_to_string(std::format!("{folder}/{name}.html")).unwrap();
+        let said = std::fs::read_to_string(std::format!("{folder}/{name}.txt")).unwrap();
+        let page = std::format!("{page}{LOOK}");
+        let mut lines: Vec<String> = Vec::new();
+        let mut probe = crate::Probe::new(&page, "http://x.test/side", (1280, 800));
+        probe.run(
+            6000.0,
+            &mut |ask| {
+                if let Some(name) = ask.url.strip_prefix("skrift:") {
+                    let world = concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../assets/fonts/noto-world/"
+                    );
+                    let file = std::fs::read(std::format!("{world}{name}")).ok()?;
+                    return Some((200, Vec::new(), file));
+                }
+                match ask.url.ends_with("/T.otf") {
+                    true => Some((200, Vec::new(), font.clone())),
+                    false => Some((404, Vec::new(), Vec::new())),
+                }
+            },
+            &mut |_, line| {
+                lines.push(line.to_string());
+                line == "OVER"
+            },
+        );
+        for row in said.lines().filter(|r| !r.starts_with('#')) {
+            let parts = |row: &str| -> Vec<f32> {
+                let all = row.split(' ').skip(2);
+                all.filter_map(|v| v.parse().ok()).collect()
+            };
+            let path = row.split(' ').next().unwrap();
+            let own = lines.iter().find(|l| l.split(' ').next() == Some(path));
+            let own = own.map_or(Vec::new(), |l| parts(l));
+            let near = |(a, b): (&f32, &f32)| (a - b).abs() <= 1.1;
+            seen += 1;
+            if own.len() != 4 || !parts(row).iter().zip(&own).all(near) {
+                wrong.push(std::format!("{name}: {row} | {own:?}"));
+            }
+        }
+    }
+    assert!(seen > 250, "{seen}");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

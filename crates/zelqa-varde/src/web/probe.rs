@@ -333,6 +333,38 @@ mod tests {
     }
 
     #[test]
+    fn what_scripts_put_in_an_empty_frame_is_seen_there() {
+        let page = "<!doctype html><style>body{margin:0}iframe{display:block;border:0;width:100px;height:60px}</style>\
+            <iframe id=f></iframe><iframe id=g src=about:blank></iframe><iframe id=h src=https://b.no/x></iframe><script>\
+            const {log}=console,d=f.contentDocument;d.body.style.cssText='margin:0;background:#f00';\
+            d.body.appendChild(document.createElement('p')).id='p';\
+            const w=g.contentWindow;w.document.open();w.document.write('<body style=\"margin:0;');\
+            w.document.write('background:#00f\"><b id=x>b</b>');w.document.close();w.own=1;\
+            log(d.getElementById('p').localName,w.document.getElementById('x').textContent,typeof w.Array,window.own,\
+            w.parent===window,d.defaultView===f.contentWindow,w.frameElement===g,h.contentDocument);\
+            const made=document.createElement('iframe');log(made.contentWindow,made.contentDocument)</script>";
+        let mut probe = Probe::new(page, "https://a.no/", (200, 200));
+        let mut said = Vec::new();
+        probe.run(
+            500.0,
+            &mut |_| Some((200, Vec::new(), Vec::new())),
+            &mut |_, line| {
+                said.push(line.to_string());
+                false
+            },
+        );
+        assert_eq!(
+            said,
+            ["p b function undefined true true true null", "null null"]
+        );
+        let mut px = alloc::vec![0u32; 200 * 200];
+        let mut canvas = Canvas::new(&mut px, 200, 200).expect("a canvas");
+        probe.draw(&mut canvas);
+        assert_eq!(px[50 * 200 + 80] & 0xff_ffff, 0xff_0000);
+        assert_eq!(px[110 * 200 + 80] & 0xff_ffff, 0x00_00ff);
+    }
+
+    #[test]
     fn a_page_in_a_page_is_shown_pressed_and_spoken_to() {
         let outer = "<style>body{margin:0}iframe{display:block;border:0;width:100px;height:60px}</style>\
             <iframe id=f src=https://b.no/x></iframe><iframe id=g srcdoc='<body style=background:#0f0>'></iframe><script>\

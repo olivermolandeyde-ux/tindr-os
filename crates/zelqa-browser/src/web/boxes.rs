@@ -15,8 +15,8 @@ use super::drawing;
 use super::fields::{self, Control, Fields};
 use super::letters::{Fonts, Lettering};
 use super::look::{
-    Counts, Display, EVEN, Hang, INTER, Letters, LineHeight, Look, Piece, SERIF, Sign, Spaces,
-    Window, family, looked,
+    Across, Counts, Display, EVEN, Hang, INTER, Letters, LineHeight, Look, Piece, Position, SERIF,
+    Sign, Spaces, Window, family, looked,
 };
 use super::pictures::{Pictures, said_wide, source, waits};
 use super::sheet::{Beside, Decl, Holding, Sheets, valid_declarations};
@@ -59,6 +59,8 @@ pub struct Bx {
     pub kids: Vec<Bx>,
     /// The element, and the link it stands in, by their place in the page.
     pub at: Option<usize>,
+    /// For what is drawn beside an element: between which elements it stands.
+    pub beside: usize,
     pub link: Option<usize>,
     /// What stands before an item of a list.
     pub sign: Option<String>,
@@ -89,6 +91,7 @@ impl Bx {
             kind,
             kids,
             at: None,
+            beside: usize::MAX,
             link,
             sign: None,
             span: (1, 1),
@@ -167,14 +170,14 @@ dd { margin-inline-start: 40px }
 h1 { font-size: 2em; margin: .67em 0; font-weight: bold } h2 { font-size: 1.5em; margin: .83em 0; font-weight: bold }
 h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold } h4 { margin: 1.33em 0; font-weight: bold }
 h5 { font-size: .83em; margin: 1.67em 0; font-weight: bold } h6 { font-size: .67em; margin: 2.33em 0; font-weight: bold }
-hr { border: 1px inset #808080; margin: .5em auto; color: #808080 } hr[noshade] { border-style: solid }
+hr { overflow: hidden; border: 1px inset #808080; margin: .5em auto; color: #808080 } hr[noshade] { border-style: solid }
 marquee { display: inline-block; width: 100%; overflow: hidden }
 b, strong { font-weight: bold } i, em, cite, dfn, var, address { font-style: italic }
 u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }
 a[href] { color: #1a56c4; text-decoration: underline }
 code, kbd, samp, tt, pre, xmp, listing, plaintext { font-family: monospace }
 pre, xmp, listing, plaintext { white-space: pre }
-small { font-size: .83em } big { font-size: 1.2em }
+small { font-size: .83em } rt { font-size: 50%; line-height: normal } rp { display: none } big { font-size: 1.2em }
 sub { vertical-align: sub; font-size: .8333em } sup { vertical-align: super; font-size: .8333em }
 center { text-align: center } center table, div[align=center] table, td[align=center] table { text-align: start }
 center > table, center > div, div[align=center] > table, div[align=center] > div,
@@ -399,7 +402,18 @@ impl Maker<'_> {
             ));
             return;
         }
-        if matches!(el.tag.as_str(), "img" | "canvas" | "iframe" | "video") {
+        // One whose picture does not come has something else in it to be seen.
+        let pictured = super::pictures::is_pictured(el) && {
+            let window = (self.window.wide, self.window.high);
+            let from = source(el, window);
+            from.is_some_and(|s| !matches!(self.pictures.is_here(s), Some(None)))
+        };
+        if pictured
+            || matches!(
+                el.tag.as_str(),
+                "img" | "canvas" | "iframe" | "video" | "embed"
+            )
+        {
             self.picture(at, look, link, out);
             return;
         }
@@ -414,6 +428,14 @@ impl Maker<'_> {
             if said.any(|d| d.name.starts_with("background") || d.name.starts_with("border")) {
                 Rc::make_mut(&mut look).bare = true;
             }
+        }
+        if el.tag == "ruby" && look.display == Display::Inline {
+            self.ruby(at, &look, link, out);
+            return;
+        }
+        if fields::is_list(el) {
+            self.list(at, look, out);
+            return;
         }
         if let Some(kind) = fields::control(el).filter(|_| el.tag != "button") {
             self.control(at, kind, look, link, out);
@@ -443,7 +465,18 @@ impl Maker<'_> {
         if look.item {
             sign = self.sign(at, &look);
             if let Some(own) = sign.take_if(|_| look.sign_inside) {
-                kids.push(self.words(&format!("{own} "), &child_of(&look), link));
+                let plain = look.sign_said.is_none() && own == "•";
+                match plain {
+                    // As far from the words as in other browsers.
+                    true => {
+                        let mut mark = look.child();
+                        let wide = wide("• ", &mark) as f32 / FP as f32;
+                        mark.margin[1] = Len::px((look.px * 1.375 - wide).max(0.0));
+                        let words = self.words("• ", &child_of(&look), link);
+                        kids.push(Bx::new(Rc::new(mark), Kind::Box, Vec::from([words]), link));
+                    }
+                    false => kids.push(self.words(&format!("{own} "), &child_of(&look), link)),
+                }
             }
         }
         self.drawn(at, &look, Beside::Before, link, &mut kids);
@@ -542,11 +575,13 @@ impl Maker<'_> {
         let set = from.filter(|_| from != el.attr("src") && !later);
         let said_wide = set.and_then(|_| said_wide(el, window));
         let own = Rc::make_mut(&mut look);
-        if own.display == Display::Inline {
+        let in_line = own.display == Display::Inline;
+        if in_line {
             own.display = Display::InlineBlock;
         }
         let mut kids = Vec::new();
-        if el.tag != "img" {
+        let pictured = el.tag == "img" || super::pictures::is_pictured(el);
+        if !pictured {
             // As large as it says, or as they are; its shape is its own.
             let said = |name: &str, or: f32| {
                 // Whatever stands after the number says nothing.
@@ -611,17 +646,36 @@ impl Maker<'_> {
                 if name.trim().is_empty() && link.is_some() && !mute {
                     name = el.attr("title").unwrap_or("bilde").to_string();
                 }
-                if name.trim().is_empty() && own.width.is_auto() && own.height.is_auto() {
-                    return;
-                }
+                // While it is on its way nothing stands in its place; when it does not
+                // come its name does, after a sign that something is missing.
+                let gone = from.is_some_and(|s| matches!(self.pictures.is_here(s), Some(None)));
+                let sizeless = own.width.is_auto() && own.height.is_auto();
                 own.ratio = own.ratio.or(shape);
                 // What it is called is kept inside a box that has a size of its own.
                 if !own.width.is_auto() && (!own.height.is_auto() || own.ratio.is_some()) {
                     own.cut = true;
                 }
-                if !name.trim().is_empty() {
-                    let said = format!("[{}]", name.trim());
-                    kids.push(self.words(&said, &child_of(own), link));
+                let inner = child_of(own);
+                let quiet = name.trim().is_empty();
+                if gone && !mute && el.tag == "img" && !(quiet && el.attr("alt") == Some("")) {
+                    kids.push(missing(&inner));
+                }
+                if !quiet && (gone || link.is_some()) {
+                    kids.push(self.words(name.trim(), &inner, link));
+                }
+                // One in a line with a name is no more than its words then.
+                if in_line && gone && !quiet && el.tag == "img" {
+                    own.display = Display::Inline;
+                    let mut made = finished(look, kids, link);
+                    made.at = Some(at);
+                    out.push(made);
+                    return;
+                }
+                if kids.is_empty() && sizeless {
+                    (own.width, own.height) = (Len::ZERO, Len::ZERO);
+                } else if quiet && sizeless && kids.len() == 1 {
+                    (own.width, own.height) = (Len::px(16.0), Len::px(16.0));
+                    own.cut = true;
                 }
             }
         }
@@ -706,7 +760,10 @@ impl Maker<'_> {
         }
         // An area stands in a line by its foot, as one with more in it than is seen would
         // else be placed by words that are not.
-        own.control = !matches!(kind, Control::Tick | Control::Radio | Control::Area);
+        own.control = !matches!(
+            kind,
+            Control::Tick | Control::Radio | Control::Area | Control::Slide
+        );
         let edge = |own: &Look, n: usize| own.padding[n].size(None).unwrap_or(0) + own.border[n];
         let is_file = el.tag == "input" && fields::kind_of(el) == "file";
         let down = if own.border_box {
@@ -723,7 +780,28 @@ impl Maker<'_> {
             let v = el.attr(name).and_then(|v| v.trim().parse::<f32>().ok());
             v.filter(|v| *v >= 1.0).unwrap_or(or).min(200.0)
         };
-        let mut line = own.line_height().max(1);
+        // It stands on the line by its own foot, not by the room under it.
+        if kind == Control::Slide {
+            own.raised -= own.margin[2].size(None).unwrap_or(0);
+        }
+        let mut line = own.line_exact().max(1.0);
+        // Room for so many letters of middling width, and the last may be the widest.
+        let [middling, widest] = own
+            .own
+            .as_ref()
+            .and_then(super::letters::Lettering::broad)
+            .unwrap_or(match own.family {
+                Family::Serif => [0.401, 2.6],
+                Family::Mono => [0.6, 0.6],
+                // The sizes fields have in other browsers, whatever letters stand in them.
+                _ => [0.441, 2.665],
+            })
+            .map(|w| w * own.px);
+        let middling = middling.max(super::value::round(middling) as f32);
+        let holds = |letters: f32| {
+            let last = (super::value::round(widest) as f32 - middling).max(0.0);
+            super::value::whole(letters * middling + last) as f32
+        };
         let px = own.px;
         let mut kids = Vec::new();
         match kind {
@@ -753,37 +831,39 @@ impl Maker<'_> {
                     1.0
                 };
                 if own.width.is_auto() {
-                    let letters = match kind {
+                    let room = match kind {
                         // One for a day or a time is as wide as what is written in it.
                         Control::Line(_) => Some(match el.attr("type") {
-                            Some("date") => 8.87,
-                            Some("time") => 6.6,
-                            Some("datetime-local") => 14.12,
-                            Some("month") => 10.45,
-                            Some("week") => 9.77,
+                            Some("date") => px * 8.87,
+                            Some("time") => px * 6.6,
+                            Some("datetime-local") => px * 14.12,
+                            Some("month") => px * 10.45,
+                            Some("week") => px * 9.77,
                             // One for numbers has room for the longest there may be.
                             Some("number") if numbers(el).is_some() => {
-                                numbers(el).unwrap_or(0) as f32 * 0.6 + 1.8
+                                holds(numbers(el).unwrap_or(0) as f32) + 15.0
                             }
-                            _ => said("size", 20.0) * 0.6 + 0.675,
+                            _ => holds(said("size", 20.0)),
                         }),
-                        Control::Plain if is_file => Some(21.45),
+                        Control::Plain if is_file => Some(px * 21.45),
                         // With the room a bar to scroll it by takes.
-                        Control::Area => Some(said("cols", 20.0) * 0.6 + 15.0 / px.max(1.0)),
+                        Control::Area => {
+                            Some(super::value::whole(said("cols", 20.0) * middling) as f32 + 15.0)
+                        }
                         _ => None,
                     };
-                    if let Some(ems) = letters {
-                        own.width = Len::px(ems * px + across as f32);
+                    if let Some(room) = room {
+                        own.width = Len::px(room + across as f32);
                     }
                 }
                 // What is written in one line stands in the middle of a high field.
                 if let Some(high) = own.height.size(None)
                     && kind != Control::Area
                 {
-                    line = (high - down).max(1);
+                    line = (high - down).max(1) as f32;
                 }
                 // It is as high as its lines, and what does not fit is scrolled.
-                let high = (line * rows as i32 + down) as f32;
+                let high = line * rows + down as f32;
                 if own.height.is_auto() && kind == Control::Area {
                     own.height = Len::px(high);
                 } else if own.height.is_auto() && own.least[1].size(None).unwrap_or(0) < high as i32
@@ -793,7 +873,7 @@ impl Maker<'_> {
             }
         }
         let mut text = own.child();
-        text.line = LineHeight::Px(line as f32);
+        text.line = LineHeight::Px(line);
         match kind {
             Control::Slide | Control::Colour => {}
             Control::Line(hidden) => {
@@ -858,13 +938,152 @@ impl Maker<'_> {
         // An empty one stands in its line as one with words does.
         if kids.is_empty() && own.control {
             let mut text = own.child();
-            text.line = LineHeight::Px(line as f32);
+            text.line = LineHeight::Px(line);
             kids.push(self.words("\u{a0}", &Rc::new(text), None));
         }
         let mut made = finished(look, kids, link);
         made.at = Some(at);
         // In a column it is stretched across, as one the page gave no width.
         made.natural = unsized_by_page;
+        out.push(made);
+    }
+
+    /// Words with others in small letters over them, which say how they are read: each part
+    /// stands in a box of its own, as wide as the widest of the two.
+    #[inline(never)]
+    fn ruby(&self, at: usize, look: &Rc<Look>, link: Option<usize>, out: &mut Vec<Bx>) {
+        let mut under: Vec<Bx> = Vec::new();
+        let mut all: Vec<Bx> = Vec::new();
+        let inner = self.shared(look.child());
+        for child in &self.dom.nodes[at].children {
+            let kid = match child {
+                Child::Text(text) => {
+                    under.push(self.words(text, &inner, link));
+                    continue;
+                }
+                Child::Element(kid) => *kid,
+            };
+            match self.dom.nodes[kid].el.tag.as_str() {
+                "rp" => {}
+                "rt" | "rtc" => {
+                    let mut over = (*self.look(kid, look, None)).clone();
+                    if over.display == Display::None {
+                        continue;
+                    }
+                    over.display = Display::Block;
+                    over.position = Position::Free;
+                    over.spaces = Spaces::NoWrap;
+                    over.across = Across::Middle;
+                    let text = self.dom.nodes[kid].el.text();
+                    let wide = wide(text.trim(), &over) as f32 / FP as f32;
+                    // Its foot at the head of what it stands over.
+                    let (up, _, _) = look.tall();
+                    let half = (look.line_height() - up - look.tall().1).div_euclid(2);
+                    let top = half - over.line_height() + super::value::floor(up as f32 * 0.2);
+                    over.inset = [Len::px(top as f32), Len::ZERO, Len::Auto, Len::ZERO];
+                    let words = self.words(text.trim(), &child_of(&over), link);
+                    let mut over = finished(Rc::new(over), Vec::from([words]), link);
+                    over.at = Some(kid);
+                    let mut own = look.child();
+                    own.display = Display::InlineBlock;
+                    own.position = Position::Moved;
+                    own.across = Across::Middle;
+                    own.least[0] = Len::px(wide);
+                    let mut kids = core::mem::take(&mut under);
+                    kids.push(over);
+                    all.push(finished(Rc::new(own), kids, link));
+                }
+                _ => self.make(kid, look, link, &mut under),
+            }
+        }
+        all.append(&mut under);
+        let mut made = finished(look.clone(), all, link);
+        made.at = Some(at);
+        out.push(made);
+    }
+
+    /// A `<select>` that shows several of its choices at once, each on a line of its own.
+    #[inline(never)]
+    fn list(&self, at: usize, mut look: Rc<Look>, out: &mut Vec<Bx>) {
+        let own = Rc::make_mut(&mut look);
+        if own.display == Display::Inline {
+            own.display = Display::InlineBlock;
+        }
+        (own.cut, own.scrolls) = (true, [false, true]);
+        // Others in its line stand level with the words at its foot.
+        own.raised -= super::value::round(own.px * 0.3);
+        // The room it has as a choice in one line is for the arrow there.
+        if own.padding == [1.0, 17.0, 1.0, 3.0].map(Len::px) {
+            own.padding = [const { Len::ZERO }; 4];
+        }
+        let edge = |n: usize| own.border[n] as f32 + own.padding[n].size(None).unwrap_or(0) as f32;
+        let edges = match own.border_box {
+            true => (edge(0) + edge(2), edge(1) + edge(3)),
+            false => (0.0, 0.0),
+        };
+        let mut text = own.child();
+        text.spaces = Spaces::NoWrap;
+        text.line = LineHeight::Normal;
+        text.display = Display::Block;
+        let line = text.line_height().max(1) as f32 + 1.0;
+        let rows = fields::rows(self.dom.nodes[at].el);
+        if own.height.is_auto() {
+            own.height = Len::px(rows as f32 * line + edges.0);
+        }
+        let mut kids = Vec::new();
+        let mut widest = 0;
+        let mut row =
+            |maker: &Self, label: &str, mut own: Look, option: Option<usize>, deep: f32| {
+                own.padding = [0.0, 2.0, 1.0, 2.0 + deep].map(Len::px);
+                own.least[1] = Len::px(line - 1.0);
+                let words = maker.words(&unbroken(label), &child_of(&own), None);
+                widest = widest.max(wide(label, &own) + (deep as i32 + 4) * FP);
+                let mut made = finished(Rc::new(own), Vec::from([words]), None);
+                made.at = option;
+                kids.push(made);
+            };
+        for part in self.dom.within(at).take(4000) {
+            let el = self.dom.nodes[part].el;
+            let said = self.look(part, &text, None);
+            if said.display == Display::None {
+                continue;
+            }
+            match el.tag.as_str() {
+                "optgroup" => {
+                    let mut own = text.clone();
+                    (own.bold, own.weight) = (true, 700);
+                    row(self, el.attr("label").unwrap_or(""), own, None, 0.0);
+                }
+                "option" => {
+                    let mut own = (*said).clone();
+                    own.display = Display::Block;
+                    own.spaces = Spaces::NoWrap;
+                    if self.fields.is_taken(self.dom, at, part) {
+                        own.paper = Ink::rgba(0xce, 0xce, 0xce, 255);
+                        own.ink = Ink::rgba(0x10, 0x10, 0x10, 255);
+                        own.blends.clear();
+                    } else if !fields::usable(self.dom, part) {
+                        own.ink = own.ink.faded(0.5);
+                    }
+                    let up = self.dom.nodes[part].parent;
+                    let grouped = up.is_some_and(|u| self.dom.nodes[u].el.tag == "optgroup");
+                    let label = fields::label_of(self.dom, part);
+                    row(
+                        self,
+                        &label,
+                        own,
+                        Some(part),
+                        if grouped { 20.0 } else { 0.0 },
+                    );
+                }
+                _ => {}
+            }
+        }
+        if own.width.is_auto() {
+            own.width = Len::px((widest.min(600 * FP) + FP - 1).div_euclid(FP) as f32 + edges.1);
+        }
+        let mut made = finished(look, kids, None);
+        made.at = Some(at);
         out.push(made);
     }
 
@@ -1088,7 +1307,13 @@ impl Maker<'_> {
             false => Vec::from([self.words(&content, &child_of(&look), link)]),
         };
         // An empty one that is part of a line shows nothing but takes its edges.
-        out.push(finished(look, kids, link));
+        let mut made = finished(look, kids, link);
+        // Before all that is in the element, or after it.
+        made.beside = match beside {
+            Beside::After => 2 * self.dom.nodes[at].end - 1,
+            _ => 2 * at + 1,
+        };
+        out.push(made);
     }
 
     /// Counts what `look` says is to be counted.
@@ -1220,6 +1445,18 @@ fn caret_box(text: &Look) -> Bx {
     look.height = Len::px(text.px);
     look.margin[1] = Len::px(-1.0);
     look.paper = text.ink;
+    Bx::new(Rc::new(look), Kind::Box, Vec::new(), None)
+}
+
+/// The sign before the name of a picture that did not come: an empty frame.
+fn missing(text: &Look) -> Bx {
+    let mut look = text.child();
+    look.display = Display::InlineBlock;
+    (look.width, look.height) = (Len::px(12.0), Len::px(10.0));
+    look.margin = [1.0, 2.0, 1.0, 0.0].map(Len::px);
+    look.border = [1; 4];
+    look.border_ink = [text.ink.faded(0.5); 4];
+    look.radius = look.radius.map(|_| Len::px(2.0));
     Bx::new(Rc::new(look), Kind::Box, Vec::new(), None)
 }
 
