@@ -68,6 +68,11 @@ pub struct Stands {
 pub trait Measure {
     /// Lays out the elements it is given for the window as it is.
     fn places(&self, root: &Element) -> Stands;
+    /// The same for one element by itself, inside those around it. The page still has the
+    /// sheets it had.
+    fn part_places(&self, root: &Element) -> Stands {
+        self.places(root)
+    }
     /// One property of how an element, or a part beside it, looks on this version of the
     /// page, as the standard writes it. `root` makes the page.
     fn style(
@@ -119,6 +124,8 @@ pub struct Page {
     pub observed: bool,
     pub customs: bool,
     pub quiet: bool,
+    /// Shadows that are written out in what is now read are cast.
+    pub shades: bool,
     pub asked: BTreeMap<String, Rc<[Selector]>>,
     pub asks: VecDeque<Ask>,
     pub last_ask: u32,
@@ -217,6 +224,7 @@ impl Page {
             observed: false,
             customs: false,
             quiet: false,
+            shades: false,
             asked: BTreeMap::new(),
             asks: VecDeque::new(),
             last_ask: 0,

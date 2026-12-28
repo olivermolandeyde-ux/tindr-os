@@ -1,0 +1,69 @@
+true | <DIV#host> | open | false | 4 | 90 | true | #document-fragment | 11
+null | null | <BUTTON#k> | true | true | true | false
+["B","#text"] | I | 0 | EM | 2
+<SLOT#s1> | <SLOT#s2> | null | null
+NotSupportedError | Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree.
+NotSupportedError | Failed to execute 'attachShadow' on 'Element': This element does not support attachShadow
+TypeError | Failed to execute 'attachShadow' on 'Element': Failed to read the 'mode' property from 'ShadowRootInit': Required member is undefined.
+closed
+null
+<p id="inner">skrevet</p><slot></slot> | <b id="light">lys</b> | 1 | <SLOT>
+root | one | true | 1 | <SPAN#in> | 3 | -
+root | one | false | 3 | <SPAN#in> | 3 | -
+true | null | 0
+window | one | true | 1 | <DIV#host> | 8 | -
+host | one | true | 2 | <DIV#host> | 8 | -
+root | one | true | 1 | <SPAN#in> | 8 | -
+root | one | false | 3 | <SPAN#in> | 8 | -
+host | one | false | 2 | <DIV#host> | 8 | -
+window | one | false | 3 | <DIV#host> | 8 | -
+true | <DIV#host> | 0
+window | two | true | 1 | <DIV#host> | 8 | -
+host | two | true | 2 | <DIV#host> | 8 | -
+root | two | true | 1 | <SPAN#in> | 8 | -
+host | two | false | 2 | <DIV#host> | 8 | -
+true | <DIV#host> | 0
+window | three | true | 1 | <B#one> | 9 | -
+host | three | true | 1 | <B#one> | 9 | -
+root | three | true | 1 | <B#one> | 9 | -
+slot | three | true | 1 | <B#one> | 9 | -
+slot | three | false | 3 | <B#one> | 9 | -
+root | three | false | 3 | <B#one> | 9 | -
+host | three | false | 3 | <B#one> | 9 | -
+window | three | false | 3 | <B#one> | 9 | -
+true | <B#one> | 0
+window | three | true | 1 | <B#one> | 9 | -
+host | three | true | 1 | <B#one> | 9 | -
+root | three | true | 1 | <B#one> | 9 | -
+slot | three | true | 1 | <B#one> | 9 | -
+true | <B#one> | 0
+window | click | true | 1 | <DIV#host> | 8 | null
+host | click | true | 2 | <DIV#host> | 8 | null
+root | click | true | 1 | <SPAN#in> | 8 | null
+root | click | false | 3 | <SPAN#in> | 8 | null
+host | click | false | 2 | <DIV#host> | 8 | null
+window | click | false | 3 | <DIV#host> | 8 | null
+window | one | true | 1 | <DIV#host> | 8 | <B#light>
+host | one | true | 2 | <DIV#host> | 8 | <B#light>
+root | one | true | 1 | <SPAN#in> | 8 | <B#light>
+root | one | false | 3 | <SPAN#in> | 8 | <B#light>
+host | one | false | 2 | <DIV#host> | 8 | <B#light>
+window | one | false | 3 | <DIV#host> | 8 | <B#light>
+root | one | true | 1 | <SPAN#in> | 3 | <DIV#a>
+root | one | false | 3 | <SPAN#in> | 3 | <DIV#a>
+root | one | true | 1 | <SPAN#in> | 3 | <DIV#host>
+root | one | false | 3 | <SPAN#in> | 3 | <DIV#host>
+SLOT | Q | <SLOT#mid>
+window | click | true | 1 | <Q#q> | 11 | null
+["Q#q","SLOT#mid","SLOT#low","#document-fragment","MY-IN","#document-fragment","MY-DEEP#d","BODY","HTML","#document","w"]
+window | click | false | 3 | <Q#q> | 11 | null
+<MY-DEEP#d> | <INPUT#f> | true
+<BODY>
+2 | 1 | <input id="f"><my-in><slot id="mid"></slot></my-in>
+slotchange | <SLOT#s1> | true | false | 2
+slotchange | <SLOT#s2> | true | false | 1
+slotchange | <SLOT#s1> | true | false | 3
+slotchange | <SLOT#s2> | true | false | 0
+slotchange | <SLOT#s3> | true | false | 1
+slotchange | <SLOT#s1> | true | false | 2
+slutt

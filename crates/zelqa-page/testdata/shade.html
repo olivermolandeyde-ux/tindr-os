@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<meta charset="utf-8"><title>Skygger</title>
+<div id="host"><b id="one">en</b> tekst <i id="two" slot="side">to</i><u id="lost" slot="ingen">borte</u></div>
+<div id="written"><template shadowrootmode="open"><p id="inner">skrevet</p><slot></slot></template><b id="light">lys</b></div>
+<script>
+const say = (...a) => console.log(a.map(v => v === null ? 'null' : v === undefined ? 'undefined' : typeof v === 'string' ? v : v === window ? 'window' : v.nodeType ? '<' + v.nodeName + (v.id ? '#' + v.id : '') + '>' : Array.isArray(v) && v[0] && v[0].nodeType ? v.map(n => n.nodeName).join() : JSON.stringify(v)).join(' | '));
+const $ = s => document.querySelector(s), tried = f => { try { say(f()); } catch (e) { say(e.name, e.message); } };
+const host = $('#host'), root = host.attachShadow({ mode: 'open' });
+root.innerHTML = '<div id=a><slot id=s1></slot></div><div id=b><slot name=side id=s2>ellers</slot><slot name=tom id=s3><em>tomt</em></slot></div><button id=k><span id=in>K</span></button>';
+const at = s => root.querySelector(s);
+say(host.shadowRoot === root, root.host, root.mode, root.delegatesFocus, host.childNodes.length, host.innerHTML.length, root instanceof ShadowRoot, root.nodeName, root.nodeType);
+say($('#k'), document.getElementById('k'), root.getElementById('k'), at('#in').getRootNode() === root, at('#in').getRootNode({ composed: true }) === document, at('#in').isConnected, document.contains(at('#in')));
+say(at('#s1').assignedNodes().map(n => n.nodeName), at('#s2').assignedElements(), at('#s3').assignedNodes().length, at('#s3').assignedNodes({ flatten: true }), at('#s1').assignedNodes({ flatten: true }).length);
+say($('#one').assignedSlot, $('#two').assignedSlot, $('#lost').assignedSlot, host.assignedSlot);
+tried(() => host.attachShadow({ mode: 'open' })); tried(() => document.createElement('input').attachShadow({ mode: 'open' })); tried(() => document.body.attachShadow({})); tried(() => document.createElement('p').attachShadow({ mode: 'closed' }).mode);
+const shut = document.createElement('section'); shut.attachShadow({ mode: 'closed' }); say(shut.shadowRoot);
+const w = $('#written'); say(w.shadowRoot && w.shadowRoot.innerHTML, w.innerHTML, w.children.length, $('#light').assignedSlot);
+const hear = (n, name, types) => { for (const t of types) for (const c of [true, false]) n.addEventListener(t, e => say(name, t, c, e.eventPhase, e.target, e.composedPath().length, e.relatedTarget === undefined ? '-' : e.relatedTarget), c); };
+hear(window, 'window', ['one', 'two', 'three', 'click']); hear(host, 'host', ['one', 'two', 'three', 'click']); hear(root, 'root', ['one', 'two', 'three', 'click']); hear(at('#s1'), 'slot', ['one', 'two', 'three', 'click']);
+const ev = (n, ...a) => { const e = new Event(...a); say(n.dispatchEvent(e), e.target, e.composedPath().length); };
+ev(at('#in'), 'one', { bubbles: true }); ev(at('#in'), 'one', { bubbles: true, composed: true }); ev(at('#in'), 'two', { composed: true }); ev($('#one'), 'three', { bubbles: true }); ev($('#one'), 'three', {});
+at('#in').click();
+for (const [from, to] of [[at('#in'), $('#light')], [at('#in'), at('#a')], [at('#in'), host]]) from.dispatchEvent(new MouseEvent('one', { bubbles: true, composed: true, relatedTarget: to }));
+root.addEventListener('slotchange', e => say('slotchange', e.target, e.bubbles, e.composed, e.target.assignedNodes().length));
+class Deep extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<input id=f><my-in><slot id=mid></slot></my-in>'; } }
+class In extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<slot id=low></slot>'; } }
+customElements.define('my-deep', Deep); customElements.define('my-in', In);
+document.body.insertAdjacentHTML('beforeend', '<my-deep id=d><q id=q>q</q></my-deep>');
+const d = $('#d'), low = d.shadowRoot.querySelector('my-in').shadowRoot.querySelector('slot');
+say(low.assignedNodes(), low.assignedNodes({ flatten: true }), $('#q').assignedSlot);
+$('#q').addEventListener('click', e => say(e.composedPath().map(n => n === window ? 'w' : n.nodeName + (n.id ? '#' + n.id : ''))));
+$('#q').click();
+d.shadowRoot.querySelector('input').focus(); say(document.activeElement, d.shadowRoot.activeElement, d.matches(':focus-within')); d.shadowRoot.querySelector('input').blur(); say(document.activeElement);
+const sheet = new CSSStyleSheet(); sheet.replaceSync('b { color: red }'); d.shadowRoot.adoptedStyleSheets = [sheet]; say(d.shadowRoot.children.length, d.shadowRoot.adoptedStyleSheets.length, d.shadowRoot.innerHTML);
+setTimeout(() => { host.append(document.createElement('s')); $('#two').slot = 'tom'; setTimeout(() => { $('#one').remove(); setTimeout(() => say('slutt'), 20); }, 20); }, 20);
+</script>

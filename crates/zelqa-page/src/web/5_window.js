@@ -308,8 +308,8 @@
     postMessage(v, only) { v = structuredClone(v); if (typeof only === 'object' && only) only = only.targetOrigin; if (only && only !== '*' && only !== '/' && only !== location.origin && new URL(only, here.href).origin !== location.origin) return; setTimeout(() => G.dispatchEvent(new MessageEvent('message', { data: v, origin: location.origin, source: G }))); },
     createImageBitmap: () => Promise.reject(new DOMException('No pictures can be drawn on yet.', 'NotSupportedError')), localStorage: store(true), sessionStorage: store(false),
     Image: making('img', (el, w, h) => { if (w !== undefined) el.width = w; if (h !== undefined) el.height = h; }), Audio: making('audio', (el, src) => { if (src) el.src = src; }),
-    Option: making('option', (el, text = '', value, def) => { el.textContent = text; if (value !== undefined) el.value = value; if (def) el.defaultSelected = true; }),
-    DOMException, EventTarget, Node, CharacterData, Text, Comment, NodeList, HTMLCollection, HTMLFormControlsCollection: HTMLCollection, HTMLOptionsCollection: HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet,
+    Option: making('option', (el, text = '', value, def, on) => { el.textContent = text; if (value !== undefined) el.value = value; if (def) el.defaultSelected = true; if (on) el.selected = true; }),
+    DOMException, EventTarget, Node, CharacterData, Text, Comment, NodeList, HTMLCollection, HTMLFormControlsCollection: HTMLCollection, HTMLOptionsCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet,
     Element, HTMLElement, SVGElement, SVGSVGElement, SVGGraphicsElement: SVGElement, Document, HTMLDocument: Document, DocumentFragment, ShadowRoot, Range, TreeWalker, DOMRect, DOMRectReadOnly: DOMRect, DOMPoint, DOMMatrix, DOMMatrixReadOnly: DOMMatrix, Animation,
     NodeFilter: { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 4294967295, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 },
     MutationObserver, IntersectionObserver, ResizeObserver, PerformanceObserver, URL, webkitURL: URL, URLSearchParams, Location, AbortController, AbortSignal, Headers, Request, Response, TextEncoder, TextDecoder, TextDecoderStream, TextEncoderStream,
@@ -441,7 +441,7 @@
   G.visualViewport = Object.assign(new EventTarget(), { scale: 1, offsetTop: 0, offsetLeft: 0, pageLeft: 0 });
   for (const [name, of] of [['width', 0], ['height', 1], ['pageTop', 2]]) Object.defineProperty(G.visualViewport, name, { get: () => N.view()[of] });
   const called = [
-    EventTarget, Node, Element, HTMLElement, Document, Window, NodeList, SVGElement, SVGSVGElement, DocumentFragment, ShadowRoot, Headers, Request, Response, URL, URLSearchParams, FormData, Blob, File, AbortController, AbortSignal,
+    EventTarget, Node, Element, HTMLElement, Document, Window, NodeList, HTMLCollection, HTMLOptionsCollection, SVGElement, SVGSVGElement, DocumentFragment, ShadowRoot, Headers, Request, Response, URL, URLSearchParams, FormData, Blob, File, AbortController, AbortSignal,
     DOMTokenList, Text, Comment, MutationObserver, IntersectionObserver, ResizeObserver, Navigator, Location, Storage, ...Object.values(dressed), ...Object.values(eventKinds),
   ];
   for (const C of called) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: C.name, configurable: true });

@@ -445,7 +445,19 @@ impl Loader {
             && self.next_ready(at)
         {
             self.first.pop_front();
+            let id = self.element(vm, at);
+            // What comes after it on the page has not been read yet.
+            let to_come = nodes::cut_after(vm, id);
             self.run(vm, at);
+            let new = nodes::put_back(vm, to_come);
+            let next = self
+                .first
+                .front()
+                .map_or(NONE, |&next| self.element(vm, next));
+            if let Err(fault) = nodes::now_read(vm, new, next) {
+                wrong(vm, fault);
+            }
+            jobs(vm);
             return true;
         }
         if self.first.is_empty() {
@@ -528,6 +540,13 @@ impl Loader {
         };
         if let Err(fault) = done {
             wrong(vm, fault);
+        }
+    }
+
+    fn element(&self, vm: &Vm, at: usize) -> Id {
+        match &vm.held[self.all[at].held as usize] {
+            Value::Obj(id) => *id,
+            _ => NONE,
         }
     }
 

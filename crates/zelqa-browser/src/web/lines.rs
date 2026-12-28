@@ -226,6 +226,8 @@ pub struct Lines<'b> {
     ends: Option<&'b Bx>,
     /// The mark of an item stands on the first line, also when nothing else does.
     pub marked: bool,
+    /// Each line says where it is.
+    pub told: bool,
     /// How many lines there are, and whether there were more than may be shown.
     lines: u16,
     pub over: bool,
@@ -256,6 +258,7 @@ impl<'b> Lines<'b> {
             last: None,
             ends: None,
             marked: false,
+            told: false,
             lines: 0,
             over: false,
         };
@@ -877,7 +880,11 @@ impl<'b> Lines<'b> {
         self.marks.append(&mut backs);
         self.marks.append(&mut words);
         if seen {
+            let top = self.y;
             self.y = (self.y + up + down).min(super::flow::FURTHEST);
+            if self.told {
+                self.marks.push(Mark::Line(top, self.y));
+            }
             self.lines += 1;
         }
         let dots = self.look.dotted || (self.look.dots && self.look.cut);
@@ -1172,7 +1179,8 @@ impl Wants {
         (whole(self.least), whole(most))
     }
 
-    pub fn take(&mut self, flow: &mut Flow, kids: &[Bx]) {
+    /// `around` is what they stand in.
+    pub fn take(&mut self, flow: &mut Flow, around: &Look, kids: &[Bx]) {
         for kid in kids {
             if kid.look.is_free() {
                 continue;
@@ -1240,7 +1248,7 @@ impl Wants {
                     );
                     self.piece += left;
                     self.line += left;
-                    self.take(flow, &kid.kids);
+                    self.take(flow, &kid.look, &kid.kids);
                     self.piece += right;
                     self.line += right;
                 }
@@ -1254,8 +1262,13 @@ impl Wants {
                     } else {
                         gap
                     };
-                    self.part();
-                    self.least = self.least.max(parts(least + m));
+                    if around.spaces.holds() {
+                        let own = gap.saturating_add(parts(least + m));
+                        self.piece = self.piece.saturating_add(own);
+                    } else {
+                        self.part();
+                        self.least = self.least.max(parts(least + m));
+                    }
                     self.line = self.line.saturating_add(gap + parts(most + m));
                     self.begun = true;
                 }

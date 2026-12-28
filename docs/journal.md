@@ -3412,3 +3412,18 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
 - Hele QEMU-settet på 245119b: 133 av 133 på x86-64 og 135 av 135 på ARM64.
 - Kjent: `font-synthesis: none` følges ikke, `grid-lanes` finnes ikke, og svært like flytende bokser
   om hverandre kan stå galt.
+
+## 2026-12-28, kveld: Nett, tredje vurdering, webkomponenter
+- **Hele QEMU-settet på 40ee8e3:** 133 av 133 på x86-64 og alle på ARM64. `xtask check` er grønn.
+- **Fersk gransker:** sidene 5, koden 4. Funnene er rettet: `nowrap` rundt knapper og bilder, høyder
+  i prosent i rutenett, `flex-shrink` uten kanter, bokser i spalter, tomme SVG-bilder, `border` på
+  tabeller, valglister fra skript, `ch` og `lh`, firkanter i lister, 30 delte rutenett i hverandre.
+- Granskeren hadde rett i at malingen ikke var prøvd, og at README ikke sa hvordan tilfellene var valgt.
+  Ny prøve: `lines_are_painted_as_in_other_browsers` sammenlikner bilder punkt for punkt.
+  De tilfeldige tilfellene tas nå jevnt, og de 28 som er feil, står med `#`.
+- **Webkomponenter:** stilen inne i et element (`shadow DOM`) gjaldt hele siden. Nå gjelder den bare
+  der. `:host`, `::slotted`, `::part`, hendelser, plasser i plasser og skygger skrevet i siden er med.
+- **Sider leses bit for bit:** et skript ser ikke lenger det som kommer etter det på siden.
+- Skript som setter inn stil og spør med en gang hvordan det ser ut, får rett svar.
+- XPath (`document.evaluate`) er nytt, med 77 svar like Chromium.
+- Plantede feil: stil sluppet ut av skyggen, og `inset` malt som `solid`. Begge ble fanget.

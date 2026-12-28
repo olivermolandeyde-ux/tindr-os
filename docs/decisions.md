@@ -2943,3 +2943,12 @@ Endrede prøver, begge kontrollert mot Chromium:
 ## 2026-12-28: Det lengste noe kan være
 Summer av svært store tall gikk rundt. Én lengde er nå høyst 2^20 punkter, og summer av dem stopper
 på 2^22. Alternativet var 64-biters tall overalt, som ville gjort oppsettet tregere uten nytte.
+
+## Prikker, ringer og firkanter i lister er former (2026-12-28)
+Prøvene `lists_in_lists_have_other_marks` og `the_older_ways_of_tables_and_letters_still_count` krevde at
+prikken var bokstaven «•», og at ringen var 6 punkter. Chromium tegner alle tre som former, 5 punkter
+ved 16 punkters skrift. Vi gjør det samme, for få skrifter har alle tegnene. Prøvene er rettet til det.
+
+## Hva et skript ser av siden (2026-12-28)
+1. Bygge treet bit for bit mens siden leses. 2. Lese alt, og ta bort det som kommer etter et skript mens
+det kjører. Vi valgte 2: skriptet ser det samme, og siden kan vises mens skriptene hentes.

@@ -123,7 +123,11 @@
     get outerHTML() { return N.whole(this); },
     set outerHTML(v) { this.replaceWith(N.read(String(v), this.parentElement)); },
     getHTML() { return this.innerHTML; },
-    setHTMLUnsafe(v) { this.innerHTML = v; },
+    setHTMLUnsafe(v) {
+      N.shades(true);
+      try { this.innerHTML = v; } finally { N.shades(false); }
+      if (this.isConnected) shadesIn(this);
+    },
     insertAdjacentHTML(where, v) { this.insertAdjacentElement(where, N.read(String(v), /^(beforebegin|afterend)$/i.test(where) ? this.parentElement : this)); },
     insertAdjacentText(where, v) { this.insertAdjacentElement(where, N.make(3, String(v))); },
     insertAdjacentElement(where, el) {
@@ -138,16 +142,25 @@
     },
     getElementsByTagNameNS(_, n) { return this.getElementsByTagName(n); },
     webkitMatchesSelector(s) { return made.matches.call(this, s); },
-    attachShadow({ mode = 'open' } = {}) {
+    attachShadow(how) {
+      const failed = "Failed to execute 'attachShadow' on 'Element': ";
+      if (!how || how.mode !== 'open' && how.mode !== 'closed') throw new TypeError(how && how.mode !== undefined ? `${failed}Failed to read the 'mode' property from 'ShadowRootInit': The provided value '${how.mode}' is not a valid enum value of type ShadowRootMode.` : `${failed}${how ? "Failed to read the 'mode' property from 'ShadowRootInit': Required member is undefined." : '1 argument required, but only 0 present.'}`);
+      if (!this.localName.includes('-') && !/^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(this.localName)) throw new DOMException(failed + 'This element does not support attachShadow', 'NotSupportedError');
+      const old = shadeOf(this);
+      if (old) {
+        // One that was written out in the page is taken over, once.
+        if (!old[state].written || old[state].mode !== how.mode) throw new DOMException(failed + 'Shadow root cannot be created on a host which already hosts a shadow tree.', 'NotSupportedError');
+        old.replaceChildren();
+        old[state].written = false;
+        return old;
+      }
       const root = N.make(11, '');
-      Object.setPrototypeOf(root, ShadowRoot.prototype);
-      Object.defineProperty(root, state, { value: { mode, sheets: [] } });
       N.inner(this, root);
-      if (mode === 'open') Object.defineProperty(this, 'shadowRoot', { value: root, configurable: true });
-      return root;
+      N.customs();
+      return shadeMade(root, how);
     },
-    get shadowRoot() { return null; },
-    get assignedSlot() { return null; },
+    get shadowRoot() { const r = shadeOf(this); return r && r[state].mode === 'open' ? r : null; },
+    get assignedSlot() { const s = slotOf(this); return s && N.root(s)[state].mode === 'open' ? s : null; },
     getBoundingClientRect() { const [x, y, w, h] = place(this); return new DOMRect(x, y - N.view()[2], w, h); },
     getClientRects() { const r = this.getBoundingClientRect(); return r.width || r.height ? [r] : []; },
     get clientWidth() { if (isTop(this) && (this === document.documentElement)) return N.view()[0]; return !N.place(this) || inlineBox(this) ? 0 : Math.round(size(this)[0] - edges(this, 'left') - edges(this, 'right')); },
@@ -227,8 +240,12 @@
     },
     set style(v) { this.style.cssText = v; },
     get dataset() { return hold(this, 'data', () => new Proxy({}, dataProxy(this))); },
-    focus() { if (document.activeElement !== this) N.focus(this); },
-    blur() { if (document.activeElement === this) N.focus(null); },
+    focus() {
+      const r = anyShades && shadeOf(this);
+      const to = r && r[state].focus ? [...r.querySelectorAll('*')].find(e => e.tabIndex >= 0 && !e.disabled) : this;
+      if (to && N.focused() !== to) N.focus(to);
+    },
+    blur() { if (N.focused() === this || anyShades && N.focused() && seenFrom(N.focused(), this) === this) N.focus(null); },
     get tabIndex() { const v = parseInt(made.getAttribute.call(this, 'tabindex')); return !isNaN(v) ? v : /^(a|button|input|select|textarea)$/.test(this.localName) ? 0 : -1; },
     set tabIndex(v) { made.setAttribute.call(this, 'tabindex', v); },
     get nonce() { return made.getAttribute.call(this, 'nonce') || ''; },
@@ -338,11 +355,16 @@
   kind('HTMLTitleElement', 'title', { get text() { return this.textContent; }, set text(v) { this.textContent = v; } });
   kind('HTMLTemplateElement', 'template', { get content() { return N.inner(this); } });
   text('name', kind('HTMLSlotElement', 'slot', {
-    assignedNodes() {
+    assignedNodes(how) {
       const host = N.hostOf(N.root(this)), name = this.name;
-      return host ? [...host.childNodes].filter(n => (n.nodeType === 1 && n.getAttribute('slot') || '') === name) : [];
+      let all = host && slotOf({ parentNode: host, nodeType: 1, getAttribute: () => name }) === this ? [...host.childNodes].filter(n => (n.nodeType === 1 || n.nodeType === 3) && (n.nodeType === 1 && n.getAttribute('slot') || '') === name) : [];
+      if (how && how.flatten && host) {
+        if (!all.length) all = [...this.childNodes].filter(n => n.nodeType === 1 || n.nodeType === 3);
+        all = all.flatMap(n => n.localName === 'slot' && N.hostOf(N.root(n)) ? n.assignedNodes(how) : [n]);
+      }
+      return all;
     },
-    assignedElements() { return this.assignedNodes().filter(n => n.nodeType === 1); },
+    assignedElements(how) { return this.assignedNodes(how).filter(n => n.nodeType === 1); },
   }));
   const media = kind('HTMLMediaElement', '', {
     play() { return Promise.reject(new DOMException('No video or sound can be played yet.', 'NotSupportedError')); },
@@ -505,8 +527,28 @@
   });
   flag('disabled', option);
   // One of the choices is put in the place of another by its number, or taken away.
+  const counts = new WeakMap();
+  const countOf = el => {
+    const held = counts.get(el), v = N.version();
+    if (held && held.v === v) return held.n;
+    const n = el.querySelectorAll('option').length;
+    counts.set(el, { v, n });
+    return n;
+  };
+  const putLast = (el, o) => {
+    const n = countOf(el);
+    el.append(o);
+    if (o.localName === 'option') counts.set(el, { v: N.version(), n: n + 1 });
+  };
+
+  // One that has been chosen before it is put there is chosen there.
+  const chosenAt = (el, o) => { if (o && o.localName === 'option' && !el.multiple && N.ticked(o)) el.selectedIndex = o.index; };
   const putOption = (el, k, v) => {
     if (k === 'selectedIndex') el.selectedIndex = v;
+    if (/^\d+$/.test(k) && v && +k === countOf(el)) {
+      putLast(el, v);
+      return chosenAt(el, v);
+    }
     const all = [...el.querySelectorAll('option')];
     const blank = n => { for (; n > 0; n--) el.append(document.createElement('option')); };
     if (k === 'length') {
@@ -514,32 +556,54 @@
       blank(Math.min(+v, 100000) - all.length);
     } else if (/^\d+$/.test(k)) {
       if (v === null || v === undefined) return all[k]?.remove();
-      if (all[k]) return all[k].replaceWith(v);
+      if (all[k]) {
+        all[k].replaceWith(v);
+        return chosenAt(el, v);
+      }
       blank(Math.min(+k, 100000) - all.length);
       el.append(v);
+      chosenAt(el, v);
     }
   };
   const select = kind('HTMLSelectElement', 'select', {
     get type() { return this.multiple ? 'select-multiple' : 'select-one'; },
     get options() {
+      const self = this;
       return hold(this, 'options', () => live(() => [...this.querySelectorAll('option')], {
+        get length() { return countOf(self); }, get selectedIndex() { return self.selectedIndex; },
         add: (o, at) => this.add(o, at), remove: i => this.remove(i), put: (k, v) => putOption(this, k, v),
-      }));
+      }, HTMLOptionsCollection));
     }, get length() { return this.options.length; }, set length(v) { putOption(this, 'length', v); },
     get selectedIndex() {
-      const v = N.value(this);
-      if (this.multiple) return this.options.findIndex(o => o.selected);
-      if (v !== null) return +v;
-      const all = this.options, at = all.findLastIndex(o => o.hasAttribute('selected'));
-      return at >= 0 ? at : all.length && !(this.size > 1) ? 0 : -1;
+      const v = N.value(this), all = this.options;
+      if (this.multiple) return all.findIndex(o => o.selected);
+      const first = () => { const at = all.findIndex(o => !o.disabled); return all.length && !(this.size > 1) ? at : -1; };
+      if (v === null) {
+        const at = all.findLastIndex(o => o.hasAttribute('selected'));
+        return at >= 0 ? at : first();
+      }
+      // The one that is chosen stays so wherever the others go; with it gone it is the first.
+      const s = mine(this), held = s.chosen, count = all.length;
+      if (!held || held.v !== v) {
+        s.chosen = { v, o: all[v] ?? null, count };
+        return all[v] ? +v : -1;
+      }
+      if (held.count === count && (all[v] ?? null) === held.o) return held.o ? +v : -1;
+      const at = held.o ? all.indexOf(held.o) : -1, now = at >= 0 ? at : first();
+      this.selectedIndex = now;
+      return now;
     },
     set selectedIndex(v) {
       if (this.multiple) this.options.forEach((o, n) => N.setTicked(o, n === +v));
-      else N.setValue(this, String(v));
+      else {
+        const all = this.options, o = all[v] ?? null, at = o ? String(+v) : '-1';
+        N.setValue(this, at);
+        mine(this).chosen = { v: at, o, count: all.length };
+      }
     },
     get selectedOptions() { return this.options.filter(o => o.selected); },
     get value() { const o = this.options[this.selectedIndex]; return o ? o.value : ''; }, set value(v) { this.selectedIndex = this.options.findIndex(o => o.value === String(v)); },
-    add(o, before) { this.insertBefore(o, typeof before === 'number' ? this.options[before] ?? null : before || null); }, item(i) { return this.options[i] ?? null; },
+    add(o, before) { this.insertBefore(o, typeof before === 'number' ? this.options[before] ?? null : before || null); chosenAt(this, o); }, item(i) { return this.options[i] ?? null; },
     remove(i) { if (i === undefined) Element.prototype.remove.call(this); else this.options[i]?.remove(); }, [Symbol.iterator]() { return this.options[Symbol.iterator](); },
   });
   hide(select, field);
@@ -685,20 +749,60 @@
   hide(DocumentFragment.prototype, Parent);
   hide(DocumentFragment.prototype, { getElementById(id) { return N.byId(String(id), this); } });
   class ShadowRoot extends DocumentFragment { }
+  handlers(ShadowRoot.prototype, events);
+  const shadeMade = (root, how, written = false) => {
+    anyShades = true;
+    Object.setPrototypeOf(root, ShadowRoot.prototype);
+    Object.defineProperty(root, state, { value: { mode: how.mode, focus: !!how.delegatesFocus, clone: !!how.clonable, sheets: [], written } });
+    return root;
+  };
+  // The shadow of an element, also one that is written out in the page.
+  const shadeOf = el => {
+    const root = el.localName === 'template' ? null : N.inner(el);
+    return !root || root[state] ? root : shadeMade(root, { mode: 'open' }, true);
+  };
+  const shadesIn = top => {
+    for (const el of top.querySelectorAll('*')) {
+      const root = shadeOf(el);
+      if (!root) continue;
+      N.customs();
+      shadesIn(root);
+    }
+  };
+  // Places in shadows are told when what is put in them changes.
+  const unsettled = new Set();
+  const refill = H.refill = host => {
+    if (!anyShades || !host || host.nodeType !== 1 || !shadeOf(host)) return;
+    if (!unsettled.size) queueMicrotask(() => {
+      const all = [...unsettled];
+      unsettled.clear();
+      for (const host of all) for (const slot of shadeOf(host).querySelectorAll('slot')) {
+        const now = slot.assignedNodes(), s = mine(slot), old = s.put || [];
+        if (now.length === old.length && now.every((n, i) => n === old[i])) continue;
+        s.put = now;
+        slot.dispatchEvent(new Event('slotchange', { bubbles: true }));
+      }
+    });
+    unsettled.add(host);
+  };
   hide(ShadowRoot.prototype, {
-    get host() { return N.hostOf(this); }, get mode() { return this[state].mode; }, get activeElement() { return null; }, get styleSheets() { return []; },
-    get innerHTML() { return N.markup(this); }, set innerHTML(v) { N.setMarkup(this, v); },
+    get host() { return N.hostOf(this); }, get mode() { return this[state].mode; },
+    get delegatesFocus() { return this[state].focus; }, get slotAssignment() { return 'named'; }, get clonable() { return this[state].clone; }, get serializable() { return false; },
+    get activeElement() {
+      const f = N.focused(), at = f && seenFrom(f, this);
+      return at && N.root(at) === this ? at : null;
+    },
+    get styleSheets() { return this.querySelectorAll('style,link[rel~=stylesheet]').map(sheetOf); },
+    elementFromPoint(x, y) { const e = N.under(x, y + N.view()[2]), at = e && seenFrom(e, this); return at || null; },
+    elementsFromPoint(x, y) { const e = this.elementFromPoint(x, y); return e ? [e] : []; },
+    getSelection() { return G.getSelection(); }, getAnimations() { return []; },
+    get innerHTML() { return N.markup(this); }, set innerHTML(v) { N.setMarkup(this, v); }, getHTML() { return N.markup(this); }, setHTMLUnsafe(v) { N.setMarkup(this, v); },
     get adoptedStyleSheets() { return this[state].sheets; },
     set adoptedStyleSheets(all) { this[state].sheets = all; adopt(this, all); },
   });
   // Sheets that are made by scripts and put on: a `<style>` with what they say.
   const adopt = (at, all) => {
-    let el = mine(at).put;
-    if (!el) {
-      el = mine(at).put = N.make(1, 'style');
-      at.appendChild(el);
-    }
-    const dress = () => N.rules(el, all.map(s => s.cssRules.map(r => r.cssText).join('\n')).join('\n'));
+    const dress = () => N.rules(at, all.filter(s => !s.disabled).map(s => s.cssRules.map(r => r.cssText).join('\n')).join('\n'));
     for (const s of all) s[state].also = dress;
     dress();
   };
@@ -745,6 +849,7 @@
     },
   };
   H.entered = top => {
+    if (anyShades) refill(N.hostOf(N.root(top)));
     const all = [];
     each(top, el => all.push(el));
     for (const el of all) {
@@ -772,6 +877,7 @@
     if (el.disconnectedCallback) guard(el.disconnectedCallback, el);
   });
   H.written = (el, name, old, now) => {
+    if (name === 'slot') refill(el.parentNode);
     const C = registry.get(el.localName);
     if (C && el[state] && el[state].risen && el.attributeChangedCallback && (C.observedAttributes || []).includes(name)) guard(el.attributeChangedCallback, el, name, old, now, null);
     record(el, 'attributes', { attributeName: name, oldValue: old }, name);

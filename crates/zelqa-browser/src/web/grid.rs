@@ -267,7 +267,6 @@ impl Sizes {
             // In tracks that all have an end it is no more than they can be.
             let ends = over.map(|t| match self.high[t] {
                 High::Said(_) => Some(self.most[t]),
-                High::Max(end) if end != OPEN => Some(end),
                 _ => None,
             });
             if let Some(ends) = ends.collect::<Option<Vec<i32>>>() {
@@ -893,16 +892,20 @@ pub fn lay<'b>(
     };
     let mut asks: Vec<Asks> = Vec::with_capacity(placed.len());
     let mut cells: Vec<Laid<'b>> = Vec::with_capacity(placed.len());
+    // Each is laid out several times over, so there is an end to how far in they go.
+    let may = flow.nested < 10;
     for p in &placed {
         let last = (p.column.0 + p.column.1 - 1).min(count - 1);
         let own = lefts[last] + wide[last] - lefts[p.column.0];
         let shares = Given {
-            columns: takes(p.b, false).then(|| part(p.b, &wide, p.column, false)),
-            rows: takes(p.b, true).then_some((p.row.1, None)),
+            columns: (may && takes(p.b, false)).then(|| part(p.b, &wide, p.column, false)),
+            rows: (may && takes(p.b, true)).then_some((p.row.1, None)),
         };
         flow.given = (shares.columns.is_some() || shares.rows.is_some()).then(|| shares.clone());
         flow.told.clear();
+        flow.nested += 1;
         let cell = flow.in_cell(p.b, across(p.b), own, None, false);
+        flow.nested -= 1;
         flow.given = None;
         let (from, span) = p.row;
         let told = core::mem::take(&mut flow.told);
@@ -1040,7 +1043,11 @@ pub fn lay<'b>(
             rows.1 = Some(part(cell.b, &high, row, true));
         }
         flow.given = (shares.columns.is_some() || shares.rows.is_some()).then_some(shares);
+        flow.in_grid = true;
+        flow.nested += 1;
         flow.settle(cell, how, (x, tops[row.0] + down, own, tall), &mut kids);
+        flow.in_grid = false;
+        flow.nested -= 1;
         flow.given = None;
     }
     InsideOf::new(kids, whole, &free).free_in((w, whole), |k| (across(k), own_align(k, look.align)))

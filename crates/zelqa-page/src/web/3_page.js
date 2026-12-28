@@ -27,6 +27,13 @@
   H.added = (to, all, before, next) => record(to, 'childList', { addedNodes: asList(all), previousSibling: before, nextSibling: next });
   H.removed = (from, one, before, next) => record(from, 'childList', { removedNodes: asList([one]), previousSibling: before, nextSibling: next });
   H.said = (at, old) => record(at, 'characterData', { oldValue: old });
+  H.parsed = (one, observed, own) => {
+    if (own && !mine(one).risen) {
+      upgrade(one);
+      joined(one);
+    }
+    if (observed) record(one.parentNode, 'childList', { addedNodes: asList([one]), previousSibling: one.previousSibling });
+  };
   class MutationObserver {
     constructor(f) { Object.defineProperty(this, state, { value: { f, at: new Map(), got: [] } }); }
     observe(at, how = {}) {
@@ -188,7 +195,7 @@
     doctype: { name: 'html', nodeType: 10, publicId: '', systemId: '' }, hidden: false, visibilityState: 'visible', designMode: 'off',
     fullscreenElement: null, fullscreenEnabled: false, pictureInPictureEnabled: false, prerendering: false,
     hasFocus() { return true; },
-    get activeElement() { return N.focused() || this.body; },
+    get activeElement() { const f = N.focused(); return f ? seenFrom(f, this) : this.body; },
     get scrollingElement() { return this.documentElement; },
     get dir() { return this.documentElement.dir; },
     get cookie() { const kept = N.cookies(); if (kept !== null) return kept; return [...jar].map(([k, v]) => k ? k + '=' + v : v).join('; '); },
@@ -203,7 +210,7 @@
     writeln(...all) { this.write(...all, '\n'); },
     open() { return this; },
     close() { },
-    elementFromPoint(x, y) { return N.under(x, y + N.view()[2]); },
+    elementFromPoint(x, y) { const e = N.under(x, y + N.view()[2]); return e && seenFrom(e, this); },
     elementsFromPoint(x, y) { const all = []; for (let e = this.elementFromPoint(x, y); e; e = e.parentElement) all.push(e); return all; },
     execCommand() { return false; },
     queryCommandSupported() { return false; },
@@ -215,7 +222,7 @@
     get fonts() { return fonts; },
     get timeline() { return { currentTime: performance.now() }; },
     get adoptedStyleSheets() { return mine(this).sheets || (mine(this).sheets = []); },
-    set adoptedStyleSheets(all) { mine(this).sheets = all; adopt(this.head, all); },
+    set adoptedStyleSheets(all) { mine(this).sheets = all; adopt(this, all); },
   });
   handlers(Document.prototype, events + ' readystatechange visibilitychange selectionchange DOMContentLoaded');
   const fonts = hide(new EventTarget(), {

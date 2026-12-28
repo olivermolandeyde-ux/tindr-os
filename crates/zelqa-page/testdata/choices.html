@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<meta charset="utf-8"><title>Valg</title>
+<select id="s"><option value="1">en</option><option value="2" selected>to</option><optgroup label="flere"><option>tre</option></optgroup></select><select id="m" multiple><option selected>a</option><option>b</option><option selected>c</option></select><select id="t"></select>
+<script>
+const say = (...a) => console.log(a.map(v => v === null ? 'null' : v === undefined ? 'undefined' : typeof v === 'string' ? v : v.nodeType ? '<' + v.nodeName + (v.id ? '#' + v.id : '') + '>' : JSON.stringify(v)).join(' | '));
+const all = e => [e.options.length, e.length, e.selectedIndex, e.value, e.options.selectedIndex, [...e.options].map(o => o.text + (o.selected ? '*' : ''))];
+say(...all(s)); say(...all(m)); say(...all(t));
+say(s.options[s.options.selectedIndex].value, s.options[s.selectedIndex].text, s.selectedOptions.length, m.selectedOptions.length, s.options.item(2).text, s.item(9));
+s.options.selectedIndex = 0; say(...all(s));
+s.options[0] = new Option('E', 'e', false, true); say(...all(s));
+s.options[s.options.length] = new Option('F', 'f'); say(...all(s));
+s.options[s.options.length] = new Option('G', 'g', true); say(...all(s));
+s.options[s.options.length] = new Option('H', 'h', true, true); say(...all(s));
+const o = new Option('I'); o.selected = true; s.add(o); say(...all(s), o.index, o.value, o.defaultSelected);
+s.add(new Option('J', 'j'), 0); say(...all(s)); s.add(new Option('K', 'k'), s.options[1]); say(...all(s));
+s.remove(1); say(...all(s)); s.options.remove(0); say(...all(s)); s.options[1] = null; say(...all(s));
+s.value = 'f'; say(...all(s)); s.value = 'nei'; say(...all(s)); s.options.length = 2; say(...all(s)); s.length = 3; say(...all(s));
+t.appendChild(new Option('x', 1)); t.append(new Option('y', 2)); say(...all(t)); t.innerHTML = '<option>p<option selected>q'; say(...all(t));
+m.options[1].selected = true; m.options[0].selected = false; say(...all(m)); m.value = 'a'; say(...all(m)); m.selectedIndex = -1; say(...all(m));
+s.options.length = 0; say(...all(s)); s.selectedIndex = 3; say(...all(s));
+for (let i = 0; i < 3000; i++) s.options[s.options.length] = new Option('v' + i, i); say(s.options.length, s.value, s.options[2999].value);
+s.selectedIndex = 4; s.remove(1); say(s.selectedIndex, s.value); s.insertBefore(new Option('ny'), s.firstChild); say(s.selectedIndex, s.value);
+s.options[4].remove(); say(s.selectedIndex, s.value);
+say(Object.prototype.toString.call(s.options), s.options instanceof HTMLOptionsCollection, s.options.namedItem('q'), 0 in s.options, [...s].length);
+</script>

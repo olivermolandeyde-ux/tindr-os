@@ -53,6 +53,9 @@ pub struct Units {
     pub high: f32,
     /// The width that `cqw` counts by.
     pub held: f32,
+    /// How wide a zero is and how high a line, where that has been asked.
+    pub zero: f32,
+    pub line: f32,
 }
 
 /// A length: pixels and hundredths of what it is measured against, or the least or the
@@ -423,9 +426,9 @@ fn single<'a>(text: &'a str, units: &Units, depth: usize) -> Option<(Value, &'a 
             b"vmin" | b"cqmin" => px(v * small / 100.0),
             b"vmax" | b"cqmax" => px(v * large / 100.0),
             // As wide as a zero in the letters of the system.
-            b"ch" => px(v * units.em * 0.62),
+            b"ch" => px(v * units.zero),
             b"ex" => px(v * units.em / 2.0),
-            b"lh" => px(v * units.em * 1.4),
+            b"lh" => px(v * units.line),
             b"rlh" => px(v * units.rem * 1.4),
             b"pt" => px(v * 4.0 / 3.0),
             b"pc" => px(v * 16.0),
@@ -1009,6 +1012,8 @@ fn made_from(name: &str, rest: &str, current: Ink) -> Option<String> {
         wide: 0.0,
         high: 0.0,
         held: 0.0,
+        zero: 8.0,
+        line: 20.0,
     };
     Some(reckoned(&out, &units).unwrap_or(out))
 }

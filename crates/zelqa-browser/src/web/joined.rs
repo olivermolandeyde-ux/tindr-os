@@ -56,10 +56,9 @@ fn side(look: &Look, n: usize) -> Line {
     }
 }
 
-/// Of two that meet the wider is seen, then that with the most to it, and else the one
-/// that came first. Where one wants none, there is none.
-fn meet(own: &mut Line, other: Line) {
-    let rank = |line: &Line| match line.stroke {
+/// What there is to a line, among those that are as wide.
+fn rank(line: &Line) -> i32 {
+    match line.stroke {
         Stroke::Double => 7,
         Stroke::Solid => 6,
         Stroke::Dashed => 5,
@@ -68,7 +67,12 @@ fn meet(own: &mut Line, other: Line) {
         Stroke::Outset => 2,
         Stroke::Groove => 1,
         Stroke::Inset => 0,
-    };
+    }
+}
+
+/// Of two that meet the wider is seen, then that with the most to it, and else the one
+/// that came first. Where one wants none, there is none.
+fn meet(own: &mut Line, other: Line) {
     let more = other.wide > 0 && (other.wide, rank(&other)) > (own.wide, rank(own));
     if !own.veiled && (other.veiled || own.wide == 0 && other.wide > 0 || more) {
         *own = other;
@@ -198,9 +202,16 @@ impl Joined {
         for (c, left) in lefts.iter().enumerate().take(columns + 1) {
             let line = |r: usize| self.down[r * (columns + 1) + c];
             for (from, to) in runs(rows, line) {
-                let (line, y) = (line(from), tops[from]);
+                let line = line(from);
+                // Out over the lines across that it wins over, or up to the others.
+                let beside = |r: usize| {
+                    let near = [c.checked_sub(1), (c < columns).then_some(c)];
+                    let near = near.into_iter().flatten();
+                    past(&line, near.map(|c| self.over[r * columns + c]), true)
+                };
+                let (y, foot) = (tops[from] - beside(from), tops[to] + beside(to));
                 let wide = line.wide * PARTS;
-                let at = (left - wide / 2, y, wide, tops[to] - y);
+                let at = (left - wide / 2, y, wide, foot - y);
                 out.push(stroke(line, 3, at));
             }
         }
@@ -208,12 +219,11 @@ impl Joined {
             let line = |c: usize| self.over[r * columns + c];
             for (from, to) in runs(columns, line) {
                 let line = line(from);
-                // Out over the lines it meets, so that the corners are filled.
                 let beside = |c: usize| {
                     let near = [r.checked_sub(1), (r < rows).then_some(r)];
                     let near = near.into_iter().flatten();
-                    let wide = near.map(|r| self.down[r * (columns + 1) + c].wide).max();
-                    wide.unwrap_or(0) * PARTS / 2
+                    let near = near.map(|r| self.down[r * (columns + 1) + c]);
+                    past(&line, near, false)
                 };
                 let (left, right) = (lefts[from] - beside(from), lefts[to] + beside(to));
                 let wide = line.wide * PARTS;
@@ -222,6 +232,20 @@ impl Joined {
             }
         }
     }
+}
+
+/// How far past the middle of where they meet `line` goes, among those that cross it there:
+/// over them when there is more to it, and else not up to that. Of two alike the one that
+/// goes across, or `first`, does.
+fn past(line: &Line, others: impl Iterator<Item = Line>, first: bool) -> i32 {
+    let most = others.max_by_key(|l| (l.wide, rank(l)));
+    let Some(most) = most.filter(|l| l.wide > 0 && l.ink.a > 0) else {
+        return 0;
+    };
+    let (own, other) = ((line.wide, rank(line)), (most.wide, rank(&most)));
+    let wins =
+        own > other || (own == other && !first) || line.stroke == Stroke::Double && own == other;
+    most.wide * PARTS / 2 * if wins { 1 } else { -1 }
 }
 
 /// From where to where the same line goes on.
@@ -240,12 +264,28 @@ fn runs(count: usize, line: impl Fn(usize) -> Line) -> Vec<(usize, usize)> {
     out
 }
 
+/// How a line is drawn that has something at both sides of it.
+pub fn shared(how: Stroke) -> Stroke {
+    match how {
+        Stroke::Inset => Stroke::Ridge,
+        Stroke::Outset => Stroke::Groove,
+        how => how,
+    }
+}
+
 /// A line as a box with nothing but its side `n`.
 fn stroke<'b>(line: Line, n: usize, (x, y, w, h): (i32, i32, i32, i32)) -> Frag<'b> {
     let mut look = Look::first();
+    // One that all beside it share is neither pressed in nor stands out.
+    let how = shared(line.stroke);
+    let two = matches!(how, Stroke::Ridge | Stroke::Groove);
     look.border[n] = line.wide;
     look.border_ink = [line.ink; 4];
-    look.strokes[n] = line.stroke;
+    look.strokes[n] = if two && line.wide < 2 {
+        Stroke::Solid
+    } else {
+        how
+    };
     Frag {
         x,
         y,

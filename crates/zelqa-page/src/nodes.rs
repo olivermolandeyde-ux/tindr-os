@@ -10,7 +10,9 @@ use alloc::vec::Vec;
 
 use zelqa_browser::html::{self, COMMENT, OLD_WAYS, Of, parse_inside, parse_whole};
 use zelqa_browser::web::pictures::{self, BOARD};
-use zelqa_browser::web::sheet::{Live, MODAL, POPPED, Selector, live_fits, read_selectors};
+use zelqa_browser::web::sheet::{
+    HOST, Live, MODAL, POPPED, SHADE, Selector, live_fits, read_selectors,
+};
 use zelqa_js::{Args, Id, Kind, Marker, NONE, Native, Res, Text, Thing, Value, Vm};
 
 use crate::state::{Page, page, page_of};
@@ -160,6 +162,22 @@ pub fn plant(vm: &mut Vm, to: Id, all: Vec<html::Node>, drawn: bool) {
                 new.text = Text::from(el.attrs.first().map_or("", |a| a.1.as_str()));
                 make(vm, new)
             }
+            // The shadow of what it stands in, written out in the page.
+            html::Node::Element(el)
+                if el.tag == "template"
+                    && page(vm).shades
+                    && el.attr("shadowrootmode").is_some()
+                    && node(vm, to).is_some_and(|n| n.kind == ELEMENT && n.inner == NONE) =>
+            {
+                let into = make(vm, Node::new(FRAGMENT, Rc::from("#document-fragment")));
+                for (one, other) in [(to, into), (into, to)] {
+                    if let Some(node) = node_mut(vm, one) {
+                        node.inner = other;
+                    }
+                }
+                plant(vm, into, el.children, false);
+                continue;
+            }
             html::Node::Element(el) => {
                 let tag = page(vm).name(&el.tag);
                 let mut new = Node::new(ELEMENT, tag);
@@ -245,6 +263,113 @@ fn unlink(vm: &mut Vm, id: Id) {
             }
         }
     }
+}
+
+/// What comes after a script on the page and is not there yet while it runs: for each
+/// element it stands in, that element, and what of it is still to come, in a node that is
+/// held on to by its number.
+pub struct ToCome(Vec<(Id, Id, u32)>);
+
+/// Takes away all that comes after `id` on the page.
+pub fn cut_after(vm: &mut Vm, id: Id) -> ToCome {
+    let mut all = Vec::new();
+    let mut at = id;
+    while is_connected(vm, id) || !all.is_empty() {
+        let (parent, next) = (link(vm, at, |n| n.parent), link(vm, at, |n| n.next));
+        if parent == NONE {
+            break;
+        }
+        if next != NONE {
+            let kept = make(vm, Node::new(FRAGMENT, Rc::from("#document-fragment")));
+            let held = vm.hold(Value::Obj(kept));
+            let last = link(vm, parent, |n| n.last);
+            relink(vm, (parent, kept), (next, last), at);
+            all.push((parent, kept, held));
+        }
+        at = parent;
+    }
+    ToCome(all)
+}
+
+/// Moves the children `first` to `last` of one node to the end of another.
+fn relink(vm: &mut Vm, (from, to): (Id, Id), (first, last): (Id, Id), before: Id) {
+    let mut at = first;
+    while at != NONE {
+        let Some(n) = node_mut(vm, at) else {
+            break;
+        };
+        n.parent = to;
+        at = n.next;
+    }
+    match node_mut(vm, before) {
+        Some(b) => b.next = NONE,
+        None => {
+            if let Some(n) = node_mut(vm, from) {
+                n.first = NONE;
+            }
+        }
+    }
+    if let Some(n) = node_mut(vm, from) {
+        n.last = before;
+    }
+    let after = link(vm, to, |n| n.last);
+    if let Some(n) = node_mut(vm, first) {
+        n.before = after;
+    }
+    match node_mut(vm, after) {
+        Some(a) => a.next = first,
+        None => {
+            if let Some(n) = node_mut(vm, to) {
+                n.first = first;
+            }
+        }
+    }
+    if let Some(n) = node_mut(vm, to) {
+        n.last = last;
+    }
+}
+
+/// Puts back what [`cut_after`] took away, after all that has been put there since. Gives
+/// what it was, each with what is in it.
+pub fn put_back(vm: &mut Vm, gone: ToCome) -> Vec<Id> {
+    let mut all = Vec::new();
+    for (parent, kept, held) in gone.0 {
+        let (first, last) = (link(vm, kept, |n| n.first), link(vm, kept, |n| n.last));
+        all.extend(children(vm, kept));
+        if first != NONE {
+            relink(vm, (kept, parent), (first, last), NONE);
+        }
+        vm.let_go(held);
+    }
+    all
+}
+
+/// Tells of the elements that have now been read, up to `end`: those of the page's own
+/// come to life, and those who watch the page hear of it.
+pub fn now_read(vm: &mut Vm, tops: Vec<Id>, end: Id) -> Res<()> {
+    let (customs, observed) = (page(vm).customs, page(vm).observed);
+    if !customs && !observed {
+        return Ok(());
+    }
+    let mut new = Vec::new();
+    'all: for top in tops {
+        let mut at = top;
+        while at != NONE {
+            new.push(at);
+            if at == end {
+                break 'all;
+            }
+            at = onward(vm, top, at);
+        }
+    }
+    for id in new {
+        let own = node(vm, id).is_some_and(|n| n.kind == ELEMENT && n.tag.contains('-'));
+        let told_all = [Value::Obj(id), Value::Bool(observed), Value::Bool(own)];
+        if observed || own {
+            told(vm, "parsed", &told_all)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn children(vm: &Vm, id: Id) -> Vec<Id> {
@@ -406,7 +531,7 @@ fn acts(vm: &mut Vm, id: Id) -> bool {
             if tag.contains('-')
                 || matches!(
                     tag,
-                    "script" | "link" | "img" | "iframe" | "style" | "template"
+                    "slot" | "script" | "link" | "img" | "iframe" | "style" | "template"
                 )
                 || n.attr("is").is_some()
                 || n.inner != NONE
@@ -448,6 +573,7 @@ fn put_in(vm: &mut Vm, to: Id, id: Id, before: Id) -> Res<()> {
         let list = vm.list(list);
         told(vm, "added", &[Value::Obj(to), list, some(last), next])?;
     }
+    refilled(vm, to)?;
     if connected {
         for one in all {
             if acts(vm, one) {
@@ -456,6 +582,15 @@ fn put_in(vm: &mut Vm, to: Id, id: Id, before: Id) -> Res<()> {
         }
     }
     Ok(())
+}
+
+/// What is in `id` has changed: its shadow may have places for it.
+fn refilled(vm: &mut Vm, id: Id) -> Res<()> {
+    let casts = |n: &Node| n.kind == ELEMENT && n.inner != NONE && &*n.tag != "template";
+    match node(vm, id).is_some_and(casts) {
+        true => told(vm, "refill", &[Value::Obj(id)]),
+        false => Ok(()),
+    }
 }
 
 /// Takes `id` out of where it is.
@@ -477,7 +612,7 @@ fn take_out(vm: &mut Vm, id: Id) -> Res<()> {
     if left {
         told(vm, "left", &[Value::Obj(id)])?;
     }
-    Ok(())
+    refilled(vm, parent)
 }
 
 /// A `DOMException`.
@@ -862,6 +997,9 @@ impl Live for Seen<'_> {
         let up = link(self.vm, at, |n| n.parent);
         node(self.vm, up).filter(|n| n.kind == ELEMENT).map(|_| up)
     }
+    fn host(&self, at: u32) -> Option<u32> {
+        Some(host_of(self.vm, link(self.vm, at, |n| n.parent))).filter(|h| *h != NONE)
+    }
     fn beside(&self, at: u32, after: bool) -> Option<u32> {
         let mut at = at;
         loop {
@@ -1221,6 +1359,11 @@ const HELPERS: &[Do] = &[
         words_shown(vm, id, &mut out, 0);
         Ok(Value::Str(Text::from(out.trim())))
     }),
+    // Whether shadows that are written out in what is read next are cast.
+    ("shades", 1, |vm, a| {
+        page(vm).shades = vm.truthy(&vm.arg(a, 0));
+        Ok(Value::Undef)
+    }),
     ("setMarkup", 2, |vm, a| {
         let id = node_arg(vm, a, 0)?;
         let text = match vm.arg(a, 1) {
@@ -1428,40 +1571,79 @@ pub fn picture_of(vm: &Vm, id: Id, depth: u32) -> Option<html::Node> {
         _ => {}
     }
     let from = if n.inner == NONE { id } else { n.inner };
+    if from != id {
+        el.attrs.push((HOST.to_string(), String::new()));
+    }
     for child in children(vm, from) {
+        let mut made = picture_of(vm, child, depth + 1);
         if from != id
-            && let Some(slot) = node(vm, child)
-            && slot.kind == ELEMENT
+            && let Some(made) = &mut made
         {
             // What is in the element itself comes where its shadow has a place for it.
-            if let Some(part) = shadow_part(vm, id, child, depth + 1) {
-                el.children.push(part);
-            }
-            continue;
+            fill_places(vm, id, made, id, depth + 1);
         }
-        el.children.extend(picture_of(vm, child, depth + 1));
+        el.children.extend(made);
+    }
+    // The sheets scripts have put on the shadow, or on the page, come after its own.
+    let put_on = match &*n.tag {
+        "head" => page_of(vm).doc,
+        _ => from,
+    };
+    if put_on != id {
+        el.children.extend(sheets_on(vm, put_on));
     }
     Some(html::Node::Element(el))
 }
 
-/// A part of the shadow of `host`, with what goes in its places.
-fn shadow_part(vm: &Vm, host: Id, id: Id, depth: u32) -> Option<html::Node> {
-    let mut made = picture_of(vm, id, depth)?;
-    fill_places(vm, host, &mut made, depth);
-    Some(made)
+/// What scripts have put on a page or a shadow of sheets, as a `<style>`.
+fn sheets_on(vm: &Vm, id: Id) -> Option<html::Node> {
+    let n = node(vm, id).filter(|n| n.kind != ELEMENT && !n.rules.is_empty())?;
+    Some(html::Node::Element(html::Element {
+        key: id,
+        tag: "style".to_string(),
+        attrs: Vec::new(),
+        children: Vec::from([html::Node::Text(n.rules.clone())]),
+    }))
 }
 
-fn fill_places(vm: &Vm, host: Id, made: &mut html::Node, depth: u32) {
+/// What casts the shadow that `id` stands in, or nothing for what is in the page itself.
+fn shade_of(vm: &Vm, id: Id) -> Id {
+    host_of(vm, root(vm, id))
+}
+
+/// Tells of `made`, which stands in the shadow `around`, whose it is.
+fn shade(vm: &Vm, made: &mut html::Node, id: Id, around: Id) {
+    if let html::Node::Element(el) = made {
+        let own = shade_of(vm, id);
+        if own != around {
+            let key = if own == NONE { 0 } else { own };
+            el.attrs.push((SHADE.to_string(), key.to_string()));
+        }
+    }
+}
+
+/// Puts what is in `host` in the places its shadow has for it in `made`, which stands in
+/// the shadow of `around`.
+fn fill_places(vm: &Vm, host: Id, made: &mut html::Node, around: Id, depth: u32) {
     let html::Node::Element(el) = made else {
         return;
     };
-    if el.tag == "slot" {
+    let own = match el.attr(SHADE).and_then(|k| k.parse().ok()) {
+        Some(0) => NONE,
+        Some(key) => key,
+        None => around,
+    };
+    if el.tag == "slot" && own == host {
         let name = el.attr("name").unwrap_or("").to_string();
         let mut all = Vec::new();
         for child in children(vm, host) {
             let theirs = node(vm, child).and_then(|n| n.attr("slot")).unwrap_or("");
             if theirs == name {
-                all.extend(picture_of(vm, child, depth + 1));
+                let mut made = picture_of(vm, child, depth + 1);
+                if let Some(made) = &mut made {
+                    shade(vm, made, child, host);
+                }
+                all.extend(made);
             }
         }
         if !all.is_empty() {
@@ -1469,12 +1651,9 @@ fn fill_places(vm: &Vm, host: Id, made: &mut html::Node, depth: u32) {
         }
         return;
     }
-    // One with a shadow of its own has had its places filled.
-    if node(vm, el.key).is_some_and(|n| n.inner != NONE) {
-        return;
-    }
+    let inside = if el.attr(HOST).is_some() { el.key } else { own };
     for child in &mut el.children {
-        fill_places(vm, host, child, depth);
+        fill_places(vm, host, child, inside, depth);
     }
 }
 
@@ -1567,16 +1746,36 @@ fn stood_at(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
     let mut part = picture_of(vm, id, 0)?;
     let mut at = link(vm, id, |n| n.parent);
     let mut around = NONE;
+    let mut last = id;
+    let mut beside: Vec<html::Node> = Vec::new();
     while let Some(n) = node(vm, at) {
         if n.kind == FRAGMENT {
+            // The sheets of a shadow count for what is in it.
+            for one in self::children(vm, at) {
+                let sheet = node(vm, one).is_some_and(|n| matches!(&*n.tag, "style" | "link"));
+                if sheet && one != last {
+                    beside.extend(picture_of(vm, one, 0));
+                }
+            }
+            beside.extend(sheets_on(vm, at));
             at = n.inner;
+            last = NONE;
             continue;
         }
         if around == NONE {
             around = at;
         }
         let attrs = n.attrs.iter().map(|x| (x.0.to_string(), x.1.to_string()));
+        let mut attrs: Vec<(String, String)> = attrs.collect();
+        if n.inner != NONE && &*n.tag != "template" {
+            attrs.push((HOST.to_string(), String::new()));
+            if last != NONE {
+                shade(vm, &mut part, last, at);
+            }
+        }
+        last = at;
         let mut children = Vec::from([part]);
+        children.append(&mut beside);
         if &*n.tag == "html" {
             // What the page says of its own style counts.
             let head = self::children(vm, at).into_iter();
@@ -1588,7 +1787,7 @@ fn stood_at(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
         part = html::Node::Element(html::Element {
             key: at,
             tag: n.tag.to_string(),
-            attrs: attrs.collect(),
+            attrs,
             children,
         });
         at = n.parent;
@@ -1596,7 +1795,7 @@ fn stood_at(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
     let html::Node::Element(root) = part else {
         return None;
     };
-    let all = measure.places(&root).places;
+    let all = measure.part_places(&root).places;
     let mut found: Option<crate::state::Place> = None;
     let p = page(vm);
     for (key, place) in all {

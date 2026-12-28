@@ -20,7 +20,7 @@ use zelqa_browser::web::letters::{Fonts, Name, SYSTEM};
 use zelqa_browser::web::moves::Moves;
 use zelqa_browser::web::out::{Shown, show_filled};
 use zelqa_browser::web::pictures::{self, FROM, Pictures, Pix, source};
-use zelqa_browser::web::sheet::{Beside, Sheets};
+use zelqa_browser::web::sheet::{Beside, HOST, SHADE, Sheets};
 use zelqa_browser::web::style::{Styled, Which, looked_at, styled};
 use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
 use zelqa_gfx::TextFace;
@@ -48,15 +48,17 @@ const MOST_WRONG: u32 = 30;
 const MOST_CHOICES: usize = 10_000;
 
 /// Some of what a page says of its style, in the order it counts.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Said {
     /// Which it is, however the others change.
     id: usize,
     /// Where it is, when it is not in the page itself.
     address: Option<String>,
     /// What it says, once that is known; nothing when it did not come.
-    text: Option<String>,
+    text: Option<Rc<str>>,
     asked: bool,
+    /// What casts the shadows it stands in; nothing for one of the page itself.
+    hosts: Vec<u32>,
 }
 
 /// A page laid out: the width and height it was for, its parts, and its paper.
@@ -101,7 +103,13 @@ const ASKS_ONE_BY_ONE: usize = 4;
 
 /// How the page looks for its scripts, with the style there was when this was made.
 struct Measured {
-    sheets: Rc<Sheets>,
+    /// The sheets the page had then, how many of them it names itself, and what it is read
+    /// from: scripts put more on it, and ask at once how that looks.
+    said: Vec<Said>,
+    named: usize,
+    base: String,
+    /// The sheets of the page as it was last asked about, and what they were made of.
+    fresh: RefCell<(Vec<Said>, Rc<Sheets>)>,
     fonts: Rc<Fonts>,
     size: (i32, i32),
     /// How far what is scrolled by itself has gone, by its element.
@@ -135,12 +143,56 @@ fn gone_in(layout: &Layout) -> Vec<(u32, (i32, i32))> {
     layout.areas.iter().map(|a| (a.key, a.gone)).collect()
 }
 
+impl Measured {
+    fn sheets(&self) -> Rc<Sheets> {
+        self.fresh.borrow().1.clone()
+    }
+
+    /// Takes in the sheets there are on the page of `root` now.
+    fn look_for_sheets(&self, root: &Element) {
+        let mut new = Vec::new();
+        take_styles(root, &self.base, 0, &mut new);
+        for one in new.iter_mut().filter(|n| n.text.is_none()) {
+            let old = self.said.iter().find(|s| s.address == one.address);
+            one.text = old.and_then(|s| s.text.clone());
+        }
+        let mut fresh = self.fresh.borrow_mut();
+        let same = |(a, b): (&Said, &Said)| {
+            a.address == b.address && a.hosts == b.hosts && a.text == b.text
+        };
+        if new.len() != fresh.0.len() || !new.iter().zip(&fresh.0).all(same) {
+            let sheets = sheets_of(self.said[self.named..].iter().chain(&new));
+            *fresh = (new, Rc::new(sheets));
+        }
+    }
+}
+
+/// All of the sheets that have come, in this order.
+fn sheets_of<'a>(all: impl Iterator<Item = &'a Said>) -> Sheets {
+    let mut sheets = Sheets::default();
+    for one in all {
+        if let Some(text) = &one.text {
+            let from = one.address.as_deref().unwrap_or("");
+            match &one.hosts[..] {
+                [] => drop(sheets.add_from(text, from)),
+                hosts => sheets.add_in(text, from, hosts),
+            }
+        }
+    }
+    sheets
+}
+
 impl zelqa_page::Measure for Measured {
     fn fonts(&self) -> Option<(Rc<Fonts>, Rc<Sheets>)> {
-        Some((self.fonts.clone(), self.sheets.clone()))
+        Some((self.fonts.clone(), self.sheets()))
     }
 
     fn places(&self, root: &Element) -> Stands {
+        self.look_for_sheets(root);
+        self.part_places(root)
+    }
+
+    fn part_places(&self, root: &Element) -> Stands {
         let pictures = Pictures::default();
         let mut fields = Fields::default();
         fields.moves = self.moves.clone();
@@ -152,7 +204,7 @@ impl zelqa_page::Measure for Measured {
                 .collect();
         }
         let with = (&self.fonts, &pictures, &fields);
-        let shown = show_filled(root, &self.sheets, with, self.size.0, self.size.1);
+        let shown = show_filled(root, &self.sheets(), with, self.size.0, self.size.1);
         stands_in(&shown.layout)
     }
 
@@ -176,13 +228,17 @@ impl zelqa_page::Measure for Measured {
         let (of, styles, page) = &mut *held;
         if *of != version {
             (*of, *styles, *page) = (version, BTreeMap::new(), root());
+            if let Some(page) = page {
+                self.look_for_sheets(page);
+            }
         }
+        let sheets = self.sheets();
         let page = page.as_ref()?;
         // One that asks of many is told of all: each by itself takes a look at the page.
         if styles.len() == ASKS_ONE_BY_ONE && beside.is_none() {
             let all = looked_at(
                 page,
-                &self.sheets,
+                &sheets,
                 &self.fonts,
                 self.size,
                 Which::All,
@@ -196,7 +252,7 @@ impl zelqa_page::Measure for Measured {
             .entry((key, part.to_string()))
             .or_insert_with(|| {
                 let of = (key, beside);
-                styled(page, &self.sheets, &self.fonts, self.size, of, &self.moves).map(Rc::new)
+                styled(page, &sheets, &self.fonts, self.size, of, &self.moves).map(Rc::new)
             })
             .clone()?;
         drop(held);
@@ -320,7 +376,7 @@ impl Page {
         let base = base.map_or_else(|| address.to_string(), |url| url.text());
         let title = title_of(&doc.root);
         let mut said = Vec::new();
-        take_styles(&doc.root, &base, &mut said);
+        take_styles(&doc.root, &base, 0, &mut said);
         let count = nodes_of(&doc.root);
         let onward = sent_on(&doc.root);
         give_a_body(&mut doc.root);
@@ -483,7 +539,7 @@ impl Page {
         let base = base.map_or_else(|| self.address.clone(), |url| url.text());
         *self.title.borrow_mut() = title_of(&root).unwrap_or_default();
         let mut new = Vec::new();
-        take_styles(&root, &base, &mut new);
+        take_styles(&root, &base, 0, &mut new);
         *self.base.borrow_mut() = base;
         self.find_frames(&root);
         drop_what_is_not_shown(&mut root);
@@ -544,7 +600,9 @@ impl Page {
         let named = self.named.get();
         let same = new.len() == named
             && new.iter().zip(&said[..named]).all(|(new, old)| {
-                new.address == old.address && (new.text.is_none() || new.text == old.text)
+                new.address == old.address
+                    && new.hosts == old.hosts
+                    && (new.text.is_none() || new.text == old.text)
             });
         if same {
             return;
@@ -586,7 +644,13 @@ impl Page {
     /// How its scripts have a part of it laid out, with the style there is now.
     fn measure(&self) -> Rc<dyn zelqa_page::Measure> {
         Rc::new(Measured {
-            sheets: self.sheets(),
+            said: self.said.borrow().clone(),
+            named: self.named.get(),
+            base: self.base.borrow().clone(),
+            fresh: RefCell::new((
+                self.said.borrow()[..self.named.get()].to_vec(),
+                self.sheets(),
+            )),
             fonts: self.fonts.clone(),
             moves: self.fields.borrow().moves.clone(),
             size: (self.wide.get(), self.view.get()),
@@ -1058,7 +1122,7 @@ impl Page {
         let read: usize = said
             .iter()
             .filter_map(|s| s.text.as_ref())
-            .map(String::len)
+            .map(|t| t.len())
             .sum();
         let text = text
             .filter(|t| t.len() + read <= MAX_STYLE)
@@ -1070,7 +1134,7 @@ impl Page {
         // What it names in turn counts before it.
         let from = said[at].address.clone().unwrap_or_default();
         let imports = Sheets::default().add(&text);
-        said[at].text = Some(text);
+        said[at].text = Some(Rc::from(text));
         for name in imports.into_iter().rev() {
             let address = zelqa_fetch::Url::parse(&from).and_then(|u| u.join(&name));
             let Some(address) = address.map(|u| u.text()) else {
@@ -1080,11 +1144,13 @@ impl Page {
             if !known && said.len() < MOST_SHEETS {
                 // The numbers of those under way must stay, so it stands last in the list
                 // and says itself where it belongs.
+                let hosts = said[at].hosts.clone();
                 said.push(Said {
                     id: self.new_id(),
                     address: Some(address),
                     text: None,
                     asked: false,
+                    hosts,
                 });
             }
         }
@@ -1198,16 +1264,10 @@ impl Page {
     fn sheets(&self) -> Rc<Sheets> {
         let mut held = self.sheets.borrow_mut();
         let made = held.get_or_insert_with(|| {
-            let mut sheets = Sheets::default();
             let said = self.said.borrow();
             let named = self.named.get();
             // Those that other sheets named come before all that names them.
-            for one in said[named..].iter().chain(&said[..named]) {
-                if let Some(text) = &one.text {
-                    sheets.add_from(text, one.address.as_deref().unwrap_or(""));
-                }
-            }
-            Rc::new(sheets)
+            Rc::new(sheets_of(said[named..].iter().chain(&said[..named])))
         });
         made.clone()
     }
@@ -2008,7 +2068,27 @@ fn words(text: &str) -> String {
 }
 
 /// What the page says of its style, and which sheets it names.
-fn take_styles(el: &Element, base: &str, out: &mut Vec<Said>) {
+///
+/// `host` is what casts the shadow it is in, or 0. A sheet that stands in many shadows, as
+/// that of an element of the page's own does, is held once.
+fn take_styles(el: &Element, base: &str, host: u32, out: &mut Vec<Said>) {
+    let host = el.attr(SHADE).and_then(|k| k.parse().ok()).unwrap_or(host);
+    let hosts = || -> Vec<u32> { (host != 0).then_some(host).into_iter().collect() };
+    let held = |out: &mut Vec<Said>, address: &str, text: Option<&str>| {
+        let same = |s: &&mut Said| {
+            !s.hosts.is_empty()
+                && s.address.as_deref() == Some(address)
+                && s.text.as_deref() == text
+        };
+        let old = out.iter_mut().find(same).filter(|_| host != 0);
+        if let Some(old) = old {
+            if old.hosts.last() != Some(&host) {
+                old.hosts.push(host);
+            }
+            return true;
+        }
+        false
+    };
     let kind = el.attr("type").unwrap_or("").to_ascii_lowercase();
     let css = kind.is_empty() || kind == "text/css";
     // Said for paper, or for something else that is not this screen.
@@ -2021,15 +2101,16 @@ fn take_styles(el: &Element, base: &str, out: &mut Vec<Said>) {
         let read: usize = out
             .iter()
             .filter_map(|s| s.text.as_ref())
-            .map(String::len)
+            .map(|t| t.len())
             .sum();
-        let text = el.text();
-        if read + text.len() <= MAX_STYLE {
+        let text = wrapped(el.text());
+        if !held(out, base, Some(&text)) && read + text.len() <= MAX_STYLE {
             out.push(Said {
                 id: out.len(),
                 address: Some(base.to_string()),
-                text: Some(wrapped(text)),
+                text: Some(Rc::from(text)),
                 asked: true,
+                hosts: hosts(),
             });
         }
         return;
@@ -2040,19 +2121,26 @@ fn take_styles(el: &Element, base: &str, out: &mut Vec<Said>) {
         let sheet = rel.clone().any(|r| r == "stylesheet") && !rel.any(|r| r == "alternate");
         let href = el.attr("href").filter(|h| sheet && !h.trim().is_empty());
         let address = href.and_then(|h| zelqa_fetch::Url::parse(base)?.join(h.trim()));
-        if let Some(address) = address {
+        let address = address.map(|a| a.text());
+        if let Some(address) = address.filter(|a| !held(out, a, None)) {
             out.push(Said {
                 id: out.len(),
-                address: Some(address.text()),
+                address: Some(address),
                 text: None,
                 asked: false,
+                hosts: hosts(),
             });
         }
         return;
     }
+    let inside = if el.attr(HOST).is_some() {
+        el.key
+    } else {
+        host
+    };
     for child in &el.children {
         if let Node::Element(child) = child {
-            take_styles(child, base, out);
+            take_styles(child, base, inside, out);
         }
     }
 }

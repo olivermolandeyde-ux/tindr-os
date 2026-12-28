@@ -4,8 +4,9 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
-use core::cell::OnceCell;
+use core::cell::{Cell, OnceCell};
 
+use super::sheet::{HOST, SHADE};
 use crate::html::{Element, Node};
 
 /// Which names elements go by, roughly: a few bits for each tag, `id` and class. What
@@ -40,6 +41,8 @@ pub struct Place<'a> {
     pub children: Vec<Child<'a>>,
     /// One past the last element inside it: they all follow it in the list.
     pub end: usize,
+    /// Whose shadow it is part of: one past the place of that element, or 0 for the page.
+    pub scope: usize,
     /// Its place among the elements there and among those of its tag, from 1, and how
     /// many there are of each.
     place: [u32; 2],
@@ -61,6 +64,10 @@ pub struct Dom<'a> {
     pub(super) empty: BTreeSet<usize>,
     /// The name of the place in the page that was gone to.
     pub(super) target: alloc::string::String,
+    /// Whether anything on the page casts a shadow, and whose shadow the rule that is now
+    /// tried stands in, as in [`Place::scope`].
+    pub(super) shaded: bool,
+    pub(super) now: Cell<usize>,
     /// The element that has the keyboard.
     pub(super) focused: Option<usize>,
     /// The innermost element the pointer is over.
@@ -78,6 +85,8 @@ impl<'a> Dom<'a> {
             unwritten: BTreeSet::new(),
             empty: BTreeSet::new(),
             target: alloc::string::String::new(),
+            shaded: false,
+            now: Cell::new(0),
             focused: None,
             hovered: None,
         };
@@ -104,9 +113,12 @@ impl<'a> Dom<'a> {
             }
             marks
         });
+        let scope = self.scope_of(el, parent);
+        self.shaded |= el.attr(HOST).is_some();
         self.nodes.push(Place {
             el,
             parent,
+            scope,
             above,
             before,
             children: Vec::with_capacity(el.children.len()),
@@ -154,6 +166,59 @@ impl<'a> Dom<'a> {
         }
         self.nodes[at].end = self.nodes.len();
         at
+    }
+
+    /// Whose shadow `el` is in, when it stands in `parent`: one put in a place of a shadow
+    /// is still part of where it came from.
+    fn scope_of(&self, el: &Element, parent: Option<usize>) -> usize {
+        let Some(p) = parent else {
+            return 0;
+        };
+        let around = match self.nodes[p].el.attr(HOST) {
+            Some(_) => p + 1,
+            None => self.nodes[p].scope,
+        };
+        let Some(key) = el.attr(SHADE).and_then(|k| k.parse::<u32>().ok()) else {
+            return around;
+        };
+        let mut scope = around;
+        while scope != 0 && self.nodes[scope - 1].el.key != key {
+            scope = self.nodes[scope - 1].scope;
+        }
+        scope
+    }
+
+    /// The element around `at` as the rules of one page or shadow see it: what casts the
+    /// shadow is around all of it, and what was put in a place there is still in that.
+    pub fn around(&self, at: usize) -> Option<usize> {
+        let node = &self.nodes[at];
+        let parent = node.parent?;
+        if !self.shaded {
+            return Some(parent);
+        }
+        if at + 1 == self.now.get() {
+            return None;
+        }
+        let there = self.nodes[parent].scope;
+        if there == node.scope || parent + 1 == node.scope {
+            Some(parent)
+        } else {
+            there.checked_sub(1)
+        }
+    }
+
+    /// The place in a shadow that `at` was put in.
+    pub fn slot_of(&self, at: usize) -> Option<usize> {
+        let node = &self.nodes[at];
+        let parent = node.parent.filter(|_| self.shaded)?;
+        let slot = &self.nodes[parent];
+        (slot.scope != node.scope && parent + 1 != node.scope && slot.el.tag == "slot")
+            .then_some(parent)
+    }
+
+    /// The key of what casts the shadow `scope`.
+    pub fn key_of(&self, scope: usize) -> u32 {
+        scope.checked_sub(1).map_or(0, |h| self.nodes[h].el.key)
     }
 
     /// The place of `at` among its siblings, from 1: counted from the end with `last`,

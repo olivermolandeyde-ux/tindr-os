@@ -85,6 +85,10 @@ fn same(name: &str, markup: &str, want: &str) {
     let (own, markup) = (format!("{name}.html"), markup.to_string());
     let said = said.spawn(move || run(&markup, &own).1).expect("a thread");
     let said = said.join().expect("the page fell");
+    // All of it, for whoever wants to see how the two differ.
+    if let Ok(to) = std::env::var("DUMP") {
+        std::fs::write(to, &said).unwrap();
+    }
     for (n, (said, want)) in said.lines().zip(want.lines()).enumerate() {
         assert_eq!(said, want, "line {} of {name}", n + 1);
     }
@@ -104,7 +108,7 @@ macro_rules! as_in_a_browser {
     )*};
 }
 
-as_in_a_browser! { tree events loading net kinds }
+as_in_a_browser! { tree events loading net kinds shade reading choices paths }
 
 #[test]
 fn what_a_script_wants_of_the_app_is_told() {

@@ -117,13 +117,41 @@
   // The windows of the pages in frames with no address of their own, and those pages by what
   // has been made for them.
   const pagesIn = new WeakMap(), madeFor = new WeakMap();
-  let anyFrames = false;
+  let anyFrames = false, anyShades = false;
   const pageOf = n => { const top = N.root(n); return top === document ? document : pagesIn.has(top) ? top : madeFor.get(n) ?? document; };
-  const above = at => {
+  // The place in the shadow of its parent that a node is put in.
+  const slotOf = n => {
+    const up = n.parentNode, shade = up && up.nodeType === 1 && up.localName !== 'template' && (n.nodeType === 1 || n.nodeType === 3) && N.inner(up);
+    if (!shade) return null;
+    const name = n.nodeType === 1 && n.getAttribute('slot') || '';
+    for (const s of shade.querySelectorAll('slot')) if ((s.getAttribute('name') || '') === name) return s;
+    return null;
+  };
+  // What `at` is to one who stands at `to` and does not see into shadows.
+  const seenFrom = (at, to) => {
+    for (;;) {
+      if (!(at instanceof Node)) return at;
+      const top = N.root(at), host = N.hostOf(top);
+      if (!host) return at;
+      for (let up = to instanceof Node ? N.root(to) : null; up;) {
+        if (up === top) return at;
+        const h = N.hostOf(up);
+        up = h && N.root(h);
+      }
+      at = host;
+    }
+  };
+  const above = (at, event, first) => {
     if (at === G || !at) return null;
     if (at === document) return G;
     if (!(at instanceof Node)) return at[state]?.up ?? null;
-    return at.parentNode || N.hostOf(at) || pagesIn.get(at) || null;
+    if (anyShades) {
+      const host = at.nodeType === 11 && N.hostOf(at);
+      if (host) return !event.composed && N.root(first) === at ? null : host;
+      const slot = slotOf(at);
+      if (slot) return slot;
+    }
+    return at.parentNode || pagesIn.get(at) || null;
   };
   const keep = at => {
     if (!at[listeners]) Object.defineProperty(at, listeners, { value: { all: new Map(), on: Object.create(null) } });
@@ -175,6 +203,34 @@
       s.passive = false;
     }
   };
+  // As it is told where there are shadows: those outside one only know what casts it.
+  const throughShades = (event, s, first, path) => {
+    const other = event.relatedTarget ?? null;
+    let steps = path.map(at => ({ at, seen: seenFrom(first, at), other: other && seenFrom(other, at) }));
+    if (other) {
+      const end = steps.findIndex(p => p.seen === p.other);
+      if (end > 0) steps = steps.slice(0, end);
+      s.path = steps.map(p => p.at);
+    }
+    const one = (p, down) => {
+      if (s.stopped) return;
+      const here = p.at === p.seen;
+      if (!down && !here && !event.bubbles) return;
+      s.target = p.seen;
+      if (other) event.relatedTarget = p.other;
+      tell(event, p.at, here ? 2 : down ? 1 : 3, down);
+    };
+    for (let i = steps.length - 1; i >= 0; i--) one(steps[i], true);
+    for (const p of steps) one(p, false);
+    const last = steps[steps.length - 1];
+    // One that has never been told outside a shadow keeps what is in there to itself.
+    s.target = last.seen instanceof Node && N.hostOf(N.root(last.seen)) ? null : last.seen;
+    if (other) event.relatedTarget = s.target && last.other;
+    s.at = null;
+    s.phase = 0;
+    s.path = [];
+    return !s.prevented;
+  };
   const captures = how => typeof how === 'object' && how ? !!how.capture : !!how;
   class EventTarget {
     addEventListener(type, f, how) {
@@ -206,18 +262,20 @@
       s.target = at;
       s.stopped = s.ended = false;
       const path = [];
-      for (let up = at; up; up = above(up)) {
+      for (let up = at; up; up = above(up, event, at)) {
         path.push(up);
         // The page does not hear of what has been loaded in it.
         if (up === document && event.type === 'load') break;
       }
       s.path = path;
+      if (anyShades && at instanceof Node && path.some(p => p.nodeType === 11)) return throughShades(event, s, at, path);
       for (let i = path.length - 1; i > 0 && !s.stopped; i--) tell(event, path[i], 1, true);
       if (!s.stopped) tell(event, at, 2, true);
       if (!s.stopped) tell(event, at, 2, false);
       if (event.bubbles) for (let i = 1; i < path.length && !s.stopped; i++) tell(event, path[i], 3, false);
       s.at = null;
       s.phase = 0;
+      s.path = [];
       return !s.prevented;
     }
   }
@@ -349,19 +407,20 @@
   }
   Object.setPrototypeOf(NodeList.prototype, Array.prototype);
   class HTMLCollection extends NodeList { }
+  class HTMLOptionsCollection extends HTMLCollection { }
   N.lists(NodeList.prototype);
   const none = Object.setPrototypeOf([], NodeList.prototype);
   // A list that is always as the page is: found anew when it has changed.
-  const live = (find, more) => {
+  const live = (find, more, kind = HTMLCollection) => {
     let all = null, at = -1;
-    const now = () => { const v = N.version(); if (v !== at) { all = Object.setPrototypeOf(find(), HTMLCollection.prototype); at = v; } return all; };
+    const now = () => { const v = N.version(); if (v !== at) { all = Object.setPrototypeOf(find(), kind.prototype); at = v; } return all; };
     const named = k => typeof k === 'string' && k && !/^\d+$/.test(k) ? now().find(e => e.id === k || e.getAttribute('name') === k) : undefined;
     return new Proxy(none, {
       get: (_, k) => { if (more && k in more) return more[k]; const t = now(); return k in t ? t[k] : named(k); },
       has: (_, k) => k in now() || !!named(k),
       ownKeys: () => Reflect.ownKeys(now()),
       getOwnPropertyDescriptor: (_, k) => { const d = Reflect.getOwnPropertyDescriptor(now(), k); if (d && k !== 'length') d.configurable = true; return d; },
-      getPrototypeOf: () => HTMLCollection.prototype,
+      getPrototypeOf: () => kind.prototype,
       set: (_, k, v) => { if (more) more.put(k, v); return !!more; },
     });
   };

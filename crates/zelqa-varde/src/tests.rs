@@ -8703,7 +8703,7 @@ fn elements_stand_where_other_browsers_have_them() {
     let mut wrong = Vec::new();
     let mut seen = 0;
     for name in [
-        "fields", "tables", "lines", "lists", "items", "marks", "ruby",
+        "fields", "tables", "lines", "lists", "items", "marks", "ruby", "shade",
     ] {
         let page = std::fs::read_to_string(std::format!("{folder}/{name}.html")).unwrap();
         let said = std::fs::read_to_string(std::format!("{folder}/{name}.txt")).unwrap();
@@ -8750,6 +8750,67 @@ fn elements_stand_where_other_browsers_have_them() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Lines round boxes, between the cells of tables and between columns are painted as in
+/// Chromium, pixel by pixel. The pages have no words in them.
+#[test]
+fn lines_are_painted_as_in_other_browsers() {
+    const SIDE: usize = 420;
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/painted");
+    // Where two lines meet at a slant the corner is softened there, and not here.
+    for (name, most) in [("lines", 175)] {
+        let page = std::fs::read_to_string(std::format!("{folder}/{name}.html")).unwrap();
+        let said = std::fs::read_to_string(std::format!("{folder}/{name}.txt")).unwrap();
+        let mut want: Vec<Vec<u32>> = Vec::new();
+        for row in said.lines() {
+            if let Some(n) = row.strip_prefix('=') {
+                let last = want.last().unwrap().clone();
+                want.extend((0..n.parse::<usize>().unwrap()).map(|_| last.clone()));
+                continue;
+            }
+            let runs = row.split(' ').flat_map(|run| {
+                let (ink, count) = run.split_once('*').unwrap();
+                let ink = u32::from_str_radix(ink, 16).unwrap();
+                (0..count.parse::<usize>().unwrap()).map(move |_| ink)
+            });
+            want.push(runs.collect());
+        }
+        assert_eq!((want.len(), want[0].len()), (SIDE, SIDE));
+        let size = (SIDE as i32, SIDE as i32);
+        let mut probe = crate::Probe::new(&page, "http://x.test/side", size);
+        probe.run(1000.0, &mut |_| None, &mut |_, _| false);
+        let mut px = std::vec![0u32; SIDE * SIDE];
+        let mut c = Canvas::new(&mut px, SIDE as u32, SIDE as u32).unwrap();
+        probe.draw(&mut c);
+        if let Ok(to) = std::env::var("DUMP") {
+            let head = std::format!("P6 {SIDE} {SIDE} 255\n").into_bytes();
+            let all = px.iter().flat_map(|p| p.to_be_bytes().into_iter().skip(1));
+            std::fs::write(to, head.into_iter().chain(all).collect::<Vec<u8>>()).unwrap();
+        }
+        let far = |a: u32, b: u32| {
+            let part = |v: u32, n: u32| (v >> (8 * n) & 255) as i32;
+            (0..3).any(|n| (part(a, n) - part(b, n)).abs() > 40)
+        };
+        let mut wrong = Vec::new();
+        for (y, row) in want.iter().enumerate() {
+            for (x, &ink) in row.iter().enumerate() {
+                let own = px[y * SIDE + x] & 0xff_ffff;
+                if far(own, ink) {
+                    wrong.push((x, y, std::format!("{own:06x} {ink:06x}")));
+                }
+            }
+        }
+        assert!(
+            wrong.len() <= most,
+            "{name}: {} {:?}",
+            wrong.len(),
+            wrong
+                .iter()
+                .step_by(wrong.len() / 60 + 1)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
 /// Many small layouts, most of them made up at random, where Chromium has them: tables,
 /// grids, what floats, lines and columns. See the note in the folder.
 #[test]
@@ -8769,17 +8830,17 @@ fn small_layouts_are_as_in_other_browsers() {
         let all = said.split([' ', ',', ':']);
         all.filter_map(|v| v.parse().ok()).collect()
     };
-    let (mut wrong, mut seen) = (Vec::new(), 0);
+    let (mut wrong, mut seen, mut known) = (Vec::new(), 0, 0);
     for name in ["hand", "table", "grid", "flow", "lines"] {
         let all = std::fs::read_to_string(std::format!("{root}/testdata/cases/{name}.txt"));
         let all = all.unwrap();
         let cases: Vec<(&str, &str)> = all
             .split("\n\n")
             .filter_map(|c| c.split_once('\n'))
-            .filter(|c| !c.0.starts_with('#'))
             .collect();
         let mut page = String::from(HEAD);
         for (n, (case, _)) in cases.iter().enumerate() {
+            let case = case.trim_start_matches("# ");
             page += &std::format!("<div class=c id=c{n}>{case}</div>\n");
         }
         page += TAIL;
@@ -8802,11 +8863,19 @@ fn small_layouts_are_as_in_other_browsers() {
             let (own, said) = (numbers(own.unwrap_or("")), numbers(said));
             seen += 1;
             let near = |(a, b): (&f32, &f32)| (a - b).abs() <= 1.6;
-            if own.len() != said.len() || !own.iter().zip(&said).all(near) {
+            let right = own.len() == said.len() && own.iter().zip(&said).all(near);
+            if case.starts_with('#') {
+                known += 1;
+                if right {
+                    wrong.push(std::format!("{name}: right by now, so not `#`: {case}"));
+                }
+            } else if !right {
                 wrong.push(std::format!("{name}: {case}\n  {said:?}\n  {own:?}"));
             }
         }
     }
+    // What is known to be wrong is said, and may only grow fewer.
+    assert!(known <= 28, "{known}");
     assert!(seen > 550, "{seen}");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

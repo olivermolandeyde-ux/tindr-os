@@ -161,6 +161,13 @@ body { margin: 8px }
 li { display: list-item } slot { display: contents }
 table { display: table; border-spacing: 2px; box-sizing: border-box } thead { display: table-header-group } tbody { display: table-row-group } tfoot { display: table-footer-group }
 caption { display: table-caption; text-align: center }
+table[rules] { border-collapse: collapse } table[rules]:not([border]):not([frame]) { border-style: hidden }
+table:is([rules=none i],[rules=rows i],[rules=cols i],[rules=groups i]) > * > tr > * { border-style: none }
+table[rules=all i]:not([border]) > * > tr > * { border: 1px solid } table[rules=rows i] > * > tr { border: solid; border-width: 1px 0 }
+table[rules=cols i] > * > tr > * { border: solid; border-width: 0 1px } table[rules=groups i] > * { border: solid; border-width: 1px 0 }
+table[frame]:not([frame=void i]) { border: 1px outset } table[frame=void i] { border-style: hidden }
+table[frame=above i] { border-style: outset hidden hidden } table[frame=below i] { border-style: hidden hidden outset } table[frame=hsides i] { border-style: outset hidden }
+table[frame=lhs i] { border-style: hidden hidden hidden outset } table[frame=rhs i] { border-style: hidden outset hidden hidden } table[frame=vsides i] { border-style: hidden outset }
 tr { display: table-row } td, th { display: table-cell; padding: 1px; vertical-align: middle }
 td[valign=top], th[valign=top] { vertical-align: top } td[valign=bottom], th[valign=bottom] { vertical-align: bottom }
 th { font-weight: bold }
@@ -480,7 +487,11 @@ impl Maker<'_> {
                         let mut mark = look.child();
                         let wide = wide("• ", &mark) as f32 / FP as f32;
                         mark.margin[1] = Len::px((look.px * 1.375 - wide).max(0.0));
-                        let words = self.words("• ", &child_of(&look), link);
+                        let mut own = child_of(&look);
+                        if matches!(look.sign, Sign::Dot | Sign::Ring | Sign::Square) {
+                            Rc::make_mut(&mut own).shaped = true;
+                        }
+                        let words = self.words("• ", &own, link);
                         kids.push(Bx::new(Rc::new(mark), Kind::Box, Vec::from([words]), link));
                     }
                     false => kids.push(self.words(&format!("{own} "), &child_of(&look), link)),
@@ -1432,11 +1443,9 @@ impl Maker<'_> {
         }
         match look.sign {
             Sign::None => None,
-            Sign::Dot => Some("•".to_string()),
-            // Drawn where they stand beside the line: few fonts have them.
-            Sign::Ring if look.sign_inside => Some("•".to_string()),
-            Sign::Square if look.sign_inside => Some("•".to_string()),
-            Sign::Ring | Sign::Square => Some(String::new()),
+            // Drawn as shapes and not as letters: few fonts have them all.
+            Sign::Dot | Sign::Ring | Sign::Square if look.sign_inside => Some("•".to_string()),
+            Sign::Dot | Sign::Ring | Sign::Square => Some(String::new()),
             Sign::Number(digits) => {
                 let el = |at: usize| self.dom.nodes[at].el;
                 let said = |at: usize, name: &str| el(at).attr(name)?.trim().parse::<i32>().ok();

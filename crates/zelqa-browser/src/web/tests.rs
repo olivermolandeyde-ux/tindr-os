@@ -90,6 +90,8 @@ const UNITS: Units = Units {
     wide: 1000.0,
     high: 600.0,
     held: 800.0,
+    zero: 8.0,
+    line: 20.0,
 };
 
 #[test]
@@ -1432,7 +1434,11 @@ fn the_older_ways_of_tables_and_letters_still_count() {
     assert!(shown.layout.paints.iter().any(large));
     let css = "ul { list-style: inside; padding: 0 }";
     let shown = page(css, "<ul><li>en</ul>");
-    assert_eq!(words(&shown.layout), "• en");
+    // The dot is a shape among the words, as in other browsers.
+    assert_eq!(words(&shown.layout), " en");
+    let dot =
+        |p: &Paint| matches!(p, Paint::Box { rect, fill, .. } if rect.w == rect.h && fill.1 == 255);
+    assert!(shown.layout.paints.iter().any(dot));
 }
 
 #[test]
@@ -1865,9 +1871,9 @@ fn lists_in_lists_have_other_marks() {
         (words(&shown.layout), each.collect::<Vec<_>>())
     };
     let (said, drawn) = marks("<ul><li>a<ul><li>b<ul><li>c</ul></ul></ul>");
-    assert_eq!(said, "•abc");
-    // A ring, and then a square.
-    assert_eq!(drawn, [(6, 1, 0), (6, 0, 255)]);
+    assert_eq!(said, "abc");
+    // A dot, a ring, and then a square.
+    assert_eq!(drawn, [(5, 0, 255), (5, 1, 0), (5, 0, 255)]);
 }
 
 #[test]

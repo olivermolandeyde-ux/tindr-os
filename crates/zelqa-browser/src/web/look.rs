@@ -436,10 +436,14 @@ pub struct Look {
     pub sign_said: Option<Rc<str>>,
     /// It stands in the first line and not beside it.
     pub sign_inside: bool,
+    /// These words are the sign of an item that is drawn as a ring or a square.
+    pub shaped: bool,
     /// The lines the older way gives all cells of a table.
     pub cell_lines: bool,
     /// The colour the page gave those lines, in the older way.
     pub lines_ink: Option<Ink>,
+    /// The colour a table with lines has given its own, which its cells take after.
+    pub cells_ink: Option<Ink>,
     pub item: bool,
     pub shift: Option<Rc<Shift>>,
     // Of a box that lays its children out in a row or a grid.
@@ -457,6 +461,8 @@ pub struct Look {
     pub columned: super::columns::Said,
     /// In such columns it goes across them all, or is not cut in two.
     pub spans_all: bool,
+    /// A new column begins before it, and after it.
+    pub parted: [bool; 2],
     pub stays: bool,
     pub columns: Vec<Track>,
     pub rows: Vec<Track>,
@@ -597,8 +603,10 @@ impl Look {
             sign: Sign::Dot,
             sign_said: None,
             sign_inside: false,
+            shaped: false,
             cell_lines: false,
             lines_ink: None,
+            cells_ink: None,
             item: false,
             shift: None,
             down: false,
@@ -612,6 +620,7 @@ impl Look {
             gapped: false,
             columned: super::columns::Said::default(),
             spans_all: false,
+            parted: [false; 2],
             stays: false,
             columns: Vec::new(),
             rows: Vec::new(),
@@ -694,6 +703,7 @@ impl Look {
             sign_inside: self.sign_inside,
             cell_lines: self.cell_lines,
             lines_ink: self.lines_ink,
+            cells_ink: self.cells_ink,
             cell_room: self.cell_room,
             word_shades: self.word_shades.clone(),
             indent: self.indent.clone(),
@@ -924,6 +934,9 @@ pub fn looked(
         look.blends.clear();
         look.paper = Ink::NONE;
     }
+    if el.tag == "table" {
+        look.cells_ink = look.cell_lines.then_some(look.border_ink[0]);
+    }
     // The older way to say how much room cells have: only where no sheet says it.
     if look.display == Display::Cell
         && let Some(room) = look.cell_room
@@ -1109,11 +1122,17 @@ fn hints(el: &Element, look: &mut Look) {
         look.cell_room = room.map(|v| v.clamp(0, 200));
     }
     if (el.tag == "table" && lined) || (cell && look.cell_lines) {
-        (look.border, look.lined) = ([1; 4], [true; 4]);
+        let said = el.attr("border").and_then(|b| b.trim().parse::<i32>().ok());
+        let wide = if cell {
+            1
+        } else {
+            said.unwrap_or(1).clamp(1, 100)
+        };
+        (look.border, look.lined) = ([wide; 4], [true; 4]);
         // The table stands out, and its cells are pressed into it.
         let how = if cell { Stroke::Inset } else { Stroke::Outset };
         look.strokes = [how; 4];
-        look.border_ink = [look.ink; 4];
+        look.border_ink = [look.cells_ink.filter(|_| cell).unwrap_or(look.ink); 4];
         if let Some(own) = look.lines_ink {
             (look.strokes, look.border_ink) = ([Stroke::Solid; 4], [own; 4]);
         }
@@ -1190,7 +1209,18 @@ fn say(look: &mut Look, decl: &Decl, parent: &Look, window: &Window, turn: usize
         wide: window.wide,
         high: window.high,
         held: window.held,
+        zero: 0.0,
+        line: 0.0,
     };
+    let mut units = units;
+    // Few ask for these, and they take a look at the letters.
+    let by = if turn == 0 { parent } else { &*look };
+    if lower.contains("ch") {
+        units.zero = super::boxes::wide("0", by) as f32 / zelqa_gfx::FP as f32;
+    }
+    if lower.contains("lh") {
+        units.line = by.line_exact();
+    }
     // What can be reckoned out is.
     if lower.contains('(')
         && let Some(mut done) = super::value::reckoned(value, &units)
@@ -2713,6 +2743,7 @@ fn set(
                 .filter(|w| super::columns::count(w).is_none())
                 .find_map(|w| super::columns::width(len(w)));
         }
+        "column-fill" => look.columned.filled = value == "auto",
         "column-count" | "-webkit-column-count" => {
             look.columned.count = super::columns::count(value);
         }
@@ -2743,6 +2774,13 @@ fn set(
             look.columned.rule.0 = width_of_line(value, units).unwrap_or(3);
         }
         "column-span" | "-webkit-column-span" => look.spans_all = value == "all",
+        "break-before"
+        | "break-after"
+        | "-webkit-column-break-before"
+        | "-webkit-column-break-after" => {
+            let last = name.ends_with("after");
+            look.parted[usize::from(last)] = matches!(value, "column" | "always" | "all");
+        }
         "break-inside" | "page-break-inside" | "-webkit-column-break-inside" => {
             look.stays = value.starts_with("avoid");
         }

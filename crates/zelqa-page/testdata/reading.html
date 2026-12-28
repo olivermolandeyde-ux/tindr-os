@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html><head><meta charset="utf-8"><title>Leses bit for bit</title>
+<script>
+const say = (...a) => console.log(a.map(v => v === null ? 'null' : v === undefined ? 'undefined' : typeof v === 'string' ? v : v.nodeType ? '<' + v.nodeName + (v.id ? '#' + v.id : '') + '>' : JSON.stringify(v)).join(' | '));
+say(document.body, document.readyState, document.scripts.length, document.getElementById('late'), document.documentElement.lastChild.nodeName, document.head.lastChild);
+const seen = []; new MutationObserver(all => { for (const m of all) for (const n of m.addedNodes) if (n.nodeType === 1) seen.push(n.nodeName + (n.id ? '#' + n.id : '')); }).observe(document, { childList: true, subtree: true });
+customElements.define('my-one', class extends HTMLElement { constructor() { super(); say('made'); } connectedCallback() { say('in', this.id, document.readyState); } });
+document.addEventListener('DOMContentLoaded', () => say('read', document.querySelectorAll('*').length, seen));
+Promise.resolve().then(() => say('after', document.body));
+</script>
+<link rel="author" href="x"></head>
+<body class="b"><p id="one">en</p><my-one id="m1"></my-one>
+<div id="box"><script>
+say(document.body, document.scripts[document.scripts.length - 1].parentNode, document.getElementById('late'), document.querySelector('#box').childNodes.length, document.currentScript.nextSibling);
+document.body.appendChild(Object.assign(document.createElement('i'), { id: 'mine' })); document.querySelector('#box').append('ord');
+</script><b id="inner">b</b></div>
+<my-one id="m2"></my-one><p id="late">sent</p>
+<script src="parts/plain.js"></script>
+<script>say([...document.body.children].map(e => e.id || e.nodeName), document.querySelector('#box').lastChild, document.querySelector('#box').textContent.slice(-4)); document.querySelector('#mine').remove(); document.currentScript.remove(); document.write('<u id=w1>skrevet</u>');</script>
+<my-one id="m3"></my-one><p>slutt</p>
+<script defer>say('utsatt');</script>
+<script type="module">say('del', document.readyState, document.body.lastElementChild);</script>
+</body></html>

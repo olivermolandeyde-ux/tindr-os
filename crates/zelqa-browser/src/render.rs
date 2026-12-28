@@ -517,7 +517,7 @@ fn paint_box(
         .any(|s| matches!(s, Stroke::Groove | Stroke::Ridge))
     {
         // One box in the other, that go opposite ways.
-        let one = border.map(|b| b / 2);
+        let one = core::array::from_fn(|n| (border[n] + i32::from(n == 0 || n == 3)) / 2);
         let two = core::array::from_fn(|n| border[n] - one[n]);
         let half = |ridge: Stroke, groove: Stroke| {
             strokes.map(|s| match s {

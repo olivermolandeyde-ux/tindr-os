@@ -1,0 +1,77 @@
+//li -> li li li
+//p[2] -> p#p2
+(//p)[2] -> p#p2
+//p[last()] -> p#p2 p
+//li[@data-v] -> li li
+//li[@data-v>3] -> li
+//*[@id='a']/p -> p#p1 p#p2
+//div/*[position()<3] -> p#p1 p#p2 p
+//ul/li[1]/following-sibling::li -> li li
+//li[3]/preceding-sibling::*[1] -> li
+//b/ancestor::* -> p#p1 div#a body html
+//b/ancestor-or-self::*[2] -> p#p1
+//p/text() -> "en" "to" "seks"
+//comment() -> #comment #comment
+//@data-v -> @data-v=3 @data-v=4
+//li/@data-v/.. -> li li
+//p[contains(., 'e')] -> p#p1 p
+//p[starts-with(@id,'p')] -> p#p1 p#p2
+//div[contains(concat(' ', normalize-space(@class), ' '), ' y ')] -> div#a
+count(//li) = 1 3
+string(//li[2]) = 2 fire
+1 + 2 * 3 - 4 div 2 = 1 5
+7 mod 4 = 1 3
+-(3) = 1 -3
+'a' = 'a' = 3 true
+//li = "fem" = 3 true
+//li/@data-v > 3 = 3 true
+not(//table) = 3 true
+translate('abc','ab','X') = 2 Xc
+substring('12345', 1.5, 2.6) = 2 234
+substring-before('a=b','=') = 2 a
+substring-after('a=b','=') = 2 b
+string-length('blå') = 1 3
+sum(//@data-v) = 1 7
+round(2.5) = 1 3
+floor(-1.5) = 1 -2
+ceiling(1.2) = 1 2
+true() and false() = 3 false
+1 or 0 = 3 true
+//p | //b -> p#p1 p#p2 p b
+id('p2 b') -> p#p2 div#b
+//li[position()=2 or position()=3] -> li li
+//DIV -> div#a div#b
+/html/body -> body
+/ -> #document
+. -> #document
+.. -> 
+//p[lang("en")] -> 
+//body//p[1] -> p#p1 p
+//p/following::li[1] -> li
+//li[2]/preceding::p -> p#p2 p#p1
+name(//ul) = 2 ul
+local-name(//@class) = 2 class
+//div[p and ul] -> div#a
+//div[count(p)=1] -> div#b
+//*[self::b or self::li][1] -> b li
+1 div 0 = 1 Infinity
+number("x") = 1 NaN
+//li[ ! SyntaxError
+foo(1) ! SyntaxError
+//p[@id="p1"]//b -> b
+descendant::li[1] -> li
+//li[.="tre"]/@* -> @data-v=3
+p -> p#p1 p#p2
+.//li -> li li li
+ul/li[last()] -> li
+../div -> div#a div#b
+@class -> @class=x y
+string(@id) = 2 a
+following-sibling::div/p -> p
+//p -> p#p1 p#p2 p
+. -> div#a
+self::div -> div#a
+3 li null [object XPathResult]
+li null 2
+TypeError
+TypeError

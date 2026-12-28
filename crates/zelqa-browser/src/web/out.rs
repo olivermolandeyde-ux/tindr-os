@@ -1811,6 +1811,7 @@ impl<'a> Painter<'a> {
     fn mark(&mut self, mark: &Mark, inside: &Inside, linked: bool) {
         match mark {
             Mark::Name(at, y) => self.name(*at, inside.y + y),
+            Mark::Line(..) => {}
             Mark::Place { at, x, y, w, h } => {
                 let key = self.dom.nodes[*at].el.key;
                 if key != 0 {
@@ -1839,6 +1840,15 @@ impl<'a> Painter<'a> {
                 look,
                 link,
             } => {
+                if look.shaped && text.starts_with('•') {
+                    if !look.hidden {
+                        let (size, _, up) = super::flow::shape_size(look);
+                        let (left, top) = (inside.x + x, inside.y + base - up);
+                        let rect = PxRect::new(left, top, size, size);
+                        self.panel(&super::flow::shape_of(look), rect, inside);
+                    }
+                    return;
+                }
                 if text.contains(super::signs::is_sign) {
                     self.with_signs(mark, inside, linked);
                     return;
@@ -2374,7 +2384,16 @@ pub fn drawn_file(file: &[u8]) -> Option<Pix> {
     };
     let page = node("html", node("body", drawing));
     let shown = show(&page, &sheets, w.max(120), h);
-    let drawn = shown.layout.pictures.first()?;
+    // One with nothing drawn in it is still a picture, as large as it says.
+    let Some(drawn) = shown.layout.pictures.first() else {
+        let (w, h) = (wide.clamp(1, 512), (h * wide / w.max(1)).clamp(1, 512));
+        return Some(Pix {
+            w,
+            h,
+            wide,
+            px: alloc::vec![0u32; (w * h) as usize],
+        });
+    };
     Some(Pix {
         w: drawn.w,
         h: drawn.h,

@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="nb"><meta charset="utf-8"><title>Stier</title>
+<div id="a" class="x y"><p id="p1">en <b>fet</b></p><p id="p2" lang="en-GB">to</p><!-- n --><ul><li data-v="3">tre</li><li data-v="4">fire</li><li>fem</li></ul></div><div id="b"><p>seks</p></div>
+<script>
+const show = v => v === null ? 'null' : v.nodeType === 2 ? '@' + v.name + '=' + v.value : v.nodeType === 1 ? v.localName + (v.id ? '#' + v.id : '') : v.nodeType === 3 ? JSON.stringify(v.data.trim()) : v.nodeName;
+const ask = (path, at = document) => {
+  try {
+    const r = document.evaluate(path, at, null, 0, null);
+    if (r.resultType === 4) { const all = []; for (let n; n = r.iterateNext();) all.push(show(n)); console.log(path, '->', all.join(' ')); }
+    else console.log(path, '=', r.resultType, r.resultType === 1 ? r.numberValue : r.resultType === 2 ? r.stringValue : r.booleanValue);
+  } catch (e) { console.log(path, '!', e.name); }
+};
+for (const p of ['//li', '//p[2]', '(//p)[2]', '//p[last()]', '//li[@data-v]', '//li[@data-v>3]', "//*[@id='a']/p", '//div/*[position()<3]', '//ul/li[1]/following-sibling::li', '//li[3]/preceding-sibling::*[1]', '//b/ancestor::*', '//b/ancestor-or-self::*[2]', '//p/text()', '//comment()', '//@data-v', '//li/@data-v/..', "//p[contains(., 'e')]", "//p[starts-with(@id,'p')]", "//div[contains(concat(' ', normalize-space(@class), ' '), ' y ')]", 'count(//li)', "string(//li[2])", '1 + 2 * 3 - 4 div 2', '7 mod 4', '-(3)', "'a' = 'a'", '//li = "fem"', '//li/@data-v > 3', 'not(//table)', "translate('abc','ab','X')", "substring('12345', 1.5, 2.6)", "substring-before('a=b','=')", "substring-after('a=b','=')", "string-length('blå')", 'sum(//@data-v)', 'round(2.5)', 'floor(-1.5)', 'ceiling(1.2)', 'true() and false()', '1 or 0', '//p | //b', "id('p2 b')", '//li[position()=2 or position()=3]', '//DIV', '/html/body', '/', '.', '..', '//p[lang("en")]', '//body//p[1]', '//p/following::li[1]', '//li[2]/preceding::p', 'name(//ul)', 'local-name(//@class)', '//div[p and ul]', '//div[count(p)=1]', '//*[self::b or self::li][1]', '1 div 0', 'number("x")', '//li[', 'foo(1)', '//p[@id="p1"]//b', 'descendant::li[1]', '//li[.="tre"]/@*'])
+  ask(p);
+const a = document.getElementById('a');
+for (const p of ['p', './/li', 'ul/li[last()]', '../div', '@class', 'string(@id)', 'following-sibling::div/p', '//p', '.', 'self::div']) ask(p, a);
+const r = document.evaluate('//li', document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); console.log(r.snapshotLength, show(r.snapshotItem(1)), r.snapshotItem(9), String(r));
+console.log(show(document.evaluate('//li', document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue), document.evaluate('//table', document, null, 9).singleNodeValue, new XPathEvaluator().createExpression('count(.//p)').evaluate(a, 1).numberValue);
+for (const f of [() => document.evaluate('1', document, null, 6), () => document.evaluate('//p', document, null, 6).stringValue]) try { f(); console.log('ok'); } catch (e) { console.log(e.name); }
+</script>

@@ -64,6 +64,8 @@ pub enum Mark {
     },
     /// Where an element that is part of a line begins.
     Name(usize, i32),
+    /// Where a line begins and ends, for those that are cut into columns.
+    Line(i32, i32),
     /// Where the part of an element that is on this line stands.
     Place {
         at: usize,
@@ -88,6 +90,8 @@ pub struct Frag<'b> {
     pub link: Option<usize>,
     pub marks: Vec<Mark>,
     pub kids: Vec<Frag<'b>>,
+    /// A picture or a field, which is never cut.
+    pub solid: bool,
     /// How far it is moved from where it stands.
     pub moved: (i32, i32),
     /// How it is turned and made larger, about which point from its corner.
@@ -323,6 +327,30 @@ fn mirror(kids: &mut [Frag<'_>], w: i32) {
     }
 }
 
+/// The ring or the square of an item, as a box.
+pub fn shape_of(look: &Look) -> Look {
+    let mut own = look.child();
+    if look.sign == super::look::Sign::Ring {
+        own.border = [1; 4];
+        own.border_ink = [look.ink; 4];
+        own.radius = own.radius.map(|_| Len::Sum(0.0, 50.0));
+    } else {
+        own.paper = look.ink;
+        if look.sign == super::look::Sign::Dot {
+            own.radius = own.radius.map(|_| Len::Sum(0.0, 50.0));
+        }
+    }
+    own
+}
+
+/// How large the dot, the ring or the square of an item is, how far it stands from the
+/// words, and how far its top is over the line they stand on, in pixels.
+pub fn shape_size(look: &Look) -> (i32, i32, i32) {
+    let over = look.tall().0;
+    let size = ((over * 2 / 3 + 1) / 2).max(1);
+    (size, over * 2 / 3 + 8 - size, over - over / 2)
+}
+
 /// Puts the mark of an item before its first line. Out of line: a look is large, and
 /// boxes are laid out inside each other.
 #[inline(never)]
@@ -336,26 +364,18 @@ fn mark_item<'b>(b: &'b Bx, sign: &str, corner: (i32, i32), frag: &mut Frag<'b>)
     let edge = b.look.border[1] * PARTS + b.look.padding[1].part(frag.w);
     let base = frag.first_line().unwrap_or(first);
     let sign = if sign.is_empty() {
-        let size = (look.size() as i32 * 3 / 8).max(3) * PARTS;
-        let mut own = look.child();
-        let ring = look.sign == super::look::Sign::Ring;
-        if ring {
-            own.border = [1; 4];
-            own.border_ink = [look.ink; 4];
-            own.radius = own.radius.map(|_| Len::Sum(0.0, 50.0));
-        } else {
-            own.paper = look.ink;
-        }
+        let (size, gap, up) = shape_size(look);
+        let (size, gap) = (size * PARTS, gap * PARTS);
         Mark::Back {
             x: if b.look.leftward {
-                frag.w - edge + 9 * PARTS
+                frag.w - edge + gap
             } else {
-                corner.0 - size - 9 * PARTS
+                corner.0 - size - gap
             },
-            y: base - look.size() as i32 * 3 / 8 * PARTS - size / 2,
+            y: base - up * PARTS,
             w: size,
             h: size,
-            look: Rc::new(own),
+            look: Rc::new(shape_of(look)),
         }
     } else {
         Mark::Words {
@@ -439,6 +459,12 @@ pub struct Flow {
     /// What the grid laid out next gets of the one around it, and what it then asks of the
     /// rows there: from which, over how many, and how high.
     pub(super) given: Option<super::grid::Given>,
+    /// What is settled now stands in a grid.
+    pub(super) in_grid: bool,
+    /// How many grids are around what is laid out now.
+    pub(super) nested: u32,
+    /// What is laid out now is to be cut into columns.
+    pub(super) in_columns: bool,
     pub(super) told: Vec<(usize, usize, i32)>,
     /// How high the inside of the next box may be, if it is not known how high it is.
     limit: Option<i32>,
@@ -475,6 +501,9 @@ impl Flow {
             again: 3000,
             depth: 0,
             given: None,
+            in_grid: false,
+            nested: 0,
+            in_columns: false,
             told: Vec::new(),
             limit: None,
         }
@@ -623,7 +652,7 @@ impl Flow {
             }
             _ if b.in_lines() => {
                 let mut line = super::lines::Wants::default();
-                line.take(self, &b.kids);
+                line.take(self, &b.look, &b.kids);
                 sum = line.end();
             }
             _ => {
@@ -706,6 +735,7 @@ impl Flow {
             }),
             at: b.at,
             order: b.at.map_or(b.beside, |at| 2 * at),
+            solid: b.replaced || b.natural,
             link: b
                 .link
                 .filter(|_| b.at.is_some() || b.look.content.is_some()),
@@ -979,6 +1009,7 @@ impl Flow {
         if b.in_lines() {
             let mut lines = super::lines::Lines::new(&b.look, w);
             lines.marked = b.sign.is_some();
+            lines.told = self.in_columns;
             self.run(kids, &mut lines, h, floats, at);
             return self.end_of_lines(lines, h, floats, at);
         }
@@ -1594,8 +1625,33 @@ impl Flow {
             && (row || b.look.ratio.is_none())
             && !auto[0]
             && !auto[2];
-        let high = high.max(Edges::of(&b.look, room.wide).down());
-        if fills {
+        let edges = Edges::of(&b.look, room.wide).down();
+        let high = high.max(edges);
+        // In a grid a share of the height is one of its rows, as they are now known.
+        let share = |len: &Len| len.parts(Some(h)).map(|v| outer(&b.look, v, edges));
+        let shared = !row
+            && self.in_grid
+            && self.again > 0
+            && [&b.look.height, &b.look.least[1], &b.look.most[1]]
+                .iter()
+                .any(|len| len.is_share());
+        if shared {
+            let own = share(&b.look.height).unwrap_or(match fills {
+                true => high,
+                false => frag.h,
+            });
+            let own = own.min(share(&b.look.most[1]).unwrap_or(FAR));
+            let own = own.max(share(&b.look.least[1]).unwrap_or(0)).max(edges);
+            self.again -= 1;
+            frag = self.alone(
+                b,
+                Room {
+                    h: Some(own),
+                    high: Some(h),
+                    ..room
+                },
+            );
+        } else if fills {
             let most = b.look.most[1].parts(room.high);
             let high = most.map_or(high, |most| high.min(most));
             frag = match self.given {
@@ -1736,6 +1792,7 @@ impl Flow {
                 .iter()
                 .map(|m| Flexed {
                     base: m.base,
+                    edges: Edges::of(&m.b.look, w).across(),
                     low: m.low,
                     high: m.high,
                     grow: m.b.look.grow,
@@ -1889,6 +1946,7 @@ impl Flow {
             let low = low.max(edges);
             flexed.push(Flexed {
                 base: base.max(edges),
+                edges,
                 low,
                 high: high.max(low),
                 grow: k.grow,
@@ -1962,6 +2020,8 @@ impl Flow {
 struct Flexed {
     /// What it would like to be, and between what it must stay.
     base: i32,
+    /// How much of that is its edges, which do not give way.
+    edges: i32,
     low: i32,
     high: i32,
     grow: f32,
@@ -1986,7 +2046,7 @@ fn share_out(all: &mut [Flexed], room: i32) {
         let left = (room - taken) as f32;
         let part = |m: &Flexed| match grows {
             true => m.grow,
-            false => m.shrink * m.base as f32,
+            false => m.shrink * (m.base - m.edges).max(0) as f32,
         };
         let parts: f32 = all
             .iter()
@@ -1995,8 +2055,19 @@ fn share_out(all: &mut [Flexed], room: i32) {
             .map(|(m, _)| part(m))
             .sum();
         // Fewer shares than one whole take only that much of the room.
-        let left = if grows && parts < 1.0 {
-            left * parts
+        let shares = match grows {
+            true => parts,
+            false => all
+                .iter()
+                .zip(&held)
+                .filter(|(_, held)| !**held)
+                .map(|(m, _)| m.shrink)
+                .sum(),
+        };
+        let left = if shares < 1.0 {
+            // Of what there was at first, when that is less.
+            let part = (room - all.iter().map(|m| m.base).total()) as f32 * shares;
+            if part.abs() < left.abs() { part } else { left }
         } else {
             left
         };
@@ -2119,6 +2190,7 @@ impl<'b> Frag<'b> {
                     (*w, *h) = (end.0 - *x, end.1 - *y);
                 }
                 Mark::Name(_, y) => *y = down(*y),
+                Mark::Line(..) => {}
             }
         }
         for kid in &mut self.kids {
@@ -2153,6 +2225,10 @@ impl<'b> Frag<'b> {
                     *down += y;
                 }
                 Mark::Name(_, down) => *down += y,
+                Mark::Line(top, foot) => {
+                    *top += y;
+                    *foot += y;
+                }
             }
         }
         self.base = self.base.map(|b| b + y);

@@ -412,7 +412,7 @@ Hello <span>there</span><a style='float:left;width:50px;height:20px'></a> more
 <div style='columns:3;column-gap:10px'>some words that fill lines and are spread out over it and more words that go on for a while so that there are lines</div>
 60 DIV:0,0,400,60
 
-# <div style='column-width:100px;column-gap:0'><p>some words that fill lines and are spread out over it and more words</p><p>that go on for a while so that there are lines</p></div>
+<div style='column-width:100px;column-gap:0'><p>some words that fill lines and are spread out over it and more words</p><p>that go on for a while so that there are lines</p></div>
 76 DIV:0,0,400,76 P:0,0,200,76 P:200,0,200,76
 
 <div style='columns:2'><div style='break-inside:avoid;height:50px;margin-bottom:10px'></div><div style='break-inside:avoid;height:30px;margin-bottom:10px'></div><div style='break-inside:avoid;height:70px;margin-bottom:10px'></div></div>
@@ -421,7 +421,7 @@ Hello <span>there</span><a style='float:left;width:50px;height:20px'></a> more
 <div style='columns:3'><img style='width:100%;height:50px;display:block'><img style='width:100%;height:80px;display:block'><img style='width:100%;height:20px;display:block'><img style='width:100%;height:60px;display:block'></div>
 80 DIV:0,0,400,80 IMG:0,0,122.7,50 IMG:138.7,0,122.7,80 IMG:277.3,0,122.7,20 IMG:277.3,20,122.7,60
 
-# <div style='columns:2'><ul><li>aa<li>bb<li>cc<li>dd<li>ee</ul></div>
+<div style='columns:2'><ul><li>aa<li>bb<li>cc<li>dd<li>ee</ul></div>
 66 DIV:0,0,400,66 UL:0,0,400,66 LI:40,16,152,20 LI:40,36,152,20 LI:248,0,152,20 LI:248,20,152,20 LI:248,40,152,20
 
 <div style='columns:2;height:50px'><p>a</p><p>b</p><p>c</p><p>d</p></div>
@@ -531,4 +531,94 @@ Hello <span>there</span><a style='float:left;width:50px;height:20px'></a> more
 
 <ul><li>&nbsp;<li>a</ul>
 72 UL:0,16,400,40 LI:40,16,360,20 LI:40,36,360,20
+
+<div style="width:min-content;white-space:nowrap">Close<b style="width:30px;height:4px"></b></div>
+20 DIV:0,0,72.9,20 B:42.9,12,30,4
+
+<table><tr><td style="white-space:nowrap"><b style="width:40px;height:20px"></b> <b style="width:50px;height:20px"></b><td>a longer text here</table>
+30 TABLE:0,0,237.7,30 TBODY:2,2,233.7,26 TR:2,2,233.7,26 TD:2,2,96.5,26 B:3,3,40,20 B:47.5,3,50,20 TD:100.5,2,135.2,26
+
+<div style="display:grid;grid-template-columns:min-content 1fr"><div style="white-space:nowrap"><b style="width:40px;height:20px"></b> <b style="width:50px;height:20px"></b></div><div>x</div></div>
+24 DIV:0,0,400,24 DIV:0,0,94.5,24 B:0,0,40,20 B:44.5,0,50,20 DIV:94.5,0,305.5,24
+
+<div style="display:grid;grid-template-columns:1fr 1fr"><div style="height:100%">short</div><div>tall text that needs some lines to be told in here</div></div>
+40 DIV:0,0,400,40 DIV:0,0,200,40 DIV:200,0,200,40
+
+<div style="display:grid;grid-template-rows:60px"><div style="height:50%;padding:5px">short</div></div>
+60 DIV:0,0,400,60 DIV:0,0,400,40
+
+<div style="display:grid;grid-template-rows:80px"><div style="max-height:50%"><p>a</p><p>b</p></div></div>
+80 DIV:0,0,400,80 DIV:0,0,400,40 P:0,16,400,20 P:0,52,400,20
+
+<div style="display:flex;width:300px"><div style="padding:0 50px;width:100px">a</div><div style="width:300px">b</div></div>
+20 DIV:0,0,300,20 DIV:0,0,150,20 DIV:150,0,150,20
+
+<div style="display:flex;width:400px"><div style="flex-shrink:.2;width:300px">a</div><div style="flex-shrink:.2;width:300px">b</div></div>
+20 DIV:0,0,400,20 DIV:0,0,260,20 DIV:260,0,260,20
+
+<div style="display:flex;width:400px"><div style="flex-grow:.2;width:100px">a</div><div style="flex-grow:.2;width:100px">b</div></div>
+20 DIV:0,0,400,20 DIV:0,0,140,20 DIV:140,0,140,20
+
+<div style="display:flex;flex-direction:column;height:60px"><div style="padding:10px 0;height:30px;overflow:hidden">a</div><div style="height:50px;overflow:hidden">b</div></div>
+60 DIV:0,0,400,60 DIV:0,0,400,35 DIV:0,35,400,25
+
+<div style="max-width:20ch;font-size:20px">aaaa bbbb cccc dddd eeee ffff</div>
+40 DIV:0,0,252.4,40
+
+# <div style="height:2lh;line-height:30px">a</div>
+60 DIV:0,0,400,60
+
+<div style="display:grid;grid-template-columns:fit-content(60px) 1fr"><div>Longwordlongword</div><div>b</div></div>
+20 DIV:0,0,400,20 DIV:0,0,147.6,20 DIV:147.6,0,252.4,20
+
+<div style="columns:2;width:200px">aaaa bbbb cccc dddd eeee ffff gggg hhhh</div>
+40 DIV:0,0,200,40
+
+<div style="columns:2;width:200px"><p style="margin:0">aaaa bbbb cccc dddd eee ffff gggg hhhh iiii jjjj</p></div>
+60 DIV:0,0,200,60 P:0,0,200,60
+
+<div style="columns:2;width:200px"><p style="margin:0">aaaaaaaaaa bbbbbbbbbbb</p></div>
+40 DIV:0,0,200,40 P:0,0,92,40
+
+<div style="columns:3;width:300px"><p style="margin:0">aaaaaaaaaa bbbbbbbbbbb ccccccccc ddddddddd eeeeeeeee fffffffff</p><p>x</p></div>
+60 DIV:0,0,300,60 P:0,0,194.7,60 P:210.7,0,89.3,20
+
+<div style="columns:3"><b style="width:100%;height:30px"></b><b style="width:100%;height:50px"></b><b style="width:100%;height:20px"></b><b style="width:100%;height:70px"></b><b style="width:100%;height:40px"></b><b style="width:100%;height:30px"></b></div>
+98 DIV:0,0,400,98 B:0,0,122.7,30 B:0,34,122.7,50 B:138.7,0,122.7,20 B:138.7,24,122.7,70 B:277.3,0,122.7,40 B:277.3,44,122.7,30
+
+<div style="columns:2"><b style="width:100%;height:30px"></b><b style="width:100%;height:50px"></b></div>
+88 DIV:0,0,400,88 B:0,0,192,30 B:0,34,192,50
+
+<div style="columns:2"><b style="width:100%;height:30px"></b><b style="width:100%;height:50px"></b><b style="width:100%;height:20px"></b><b style="width:100%;height:70px"></b></div>
+98 DIV:0,0,400,98 B:0,0,192,30 B:0,34,192,50 B:208,0,192,20 B:208,24,192,70
+
+<div style="columns:4;column-gap:10px"><b style="width:100%;height:30px;margin-bottom:10px"></b><b style="width:100%;height:50px;margin-bottom:10px"></b><b style="width:100%;height:20px;margin-bottom:10px"></b><b style="width:100%;height:70px;margin-bottom:10px"></b><b style="width:100%;height:30px;margin-bottom:10px"></b><b style="width:100%;height:50px;margin-bottom:10px"></b><b style="width:100%;height:20px;margin-bottom:10px"></b><b style="width:100%;height:70px;margin-bottom:10px"></b></div>
+118 DIV:0,0,400,118 B:0,0,92.5,30 B:0,44,92.5,50 B:102.5,0,92.5,20 B:102.5,34,92.5,70 B:205,0,92.5,30 B:205,44,92.5,50 B:307.5,0,92.5,20 B:307.5,34,92.5,70
+
+<div style="columns:3;column-gap:10px"><div style="break-inside:avoid;margin-bottom:10px"><div style="height:30px">a</div></div><div style="break-inside:avoid;margin-bottom:10px"><div style="height:80px">a</div></div><div style="break-inside:avoid;margin-bottom:10px"><div style="height:50px">a</div></div><div style="break-inside:avoid;margin-bottom:10px"><div style="height:20px">a</div></div><div style="break-inside:avoid;margin-bottom:10px"><div style="height:60px">a</div></div></div>
+120 DIV:0,0,400,120 DIV:0,0,126.7,30 DIV:0,0,126.7,30 DIV:0,40,126.7,80 DIV:0,40,126.7,80 DIV:136.7,0,126.7,50 DIV:136.7,0,126.7,50 DIV:136.7,60,126.7,20 DIV:136.7,60,126.7,20 DIV:273.3,0,126.7,60 DIV:273.3,0,126.7,60
+
+<div style="columns:2"><div style="height:100px"></div></div>
+50 DIV:0,0,400,50 DIV:0,0,400,50
+
+<div style="columns:2"><div style="height:30px"></div><div style="height:30px"></div><div style="height:30px"></div></div>
+45 DIV:0,0,400,45 DIV:0,0,192,30 DIV:0,0,400,45 DIV:208,15,192,30
+
+<div style="columns:2"><div style="padding:10px;border:1px solid"><div style="height:30px"></div><div style="height:30px"></div><p>text</p></div></div>
+67 DIV:0,0,400,67 DIV:0,0,400,67 DIV:11,11,170,30 DIV:11,0,378,67 P:219,20,170,20
+
+<div style="columns:2"><h3>One</h3><p>Some text here that goes on for more than a line or so, and then some</p><h3>Two</h3><p>Some text here that goes on for more than a line or so</p><h3>Three</h3><p>Some</p></div>
+164.15625 DIV:0,0,400,164.2 H3:0,18.7,192,20 P:0,57.4,192,60 H3:0,136.2,192,20 P:208,0,192,60 H3:208,78.7,192,20 P:208,117.4,192,20
+
+<div style="columns:2"><table style="break-inside:avoid"><tr><td>a<tr><td>b<tr><td>c</table><p>text</p></div>
+74 DIV:0,0,400,74 TABLE:0,0,15.8,74 TBODY:2,2,11.8,70 TR:2,2,11.8,22 TD:2,2,11.8,22 TR:2,26,11.8,22 TD:2,26,11.8,22 TR:2,50,11.8,22 TD:2,50,11.8,22 P:208,0,192,20
+
+<div style="columns:2"><div style="display:flex;border:1px solid;margin-bottom:5px"><b style="width:20px;height:20px"></b>One</div><div style="display:flex;border:1px solid;margin-bottom:5px"><b style="width:20px;height:20px"></b>Two</div><div style="display:flex;border:1px solid;margin-bottom:5px"><b style="width:20px;height:20px"></b>Three</div></div>
+49 DIV:0,0,400,49 DIV:0,0,192,22 B:1,1,20,20 DIV:0,27,192,22 B:1,28,20,20 DIV:208,0,192,22 B:209,1,20,20
+
+<div style="columns:2;height:50px"><p style="margin:0">a</p><p style="margin:0">y</p><p style="margin:0">b</p><p style="margin:0">b</p></div>
+50 DIV:0,0,400,50 P:0,0,192,20 P:0,20,192,20 P:208,0,192,20 P:208,20,192,20
+
+<div style="columns:2;column-fill:auto;height:70px"><p style="margin:0">a</p><p style="margin:0">y</p><p style="margin:0">b</p><p style="margin:0">b</p></div>
+70 DIV:0,0,400,70 P:0,0,192,20 P:0,20,192,20 P:0,40,192,20 P:208,0,192,20
 

@@ -1,0 +1,25 @@
+<!doctype html><meta charset=utf-8><style>body{font:16px/20px sans-serif}b{display:block;height:30px}.x{padding:5px}x-out::part(label){height:44px}x-host{margin:3px}x-imp{padding:9px!important}p{margin:0}</style>
+<x-host class=x><b>i siden</b></x-host>
+<x-host big><b class=y>i siden</b></x-host>
+<x-out><p>en</p><i slot=a>to</i><p slot=a class=z>tre</p></x-out>
+<x-imp>x</x-imp>
+<x-twin></x-twin><x-twin></x-twin><x-twin wide></x-twin>
+<div class=dark><x-around>rundt</x-around></div><div><x-around>rundt</x-around></div>
+<x-nest><b class=deep>dypt</b><p>ned</p></x-nest>
+<div id=wr><template shadowrootmode=open><style>b{height:50px}::slotted(b){height:7px}.w{padding:11px}</style><div class=w><b>inne</b><slot></slot></div></template><b>lys</b><p>mer</p></div>
+<div id=ad><p>a</p></div>
+<b class=w>utenfor</b>
+<script>
+const el=(n,h)=>customElements.define(n,class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).innerHTML=h}});
+el('x-host','<style>:host{display:block;border:2px solid;padding:1px;margin:20px}:host([big]){width:300px}:host(.x) b{height:12px}b{height:60px}.y{width:9px}slot{display:block;padding:4px}*{letter-spacing:0}:host > b{margin-left:8px}</style><b>inne</b><slot></slot>');
+el('x-out','<style>:host{display:flex;width:400px}section{flex:1}::slotted(p){padding:6px}::slotted(.z){width:33px}slot[name=a]::slotted(i){display:block;height:25px}.l{height:10px}</style><section><b class=l part="label big">m</b><slot></slot></section><section><slot name=a></slot></section>');
+el('x-imp','<style>:host{display:block;padding:30px;height:10px}</style><slot></slot>');
+el('x-twin','<style>:host{display:inline-block;width:50px;height:20px}:host([wide]){width:90px}:host(:not([wide])){height:28px}i{display:block;height:100%}</style><i></i>');
+el('x-around','<style>:host{display:block}:host-context(.dark){padding:15px}</style><slot></slot>');
+el('x-in','<style>:host{display:block;padding:2px}::slotted(b){margin:13px}::slotted(p){height:41px}b{height:1px}</style><slot></slot><b></b>');
+el('x-nest','<style>x-in{border:3px solid}b{height:17px}</style><x-in><slot></slot></x-in><b></b>');
+const s=new CSSStyleSheet();s.replaceSync('p{height:37px}:host{padding:6px}');const r=ad.attachShadow({mode:'open'});r.innerHTML='<p>i</p><slot></slot>';r.adoptedStyleSheets=[s];
+const t=new CSSStyleSheet();t.replaceSync('.w{margin-top:21px}');document.adoptedStyleSheets=[t];
+const cs=(e,p)=>{const d=document.createElement('u');d.style.cssText='display:block;height:3px;width:'+(parseFloat(getComputedStyle(e)[p])||0)+'px';document.body.append(d)};
+const h=document.querySelector('x-host').shadowRoot;cs(h.querySelector('b'),'height');cs(h.querySelector('slot'),'paddingTop');cs(document.querySelector('x-out').shadowRoot.querySelector('.l'),'height');cs(document.querySelector('x-nest').shadowRoot.querySelector('b'),'height');cs(document.querySelector('x-nest').shadowRoot.querySelector('x-in').shadowRoot.querySelector('b'),'height');
+</script>

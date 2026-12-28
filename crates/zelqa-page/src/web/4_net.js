@@ -258,7 +258,7 @@
       setTimeout(() => G.dispatchEvent(new eventKinds.PopStateEvent('popstate', { state: past[at][0] })));
     },
   };
-  H.begin = to => { here = new URL(to); past[0][1] = here.href; };
+  H.begin = (to, shaded) => { if (shaded) shadesIn(document); here = new URL(to); past[0][1] = here.href; };
 
   // ----- time -----
 

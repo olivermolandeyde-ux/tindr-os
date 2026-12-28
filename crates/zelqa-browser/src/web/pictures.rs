@@ -281,6 +281,8 @@ pub fn said_wide(el: &Element, (wide, high): (f32, f32)) -> Option<f32> {
         wide,
         high,
         held: wide,
+        zero: 8.0,
+        line: 20.0,
     };
     for one in split_top(el.attr("sizes").unwrap_or(""), ',') {
         let one = one.trim();

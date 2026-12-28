@@ -40,6 +40,7 @@ const WEB: &str = concat!(
     include_str!("web/5_window.js"),
     include_str!("web/7_canvas.js"),
     include_str!("web/8_database.js"),
+    include_str!("web/9_paths.js"),
     include_str!("web/6_rest.js"),
 );
 
@@ -100,13 +101,16 @@ impl Scripts {
         let read = parse_whole(markup);
         page(vm).old_ways = read.quirks == Quirks::Yes;
         page(vm).doctype = read.doctype;
+        page(vm).shades = true;
         nodes::plant(vm, doc, read.root.children, false);
+        page(vm).shades = false;
         complete(vm, doc);
         if inside {
             hook(vm, "framed", &[]).ok()?;
         }
         let to = vm.text(address);
-        hook(vm, "begin", &[to]).ok()?;
+        let shaded = Value::Bool(markup.contains("shadowrootmode"));
+        hook(vm, "begin", &[to, shaded]).ok()?;
         scripts.loader.gather(vm);
         Some(scripts)
     }

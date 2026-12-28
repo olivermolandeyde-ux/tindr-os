@@ -267,3 +267,8 @@ kommandokøen, så vi kan snakke tilbake.
 - Avsnitt som bare inneholder et hardt mellomrom, forsvant. Det er rettet; mange sider bruker dem.
 - Valglister som skript fyller ut etter nummer, virker.
 - Alle 421 sidemalene: 97,5 % av elementene står rett, 360 sider er helt like Chromium.
+- Webkomponenter virker: stil, plasser og hendelser holdes innenfor hvert element.
+- Skript ser siden slik den er lest så langt, som i andre nettlesere.
+- Regulære uttrykk kan alle tegn i Unicode, og XPath er på plass.
+- Tredje vurdering: sidene 5, koden 4. Alle ni funnene er rettet, og en fjerde bestilles.
+- Hele testsettet i QEMU grønt på begge arkitekturer (40ee8e3).

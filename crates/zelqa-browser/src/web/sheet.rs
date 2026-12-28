@@ -3,6 +3,7 @@
 //! rules. Nothing here gives up: a rule that cannot be read is passed over, and the rest
 //! of the sheet counts. Values are kept as text; [`super::look`] reads them.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
@@ -23,6 +24,10 @@ const MOST_STEPS: u32 = 4_000;
 const MOST_IN_ALL: u32 = 6_000_000;
 
 /// The attribute, which no page can write, of a dialog that keeps from all else.
+/// Told of an element that casts a shadow, and of one that is part of another shadow than
+/// what it stands in: the key of what casts it.
+pub const HOST: &str = "\u{1}host";
+pub const SHADE: &str = "\u{1}shade";
 pub const MODAL: &str = "\u{1}modal";
 /// And of a popover that is shown.
 pub const POPPED: &str = "\u{1}popped";
@@ -98,6 +103,9 @@ enum Simple {
     Popped,
     /// `:scope`.
     Scope,
+    /// `:host`, with what is asked of it, and `:host-context()`.
+    Host(Vec<Selector>),
+    HostIn(Vec<Selector>),
     Always,
     Never,
 }
@@ -128,6 +136,17 @@ pub struct Selector {
     /// From the element itself and outwards; each with how it stands to the one before.
     parts: Vec<(Join, Vec<Simple>)>,
     beside: Option<Beside>,
+    through: Option<Box<Through>>,
+}
+
+/// What lies on the other side of the edge of a shadow from the rest of a selector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Through {
+    /// `::slotted()`: what is put in the place the rest speaks of.
+    Slotted(Vec<Selector>),
+    /// `::part()`: the names it must have in the shadow of what the rest speaks of, and
+    /// what else is asked of it.
+    Part(Vec<String>, Vec<Simple>),
 }
 
 /// The weight of a selector: names, then classes, then tags.
@@ -154,6 +173,8 @@ struct Rule {
     decls: Vec<Decl>,
     media: Vec<u16>,
     layer: u16,
+    /// Which shadows it counts in.
+    group: u16,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -181,6 +202,15 @@ pub struct Sheets {
     by_class: BTreeMap<String, Vec<(u32, u16)>>,
     by_tag: BTreeMap<String, Vec<(u32, u16)>>,
     other: Vec<(u32, u16)>,
+    /// Those that speak of what casts the shadow, of what is put in it, and of its parts.
+    of_hosts: Vec<(u32, u16)>,
+    of_slotted: Vec<(u32, u16)>,
+    of_parts: Vec<(u32, u16)>,
+    /// The group rules are added to, how many there are, and those that count in the
+    /// shadow of each element. Group 0 is that of the page itself.
+    group: u16,
+    groups: u16,
+    by_host: BTreeMap<u32, Vec<u16>>,
     /// What else is asked of an element where it is asked whether the pointer is over it.
     hovering: Vec<Vec<Simple>>,
 }
@@ -293,6 +323,20 @@ impl Sheets {
         }
         self.block(&text, &place, 0, &mut imports);
         imports
+    }
+
+    /// As [`Self::add_from`], for a sheet in the shadows of these elements, by their keys.
+    pub fn add_in(&mut self, text: &str, from: &str, hosts: &[u32]) {
+        if self.groups == u16::MAX {
+            return;
+        }
+        self.groups += 1;
+        self.group = self.groups;
+        for host in hosts {
+            self.by_host.entry(*host).or_default().push(self.group);
+        }
+        self.add_from(text, from);
+        self.group = 0;
     }
 
     fn block(&mut self, text: &str, place: &Place, depth: usize, imports: &mut Vec<String>) {
@@ -478,7 +522,8 @@ impl Sheets {
             .take(usize::from(u16::MAX))
             .collect();
         for (selector, _) in &selectors {
-            for (_, own) in &selector.parts {
+            let own = selector.parts.iter().map(|p| p.1.clone());
+            for own in own.chain(selector.asked_through()) {
                 if own.iter().any(asks_of_pointer) && self.hovering.len() < 20_000 {
                     let rest = own.iter().filter(|s| !asks_of_pointer(s)).cloned();
                     let rest: Vec<Simple> = rest.collect();
@@ -492,6 +537,21 @@ impl Sheets {
         for (at, (selector, _)) in selectors.iter().enumerate() {
             let entry = (number, at as u16);
             let last = &selector.parts[0].1;
+            match selector.through.as_deref() {
+                Some(Through::Slotted(_)) => {
+                    self.of_slotted.push(entry);
+                    continue;
+                }
+                Some(Through::Part(..)) => {
+                    self.of_parts.push(entry);
+                    continue;
+                }
+                None => {}
+            }
+            if last.iter().any(asks_of_host) {
+                self.of_hosts.push(entry);
+                continue;
+            }
             let id = last.iter().find_map(|s| match s {
                 Simple::Id(id) => Some(id),
                 _ => None,
@@ -518,6 +578,7 @@ impl Sheets {
             decls,
             media: place.media.clone(),
             layer: place.layer,
+            group: self.group,
         });
     }
 
@@ -557,13 +618,40 @@ impl Sheets {
     /// leaves it.
     pub fn minds_pointer(&self, dom: &Dom<'_>, at: usize) -> bool {
         let fits = |all: &Vec<Simple>| all.iter().all(|s| simply(s, dom, at, &mut 0));
-        self.hovering.iter().any(fits)
+        // What casts a shadow may be spoken of from in there.
+        dom.now.set(at + 1);
+        let minds = self.hovering.iter().any(fits);
+        dom.now.set(0);
+        minds
     }
 
     /// Whether any rule speaks of this part of elements.
     pub fn speaks_of(&self, part: Beside) -> bool {
         let mut all = self.rules.iter().flat_map(|r| &r.selectors);
         all.any(|(s, _)| s.beside == Some(part))
+    }
+
+    /// Finds those of `entries` that `whole` says fit across the edge of a shadow.
+    fn through(
+        &self,
+        entries: &[(u32, u16)],
+        mine: &[u16],
+        (beside, rank): (Option<Beside>, u8),
+        window: &dyn Fn(u16) -> bool,
+        whole: &dyn Fn(&Selector) -> bool,
+        found: &mut Vec<(u8, u16, Weight, u32)>,
+    ) {
+        for &(rule, which) in entries {
+            let r = &self.rules[rule as usize];
+            let (selector, weight) = &r.selectors[usize::from(which)];
+            if selector.beside == beside
+                && mine.contains(&r.group)
+                && r.media.iter().all(|&m| window(m))
+                && whole(selector)
+            {
+                found.push((rank, r.layer, *weight, rule));
+            }
+        }
     }
 
     /// The declarations for element `at`, the ones that count most last.
@@ -577,35 +665,118 @@ impl Sheets {
         let el = dom.nodes[at].el;
         let none: &[(u32, u16)] = &[];
         let list = |found: Option<&'a Vec<(u32, u16)>>| found.map_or(none, Vec::as_slice);
-        let mut found: Vec<(u16, Weight, u32)> = Vec::new();
-        let mut look = |entries: &'a [(u32, u16)]| {
+        // By how far out the rule stands: the page counts over the shadows in it.
+        let mut found: Vec<(u8, u16, Weight, u32)> = Vec::new();
+        let scope = dom.nodes[at].scope;
+        const HERE: &[u16] = &[0];
+        let groups = |scope: usize| match scope {
+            0 => HERE,
+            _ => {
+                let found = self.by_host.get(&dom.key_of(scope));
+                found.map_or(&[][..], Vec::as_slice)
+            }
+        };
+        let mine = groups(scope);
+        let mut look = |entries: &'a [(u32, u16)], mine: &[u16], rank: u8| {
             for &(rule, which) in entries {
                 let r = &self.rules[rule as usize];
                 let (selector, weight) = &r.selectors[usize::from(which)];
                 if selector.beside == beside
+                    && (self.own || mine.contains(&r.group))
                     && r.media
                         .iter()
                         .all(|&m| self.holds(m, dom, at, beside.is_some(), holding))
                     && among(&r.needs[usize::from(which)], &dom.nodes[at].above)
                     && fits_yet(selector, dom, at, &holding.1)
                 {
-                    found.push((r.layer, *weight, rule));
+                    found.push((rank, r.layer, *weight, rule));
                 }
             }
         };
+        dom.now.set(scope);
+        const OWN: u8 = 100;
         if let Some(id) = el.attr("id") {
-            look(list(self.by_id.get(id)));
+            look(list(self.by_id.get(id)), mine, OWN);
         }
         for class in el.attr("class").unwrap_or("").split_ascii_whitespace() {
-            look(list(self.by_class.get(class)));
+            look(list(self.by_class.get(class)), mine, OWN);
         }
-        look(list(self.by_tag.get(&el.tag)));
-        look(&self.other);
+        look(list(self.by_tag.get(&el.tag)), mine, OWN);
+        look(&self.other, mine, OWN);
+        if dom.shaded && !self.own {
+            let window = |m: u16| self.holds(m, dom, at, beside.is_some(), holding);
+            if el.attr(HOST).is_some() && !self.of_hosts.is_empty() {
+                dom.now.set(at + 1);
+                look(&self.of_hosts, groups(at + 1), 0);
+            }
+            let mut rank = OWN - 1;
+            let mut slot = dom.slot_of(at).filter(|_| !self.of_slotted.is_empty());
+            while let Some(place) = slot {
+                let scope = dom.nodes[place].scope;
+                dom.now.set(scope);
+                let whole = |s: &Selector| match s.through.as_deref() {
+                    Some(Through::Slotted(all)) => {
+                        all.iter().any(|s| fits(s, dom, at, &mut 0))
+                            && fits_yet(s, dom, place, &holding.1)
+                    }
+                    _ => false,
+                };
+                self.through(
+                    &self.of_slotted,
+                    groups(scope),
+                    (beside, rank),
+                    &window,
+                    &whole,
+                    &mut found,
+                );
+                rank = rank.saturating_sub(1).max(1);
+                slot = dom.slot_of(place);
+            }
+            let names = el.attr("part").filter(|_| !self.of_parts.is_empty());
+            let split = |all: &str| -> Vec<String> {
+                all.split_ascii_whitespace().map(String::from).collect()
+            };
+            let mut names = names.map(split).unwrap_or_default();
+            let (mut rank, mut inner) = (OWN + 1, scope);
+            while inner != 0 && !names.is_empty() {
+                let host = inner - 1;
+                let outer = dom.nodes[host].scope;
+                dom.now.set(outer);
+                let whole = |s: &Selector| match s.through.as_deref() {
+                    Some(Through::Part(asked, more)) => {
+                        asked.iter().all(|a| names.contains(a))
+                            && more.iter().all(|m| simply(m, dom, at, &mut 0))
+                            && fits_yet(s, dom, host, &holding.1)
+                    }
+                    _ => false,
+                };
+                self.through(
+                    &self.of_parts,
+                    groups(outer),
+                    (beside, rank),
+                    &window,
+                    &whole,
+                    &mut found,
+                );
+                // What it hands on further out, perhaps by another name.
+                let on = dom.nodes[host].el.attr("exportparts").unwrap_or("");
+                names = on
+                    .split(',')
+                    .filter_map(|one| {
+                        let (from, to) = one.split_once(':').unwrap_or((one, one));
+                        let held = names.iter().any(|n| n == from.trim());
+                        held.then(|| to.trim().to_string())
+                    })
+                    .collect();
+                (rank, inner) = (rank.saturating_add(1), outer);
+            }
+        }
+        dom.now.set(0);
         found.sort_unstable();
         // The same rule by its lighter selectors is only said again.
         found
             .iter()
-            .map(|f| self.rules[f.2 as usize].decls.as_slice())
+            .map(|f| self.rules[f.3 as usize].decls.as_slice())
             .collect()
     }
 }
@@ -985,6 +1156,7 @@ fn selector(text: &str, depth: usize) -> Option<Selector> {
     let mut parts: Vec<(Join, Vec<Simple>)> = Vec::new();
     let mut join = Join::Inside;
     let mut beside = None;
+    let mut through = None;
     let mut rest = text.trim();
     // Inside `:has()` one may begin with how it stands to the element.
     while !rest.is_empty() {
@@ -996,14 +1168,15 @@ fn selector(text: &str, depth: usize) -> Option<Selector> {
         };
         join = sign;
         rest = after.trim_start();
-        let (compound, drawn, after) = compound(rest, depth)?;
+        let (compound, drawn, over, after) = compound(rest, depth)?;
         if after.len() == rest.len() {
             return None;
         }
         beside = drawn;
+        through = over;
         parts.push((join, compound));
         join = Join::Inside;
-        if beside.is_some() && !after.trim().is_empty() {
+        if (beside.is_some() || through.is_some()) && !after.trim().is_empty() {
             return None;
         }
         rest = after.trim_start();
@@ -1017,14 +1190,19 @@ fn selector(text: &str, depth: usize) -> Option<Selector> {
     for (at, (_, compound)) in parts.into_iter().enumerate().rev() {
         out.push((joins[at], compound));
     }
-    Some(Selector { parts: out, beside })
+    Some(Selector {
+        parts: out,
+        beside,
+        through: through.map(Box::new),
+    })
 }
 
-type Compound<'a> = (Vec<Simple>, Option<Beside>, &'a str);
+type Compound<'a> = (Vec<Simple>, Option<Beside>, Option<Through>, &'a str);
 
 fn compound(text: &str, depth: usize) -> Option<Compound<'_>> {
     let mut out = Vec::new();
     let mut beside = None;
+    let mut through = None;
     let mut rest = text;
     while let Some(first) = rest.chars().next() {
         match first {
@@ -1071,13 +1249,28 @@ fn compound(text: &str, depth: usize) -> Option<Compound<'_>> {
                     "placeholder" | "-webkit-input-placeholder" => {
                         beside = Some(Beside::Placeholder);
                     }
+                    "slotted" if double && through.is_none() => {
+                        through = Some(Through::Slotted(all_of(inside?, depth)?));
+                    }
+                    "part" if double && through.is_none() => {
+                        let names = inside?.split_ascii_whitespace();
+                        through =
+                            Some(Through::Part(names.map(String::from).collect(), Vec::new()));
+                    }
                     _ if double => {
                         if !found.starts_with("-webkit-") && !DRAWN_ELSEWHERE.contains(&&*found) {
                             return None;
                         }
                         out.push(Simple::Never);
                     }
-                    _ => out.push(pseudo(&found, inside, depth)?),
+                    _ => {
+                        let asked = pseudo(&found, inside, depth)?;
+                        match &mut through {
+                            None => out.push(asked),
+                            Some(Through::Part(_, more)) => more.push(asked),
+                            Some(Through::Slotted(_)) => return None,
+                        }
+                    }
                 }
             }
             c if c.is_whitespace() || matches!(c, '>' | '+' | '~') => break,
@@ -1091,10 +1284,10 @@ fn compound(text: &str, depth: usize) -> Option<Compound<'_>> {
             }
         }
     }
-    if out.is_empty() && beside.is_some() {
+    if out.is_empty() && (beside.is_some() || through.is_some()) {
         out.push(Simple::Always);
     }
-    Some((out, beside, rest))
+    Some((out, beside, through, rest))
 }
 
 /// Parts of elements that a page may speak of, and that are drawn as they are here.
@@ -1105,8 +1298,6 @@ const DRAWN_ELSEWHERE: &[&str] = &[
     "details-content",
     "cue",
     "cue-region",
-    "part",
-    "slotted",
     "target-text",
     "search-text",
     "spelling-error",
@@ -1160,7 +1351,6 @@ const NOT_SO: &[&str] = &[
     "interest-source",
     "interest-target",
     "has-slotted",
-    "host-context",
     "first",
     "left",
     "right",
@@ -1208,7 +1398,12 @@ fn many(text: Option<&str>, depth: usize) -> Vec<Selector> {
 
 fn pseudo(name: &str, inside: Option<&str>, depth: usize) -> Option<Simple> {
     Some(match name {
-        "root" | "host" => Simple::Root,
+        "root" => Simple::Root,
+        "host" => Simple::Host(match inside {
+            Some(inside) => all_of(inside, depth)?,
+            None => Vec::new(),
+        }),
+        "host-context" => Simple::HostIn(all_of(inside?, depth)?),
         "scope" => Simple::Scope,
         "first-child" => Simple::Nth(0, 1, false, false),
         "last-child" => Simple::Nth(0, 1, true, false),
@@ -1224,9 +1419,11 @@ fn pseudo(name: &str, inside: Option<&str>, depth: usize) -> Option<Simple> {
                     Vec::from([Simple::Not(Vec::from([Selector {
                         parts: Vec::from([(Join::Inside, ends.to_vec())]),
                         beside: None,
+                        through: None,
                     }]))]),
                 )]),
                 beside: None,
+                through: None,
             }]))
         }
         "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
@@ -1325,7 +1522,7 @@ fn weight(selector: &Selector) -> Weight {
                 Simple::Not(all) | Simple::Any(all, true) | Simple::Has(all) => {
                     all.iter().map(weight).max().unwrap_or_default()
                 }
-                Simple::NthOf(.., all) => {
+                Simple::NthOf(.., all) | Simple::Host(all) | Simple::HostIn(all) => {
                     let most = all.iter().map(weight).max().unwrap_or_default();
                     (most.0, most.1 + 1, most.2)
                 }
@@ -1333,7 +1530,39 @@ fn weight(selector: &Selector) -> Weight {
             });
         }
     }
+    match selector.through.as_deref() {
+        None => {}
+        Some(Through::Slotted(all)) => {
+            add((0, 0, 1));
+            add(all.iter().map(weight).max().unwrap_or_default());
+        }
+        Some(Through::Part(_, more)) => add((0, more.len() as u16, 1)),
+    }
     sum
+}
+
+/// Whether it speaks of what casts the shadow the rule is in.
+fn asks_of_host(simple: &Simple) -> bool {
+    match simple {
+        Simple::Host(_) | Simple::HostIn(_) => true,
+        Simple::Any(all, _) => all.iter().any(|s| s.parts[0].1.iter().any(asks_of_host)),
+        _ => false,
+    }
+}
+
+impl Selector {
+    /// What is asked of what lies across the edge of a shadow.
+    fn asked_through(&self) -> Option<Vec<Simple>> {
+        match self.through.as_deref()? {
+            Through::Slotted(all) => Some(Vec::from([Simple::Any(all.clone(), true)])),
+            Through::Part(names, more) => {
+                let named = names.iter();
+                let named =
+                    named.map(|n| Simple::Attr("part".into(), Compare::Word, n.clone(), false));
+                Some(named.chain(more.iter().cloned()).collect())
+            }
+        }
+    }
 }
 
 /// As [`fits`], while there are steps left for the page.
@@ -1341,12 +1570,14 @@ fn weight(selector: &Selector) -> Weight {
 fn asks_of_pointer(simple: &Simple) -> bool {
     match simple {
         Simple::Hover => true,
-        Simple::Not(all) | Simple::Any(all, _) | Simple::Has(all) | Simple::NthOf(.., all) => {
-            all.iter().any(|s| {
-                let mut own = s.parts.iter().flat_map(|p| &p.1);
-                own.any(asks_of_pointer)
-            })
-        }
+        Simple::Not(all)
+        | Simple::Any(all, _)
+        | Simple::Has(all)
+        | Simple::Host(all)
+        | Simple::NthOf(.., all) => all.iter().any(|s| {
+            let mut own = s.parts.iter().flat_map(|p| &p.1);
+            own.any(asks_of_pointer)
+        }),
         _ => false,
     }
 }
@@ -1389,13 +1620,13 @@ fn fits_yet(selector: &Selector, dom: &Dom<'_>, at: usize, taken: &Cell<u32>) ->
         return false;
     }
     let mut steps = 0;
-    let found = fits(selector, dom, at, &mut steps);
+    let found = from_part(selector, 0, dom, at, None, &mut steps);
     taken.set(taken.get().saturating_add(steps));
     found
 }
 
 fn fits(selector: &Selector, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
-    from_part(selector, 0, dom, at, None, steps)
+    selector.through.is_none() && from_part(selector, 0, dom, at, None, steps)
 }
 
 /// Whether element `at` fits part `n` and the rest of the selector fits around it. Inside
@@ -1413,6 +1644,10 @@ fn from_part(
         return false;
     }
     let (join, compound) = &s.parts[n];
+    // What casts a shadow is known in there only by that.
+    if dom.now.get() == at + 1 && !compound.iter().any(asks_of_host) {
+        return false;
+    }
     if !compound.iter().all(|simple| simply(simple, dom, at, steps)) {
         return false;
     }
@@ -1421,19 +1656,19 @@ fn from_part(
     }
     let node = &dom.nodes[at];
     match join {
-        Join::Child => node
-            .parent
+        Join::Child => dom
+            .around(at)
             .is_some_and(|p| from_part(s, n + 1, dom, p, anchor, steps)),
         Join::Next => node
             .before
             .is_some_and(|b| from_part(s, n + 1, dom, b, anchor, steps)),
         Join::Inside => {
-            let mut up = node.parent;
+            let mut up = dom.around(at);
             while let Some(p) = up {
                 if from_part(s, n + 1, dom, p, anchor, steps) {
                     return true;
                 }
-                up = dom.nodes[p].parent;
+                up = dom.around(p);
             }
             false
         }
@@ -1464,6 +1699,32 @@ fn simply(simple: &Simple, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
             compared(value, *how, want, *any_case)
         }
         Simple::Root | Simple::Scope => el.tag == "html",
+        Simple::Host(all) => {
+            let scope = dom.now.get();
+            if scope != at + 1 || el.attr(HOST).is_none() {
+                return false;
+            }
+            // It is asked of as one of the page it stands in.
+            dom.now.set(node.scope);
+            let fit = all.is_empty() || all.iter().any(|s| fits(s, dom, at, steps));
+            dom.now.set(scope);
+            fit
+        }
+        Simple::HostIn(all) => {
+            let scope = dom.now.get();
+            if scope != at + 1 || el.attr(HOST).is_none() {
+                return false;
+            }
+            let mut up = Some(at);
+            let mut fit = false;
+            while let Some(one) = up.filter(|_| !fit) {
+                dom.now.set(dom.nodes[one].scope);
+                fit = all.iter().any(|s| fits(s, dom, one, steps));
+                up = dom.nodes[one].parent;
+            }
+            dom.now.set(scope);
+            fit
+        }
         Simple::Empty => el.children.is_empty(),
         Simple::Nth(a, b, last, own) => {
             let place = dom.place(at, *last, *own) as i32;
@@ -1798,6 +2059,10 @@ pub trait Live {
     fn tag(&self, at: u32) -> &str;
     fn attr(&self, at: u32, name: &str) -> Option<&str>;
     fn parent(&self, at: u32) -> Option<u32>;
+    /// What casts the shadow it stands outermost in.
+    fn host(&self, _: u32) -> Option<u32> {
+        None
+    }
     /// The element before it, and the one after.
     fn beside(&self, at: u32, after: bool) -> Option<u32>;
     fn first(&self, at: u32) -> Option<u32>;
@@ -1832,7 +2097,7 @@ pub fn read_selectors(text: &str) -> Option<Vec<Selector>> {
 /// Whether any of `all` fits the element.
 pub fn live_fits(all: &[Selector], live: &dyn Live, at: u32) -> bool {
     all.iter()
-        .any(|s| s.beside.is_none() && live_part(s, 0, live, at, None))
+        .any(|s| s.beside.is_none() && s.through.is_none() && live_part(s, 0, live, at, None))
 }
 
 fn live_part(s: &Selector, n: usize, live: &dyn Live, at: u32, anchor: Option<u32>) -> bool {
@@ -1893,11 +2158,11 @@ fn live_simple(simple: &Simple, live: &dyn Live, at: u32) -> bool {
         Simple::Any(all, _) => live_fits(all, live, at),
         Simple::Link => live.tag(at) == "a" && live.attr(at, "href").is_some(),
         Simple::Checked => live.ticked(at),
-        Simple::Unwritten | Simple::Never => false,
+        Simple::Unwritten | Simple::Never | Simple::Host(_) | Simple::HostIn(_) => false,
         Simple::Hover => {
             let mut up = live.hovered();
             while let Some(one) = up.filter(|one| *one != at) {
-                up = live.parent(one);
+                up = live.parent(one).or_else(|| live.host(one));
             }
             up.is_some()
         }
@@ -1909,7 +2174,8 @@ fn live_simple(simple: &Simple, live: &dyn Live, at: u32) -> bool {
                 if one == at {
                     return true;
                 }
-                up = live.parent(one).filter(|_| *within);
+                let out = live.parent(one).or_else(|| live.host(one));
+                up = out.filter(|_| *within);
             }
             false
         }),

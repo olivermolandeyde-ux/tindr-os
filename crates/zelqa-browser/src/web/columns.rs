@@ -17,6 +17,8 @@ const MOST: i32 = 1000;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Said {
     pub count: Option<u16>,
+    /// The first are filled before the next, when the box has a height.
+    pub filled: bool,
     /// The least one of them is wide, in pixels.
     pub wide: Option<f32>,
     /// The line between them, when it is seen: how wide, its colour and how it is drawn.
@@ -99,7 +101,9 @@ pub fn lay<'b>(
             .iter()
             .position(|k| k.look.spans_all && !k.look.is_free());
         let to = from + to.unwrap_or(some.len());
+        let around = core::mem::replace(&mut flow.in_columns, true);
         let inside = flow.some_of(b, &b.kids[from..to], wide, None);
+        flow.in_columns = around;
         from = to;
         if inside.kids.is_empty() && inside.marks.is_empty() && inside.free.is_empty() {
             continue;
@@ -132,16 +136,22 @@ fn beside<'b>(
     };
     let mut free = inside.free;
     let mut solid = Vec::new();
-    solids(&rest, 0, 0, &mut solid);
+    let mut parted = Vec::new();
+    solids(&rest, 0, 0, &mut solid, &mut parted);
+    parted.sort_unstable();
     solid.sort_unstable();
     let least = (whole + count - 1) / count;
     let high = match limit {
-        Some(limit) if ends(&solid, limit).0.len() as i32 >= count => limit,
+        Some(limit)
+            if look.columned.filled || ends(&solid, &parted, limit).0.len() as i32 >= count =>
+        {
+            limit
+        }
         limit => {
             // The lowest that has room for all of it.
             let (mut low, mut high) = (least, whole.max(least));
             let fits = |high: i32| {
-                let (ends, tall) = ends(&solid, high);
+                let (ends, tall) = ends(&solid, &parted, high);
                 ends.len() < count as usize && tall <= high
             };
             if fits(low) {
@@ -157,13 +167,13 @@ fn beside<'b>(
             limit.map_or(high, |l| high.min(l))
         }
     };
-    let ends = ends(&solid, high).0;
+    let ends = ends(&solid, &parted, high).0;
     let (mut from, mut used) = (0, 0);
     let mut n = 0;
     for end in ends.iter().map(|e| Some(*e)).chain([None]) {
         let (piece, next) = match end {
             Some((end, next)) => {
-                let lower = cut(&mut rest, end - from, next - end);
+                let lower = cut(&mut rest, (end - from, high), next - end);
                 (core::mem::replace(&mut rest, lower), next)
             }
             None => (core::mem::take(&mut rest), i32::MAX),
@@ -205,6 +215,7 @@ fn beside<'b>(
 fn rule<'b>(look: &Look, x: i32, y: i32, h: i32) -> Frag<'b> {
     let mut own = Look::first();
     let (wide, ink, stroke) = &look.columned.rule;
+    let stroke = stroke.map(super::joined::shared);
     own.border[3] = *wide;
     own.border_ink = [ink.unwrap_or(look.ink); 4];
     own.strokes = [stroke.unwrap_or_default(); 4];
@@ -219,40 +230,78 @@ fn rule<'b>(look: &Look, x: i32, y: i32, h: i32) -> Frag<'b> {
     }
 }
 
-/// What may not be cut: from where to where down it goes.
-fn solids(frag: &Frag<'_>, y: i32, deep: usize, out: &mut Vec<(i32, i32)>) {
+/// What may not be cut: from where to where down it goes. A column ends at each of the
+/// places in `parted`, whatever room is left in it.
+fn solids(frag: &Frag<'_>, y: i32, deep: usize, out: &mut Vec<(i32, i32)>, parted: &mut Vec<i32>) {
     let mut lines: Vec<(i32, i32)> = Vec::new();
     for mark in &frag.marks {
         match mark {
-            Mark::Words { base, look, .. } => {
-                let (up, down) = super::lines::halves(look);
-                let (top, foot) = (y + base - up, y + base + down);
-                match lines.last_mut().filter(|l| l.1 > top) {
-                    Some(last) => *last = (last.0.min(top), last.1.max(foot)),
-                    None => lines.push((top, foot)),
-                }
-            }
+            Mark::Line(top, foot) => lines.push((y + top, y + foot)),
             Mark::Place { y: at, h, .. } | Mark::Back { y: at, h, .. } => {
                 out.push((y + at, y + at + h));
             }
-            Mark::Name(..) => {}
+            Mark::Words { .. } | Mark::Name(..) => {}
         }
     }
     // No line stands alone: neither the first of a paragraph nor its last.
     if let [first, second, ..] = lines[..] {
         out.push((first.0, second.1));
     }
-    if let [.., second, last] = lines[..] {
+    if let [_, .., second, last] = lines[..]
+        && lines.len() > 3
+    {
         out.push((second.0, last.1));
     }
     out.append(&mut lines);
     for kid in &frag.kids {
         let top = y + kid.y;
-        match may_cut(kid) && deep < 60 {
-            true => solids(kid, top, deep + 1, out),
-            false => out.push((top, top + kid.h)),
+        let said = kid.look.as_ref().map_or([false; 2], |l| l.parted);
+        parted.extend(said[0].then_some(top));
+        parted.extend(said[1].then_some(top + kid.h));
+        if !may_cut(kid) || deep >= 60 {
+            out.push((top, top + kid.h));
+            continue;
+        }
+        if kid.kids.is_empty() && kid.marks.is_empty() {
+            // Nothing is in it, so it may be cut anywhere.
+            let slice = PARTS.max(kid.h / 200);
+            let all = (0..kid.h).step_by(slice as usize);
+            out.extend(all.map(|at| (top + at, top + (at + slice).min(kid.h))));
+            continue;
+        }
+        let from = out.len();
+        solids(kid, top, deep + 1, out, parted);
+        // Its edges go with what is first and last in it.
+        let edges = kid.look.as_ref().map_or([0; 4], |l| edges(l, kid.w));
+        let inner = &mut out[from..];
+        let first = inner.iter().map(|s| s.0).min().unwrap_or(0);
+        let last = inner.iter().map(|s| s.1).max().unwrap_or(0);
+        for one in inner {
+            if one.0 == first && edges[0] > 0 {
+                one.0 = one.0.min(top);
+            }
+            if one.1 == last && edges[2] > 0 {
+                one.1 += edges[2];
+            }
         }
     }
+}
+
+/// Takes away the line at `side`, over or under, and the round corners there.
+fn open(look: &mut Rc<Look>, side: usize) {
+    let own = Rc::make_mut(look);
+    own.border[side] = 0;
+    for corner in [side, side + 1] {
+        own.radius[corner] = Len::ZERO;
+        if let Some(down) = &mut own.radius_down {
+            down[corner] = Len::ZERO;
+        }
+    }
+}
+
+/// The line and the room at each side of a box, inside it.
+fn edges(look: &Look, wide: i32) -> [i32; 4] {
+    [0, 1, 2, 3].map(|n| look.border[n] * PARTS + look.padding[n].part(wide).max(0))
 }
 
 /// Whether a box may go on in the next column.
@@ -265,19 +314,30 @@ fn may_cut(frag: &Frag<'_>) -> bool {
         && !look.cut
         && !look.closed
         && look.float.is_none()
-        && !(frag.kids.is_empty() && frag.marks.is_empty())
+        && !frag.solid
 }
 
 /// Where each column but the last ends, and where the next begins, when none is higher
 /// than `high`, and how high the highest is all the same: what may not be cut goes over.
 /// `solid` is in order.
-fn ends(solid: &[(i32, i32)], high: i32) -> (Vec<(i32, i32)>, i32) {
+fn ends(solid: &[(i32, i32)], parted: &[i32], high: i32) -> (Vec<(i32, i32)>, i32) {
     let mut out: Vec<(i32, i32)> = Vec::new();
     let (mut from, mut end, mut tall) = (0, 0, 0);
     // Where the first in this column begins.
     let mut begun = None;
+    let mut parted = parted.iter().copied().peekable();
     for (n, &(top, foot)) in solid.iter().enumerate() {
         let first = *begun.get_or_insert(top);
+        let mut part = None;
+        while let Some(at) = parted.next_if(|&at| at <= top) {
+            part = Some(at).filter(|&at| at > first);
+        }
+        if let Some(next) = part {
+            out.push((end.min(next), next));
+            (from, end, begun) = (next, foot, Some(next));
+            tall = tall.max(foot - from);
+            continue;
+        }
         if foot - from <= high || top <= first {
             end = end.max(foot);
             tall = tall.max(foot - from);
@@ -297,8 +357,9 @@ fn ends(solid: &[(i32, i32)], high: i32) -> (Vec<(i32, i32)>, i32) {
     (out, tall)
 }
 
-/// Takes from `frag` all that is below `at`, less the `skipped` room there.
-fn cut<'b>(frag: &mut Frag<'b>, at: i32, skipped: i32) -> Frag<'b> {
+/// Takes from `frag` all that is below `at`, less the `skipped` room there. What goes on
+/// in the next column fills this one, down to `full`.
+fn cut<'b>(frag: &mut Frag<'b>, (at, full): (i32, i32), skipped: i32) -> Frag<'b> {
     let below = at + skipped;
     let mut lower = Frag {
         x: frag.x,
@@ -313,14 +374,14 @@ fn cut<'b>(frag: &mut Frag<'b>, at: i32, skipped: i32) -> Frag<'b> {
     };
     // It has no line where it is cut.
     if let Some(look) = &mut frag.look {
-        if look.border != [0; 4] {
-            Rc::make_mut(look).border[2] = 0;
+        if look.border != [0; 4] || look.radius != [const { Len::ZERO }; 4] {
+            open(look, 2);
             lower.look = lower.look.take().map(|mut l| {
-                Rc::make_mut(&mut l).border[0] = 0;
+                open(&mut l, 0);
                 l
             });
         }
-        frag.h = at;
+        frag.h = at.max(full);
     }
     for mut mark in core::mem::take(&mut frag.marks) {
         let (y, on) = match &mut mark {
@@ -329,6 +390,7 @@ fn cut<'b>(frag: &mut Frag<'b>, at: i32, skipped: i32) -> Frag<'b> {
                 (*base - up, base)
             }
             Mark::Place { y, .. } | Mark::Back { y, .. } | Mark::Name(_, y) => (*y, y),
+            Mark::Line(y, _) => (*y, y),
         };
         if y < below {
             frag.marks.push(mark);
@@ -342,7 +404,7 @@ fn cut<'b>(frag: &mut Frag<'b>, at: i32, skipped: i32) -> Frag<'b> {
             kid.y -= below;
             lower.kids.push(kid);
         } else if kid.y + kid.h > below && may_cut(&kid) {
-            let within = at - kid.y;
+            let within = (at - kid.y, full - kid.y);
             lower.kids.push(cut(&mut kid, within, skipped));
             frag.kids.push(kid);
         } else {
