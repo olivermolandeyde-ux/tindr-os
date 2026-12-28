@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use super::boxes::Bx;
 use super::flow::{Flow, Frag, InsideOf, Room};
 use super::look::{Display, Hang};
-use super::value::{Ink, Len};
+use super::value::{Ink, Len, PARTS};
 use crate::html::MAX_PAGE_NODES;
 
 /// The most columns and rows followed.
@@ -132,7 +132,7 @@ pub fn columns_of(
         }
     }
     for (column, said) in columns.iter_mut().zip(said) {
-        if let Some(own) = said.size(None) {
+        if let Some(own) = said.parts(None) {
             column.1 = own.max(column.0);
         }
     }
@@ -161,7 +161,7 @@ pub fn columns_of(
 fn fixed(rows: &[Row<'_>], said: &[Len], count: usize, room: i32) -> Vec<i32> {
     let mut own: Vec<Option<i32>> = alloc::vec![None; count];
     for (own, said) in own.iter_mut().zip(said) {
-        *own = said.size(Some(room));
+        *own = said.parts(Some(room));
     }
     for (cell, at) in rows.first().map_or(&[][..], |r| &r.cells) {
         let look = &cell.look;
@@ -170,7 +170,7 @@ fn fixed(rows: &[Row<'_>], said: &[Len], count: usize, room: i32) -> Vec<i32> {
         } else {
             super::flow::across(look)
         };
-        if let Some(wide) = look.width.size(Some(room)) {
+        if let Some(wide) = look.width.parts(Some(room)) {
             let count = usize::from(cell.span.0);
             for own in own.iter_mut().skip(*at).take(count) {
                 *own = own.or(Some((wide + edges) / count as i32));
@@ -198,27 +198,27 @@ fn fixed(rows: &[Row<'_>], said: &[Len], count: usize, room: i32) -> Vec<i32> {
 
 #[inline(never)]
 pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'b> {
-    let between = b.look.gap[1].of(0);
+    let between = b.look.gap[1].part(0);
     let rows = rows_of(b);
     let columns = columns_of(flow, &rows, &b.columns, between);
     let count = columns.len();
     // Cells that share their lines still begin at the table's own edge.
     let edge = between.max(0);
-    let apart = b.look.gap[0].of(0);
+    let apart = b.look.gap[0].part(0);
     let room = (w - 2 * edge - between * (count as i32 - 1).max(0)).max(0);
     // Shares of the table's width that cells ask for.
     let mut asked: Vec<Option<i32>> = alloc::vec![None; count];
     for row in &rows {
         for (cell, at) in &row.cells {
             if cell.span.0 == 1 && cell.look.width.is_share() {
-                let want = cell.look.width.of(room).max(columns[*at].0);
+                let want = cell.look.width.part(room).max(columns[*at].0);
                 asked[*at] = Some(asked[*at].unwrap_or(0).max(want));
             }
         }
     }
     for (n, said) in b.columns.iter().enumerate().take(count) {
         if said.is_share() {
-            asked[n] = Some(said.of(room).max(columns[n].0));
+            asked[n] = Some(said.part(room).max(columns[n].0));
         }
     }
     let low: i32 = columns.iter().map(|c| c.0).sum();
@@ -295,8 +295,8 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
             ..Room::default()
         };
         let mut frag = flow.alone(kid, room);
-        frag.y = *y + kid.look.margin[0].of(w);
-        *y = frag.y + frag.h + kid.look.margin[2].of(w);
+        frag.y = *y + kid.look.margin[0].part(w);
+        *y = frag.y + frag.h + kid.look.margin[2].part(w);
         kids.push(frag);
     };
     let over = |k: &&Bx| k.look.display == Display::Block && !k.look.below;
@@ -314,13 +314,13 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
         .map(|r| {
             r.row
                 .filter(|_| between < 0)
-                .map_or(0, |r| r.look.border[2])
+                .map_or(0, |r| r.look.border[2] * PARTS)
         })
         .collect();
     let mut laid: Vec<Vec<(Frag<'b>, usize, usize)>> = Vec::with_capacity(rows.len());
     let mut highs: Vec<i32> = Vec::with_capacity(rows.len());
     for (n, row) in rows.iter().enumerate() {
-        let said = row.row.and_then(|r| r.look.height.size(None));
+        let said = row.row.and_then(|r| r.look.height.parts(None));
         let mut high = said.unwrap_or(0);
         let mut cells = Vec::with_capacity(row.cells.len());
         for (cell, at) in &row.cells {
@@ -484,12 +484,12 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
                 let (bare_left, bare_top) = (own.border[3] == 0, own.border[0] == 0);
                 frag.look = Some(shared);
                 if frag.x > edge && bare_left {
-                    (frag.x, frag.w) = (frag.x + 1, frag.w - 1);
-                    frag.inwards(-1, 0);
+                    (frag.x, frag.w) = (frag.x + PARTS, frag.w - PARTS);
+                    frag.inwards(-PARTS, 0);
                 }
                 if from > 0 && bare_top {
-                    (frag.y, frag.h) = (frag.y + 1, frag.h - 1);
-                    frag.inwards(0, -1);
+                    (frag.y, frag.h) = (frag.y + PARTS, frag.h - PARTS);
+                    frag.inwards(0, -PARTS);
                 }
             }
             kids.push(frag);

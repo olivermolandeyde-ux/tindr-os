@@ -8,28 +8,37 @@ use alloc::vec::Vec;
 
 use zelqa_gfx::FP;
 
-use super::boxes::{Bx, Kind, Word, whole, wide};
-use super::flow::{Flow, Frag, Mark, Shares};
+use super::boxes::{Bx, Kind, Word, wide};
+use super::flow::{Flow, Frag, Mark};
 use super::look::{Across, Display, Hang, Look};
-use super::value::round;
+use super::value::{PARTS, in_parts};
 use super::ways::{self, Way};
 
 /// How far the letters go over and under their line, and half the room around them.
 fn letters(look: &Look) -> (i32, i32) {
     let (over, under, _) = look.tall();
-    (over, under)
+    (over * PARTS, under * PARTS)
 }
 
 /// How much of a line's height is over the line the letters stand on, and under it.
 fn halves(look: &Look) -> (i32, i32) {
     let (over, under) = letters(look);
-    let high = look.line_height();
-    let up = over + (high - over - under).div_euclid(2);
+    let high = look.line_parts();
+    // Letters stand on whole pixels from the top of their line.
+    let up = over + (high - over - under).div_euclid(2 * PARTS) * PARTS;
     (up, high - up)
 }
 
-fn parts(px: i32) -> i32 {
-    px.saturating_mul(FP)
+/// So many parts of words are one of those that boxes are laid out in.
+const FINER: i32 = FP / PARTS;
+
+fn parts(of_boxes: i32) -> i32 {
+    of_boxes.saturating_mul(FINER)
+}
+
+/// The parts boxes are laid out in that hold so many of those of words.
+pub fn whole(of_words: i32) -> i32 {
+    of_words.div_euclid(FINER) + i32::from(of_words.rem_euclid(FINER) > 0)
 }
 
 #[derive(Debug)]
@@ -185,9 +194,6 @@ pub struct Lines<'b> {
     /// How many lines there are, and whether there were more than may be shown.
     lines: u16,
     pub over: bool,
-    /// What the lines so far lack or have too much of, being whole pixels high.
-    owed: f32,
-    pub shares: Shares,
 }
 
 impl<'b> Lines<'b> {
@@ -210,10 +216,8 @@ impl<'b> Lines<'b> {
             last: None,
             lines: 0,
             over: false,
-            owed: 0.0,
-            shares: Shares::default(),
         };
-        let indent = look.indent.of(wide);
+        let indent = look.indent.part(wide);
         if indent != 0 {
             lines.push(Put::Space(parts(indent)));
         }
@@ -237,11 +241,11 @@ impl<'b> Lines<'b> {
     /// About how high the line being filled is.
     pub fn high(&self) -> i32 {
         let each = self.row.iter().map(|p| match p {
-            Put::Word { b, .. } => b.look.line_height(),
+            Put::Word { b, .. } => b.look.line_parts(),
             Put::Whole { frag, margin } => frag.h + margin[0] + margin[2],
             _ => 0,
         });
-        each.max().unwrap_or(0).max(self.look.line_height())
+        each.max().unwrap_or(0).max(self.look.line_parts())
     }
 
     pub fn set_edges(&mut self, edges: (i32, i32)) {
@@ -313,7 +317,7 @@ impl<'b> Lines<'b> {
             *w += wide("-", &b.look);
         }
         self.finish(self.look.across == Across::Even);
-        let high = self.look.line_height();
+        let high = self.look.line_parts();
         self.edges = next(self.y, high);
         for mut put in rest {
             // The space at the turn is in neither line.
@@ -387,15 +391,15 @@ impl<'b> Lines<'b> {
             && self.room() < parts(self.wide)
             && tries < 400
         {
-            self.y += 8;
-            self.edges = next(self.y, b.look.line_height());
+            self.y += 8 * PARTS;
+            self.edges = next(self.y, b.look.line_parts());
             tries += 1;
         }
         if may && self.is_begun() && !matches!(self.row.last(), Some(Put::Space(_))) {
             self.may = Some(self.row.len());
         }
         // Else it goes past the edge, as the page wants it, unless that is out of sight.
-        let cuts = b.look.breaks || whole(word.wide) + 24 > b.look.window;
+        let cuts = b.look.breaks || whole(word.wide) + 24 * PARTS > b.look.window * PARTS;
         if cuts && word.wide > self.room() && !self.is_begun() && !holds && self.room() > 0 {
             self.in_pieces(b, word, next);
             return;
@@ -405,7 +409,7 @@ impl<'b> Lines<'b> {
                 self.in_pieces(b, word, next);
                 return;
             }
-            if whole(self.used + word.wide) + 24 > b.look.window {
+            if whole(self.used + word.wide) + 24 * PARTS > b.look.window * PARTS {
                 self.turn(None, next);
             }
         }
@@ -473,7 +477,7 @@ impl<'b> Lines<'b> {
             && self.room() < parts(self.wide)
             && tries < 400
         {
-            self.y += 8;
+            self.y += 8 * PARTS;
             self.edges = next(self.y, frag.h);
             tries += 1;
         }
@@ -489,20 +493,20 @@ impl<'b> Lines<'b> {
 
     pub fn open(&mut self, b: &'b Bx, w: i32) {
         self.put_space();
-        let side = edges(&b.look, w)[3] + b.look.margin[3].of(w);
+        let side = edges(&b.look, w)[3] + b.look.margin[3].part(w);
         self.push(Put::Open(b, side));
     }
 
     pub fn close(&mut self, b: &'b Bx, w: i32) {
         self.put_space();
-        let side = edges(&b.look, w)[1] + b.look.margin[1].of(w);
+        let side = edges(&b.look, w)[1] + b.look.margin[1].part(w);
         self.push(Put::Close(side));
     }
 
     /// The break at `at` is where the line has come to, with no width.
     pub fn stand(&mut self, at: usize, look: &Look) {
         let (over, under) = letters(look);
-        let y = self.y + (look.line_height() - over - under).div_euclid(2);
+        let y = self.y + (look.line_parts() - over - under).div_euclid(2 * PARTS) * PARTS;
         self.marks.push(Mark::Place {
             at,
             x: self.next_x(),
@@ -517,7 +521,7 @@ impl<'b> Lines<'b> {
         let empty = !self.is_begun();
         self.finish(false);
         if let Some(look) = broken.filter(|_| empty) {
-            self.y += look.line_height();
+            self.y += look.line_parts();
         }
         self.pending = None;
     }
@@ -550,14 +554,14 @@ impl<'b> Lines<'b> {
         let first = self.marks.len();
         let (mut up, mut down) = (0, 0);
         let mut seen = false;
-        let middle = |look: &Look| round(look.px * 0.27);
+        let middle = |look: &Look| in_parts(look.px * 0.27);
         // What stands at the top or the bottom of the line only makes it high enough.
         let mut tall = 0;
         for put in &row {
             let (over, under) = match put {
                 Put::Word { b, .. } => {
                     let (over, under) = halves(&b.look);
-                    (over + b.look.raised, under - b.look.raised)
+                    (over + b.look.raised * PARTS, under - b.look.raised * PARTS)
                 }
                 Put::Whole { frag, margin } => {
                     let whole = frag.h + margin[0] + margin[2];
@@ -587,8 +591,8 @@ impl<'b> Lines<'b> {
             });
             for b in opened.chain(self.spans.iter().map(|s| s.0)) {
                 let (over, under) = halves(&b.look);
-                up = up.max(over + b.look.raised);
-                down = down.max(under - b.look.raised);
+                up = up.max(over + b.look.raised * PARTS);
+                down = down.max(under - b.look.raised * PARTS);
             }
         }
         down = down.max(tall - up);
@@ -606,7 +610,7 @@ impl<'b> Lines<'b> {
                 Across::End => left,
             };
         for span in &mut self.spans {
-            (span.1, span.2) = (x / FP, false);
+            (span.1, span.2) = (x / FINER, false);
         }
         let mut backs = Vec::new();
         // Room between words is either by itself or at the front of the one that follows.
@@ -630,7 +634,7 @@ impl<'b> Lines<'b> {
             if n > 0 && matches!(put, Put::Space(_)) {
                 own += more;
             }
-            let (from, to) = (x / FP, whole(x.saturating_add(own)));
+            let (from, to) = (x / FINER, whole(x.saturating_add(own)));
             let wide = to - from;
             match put {
                 Put::Word { b, text, .. } => {
@@ -645,11 +649,11 @@ impl<'b> Lines<'b> {
                     ) = (words.last_mut(), run.is_some_and(|r| core::ptr::eq(r, b)))
                     {
                         held.push_str(&text);
-                        *w = to + b.look.drift.0 - *start;
+                        *w = to + b.look.drift.0 * PARTS - *start;
                     } else {
                         words.push(Mark::Words {
-                            x: from + b.look.drift.0,
-                            base: base - b.look.raised + b.look.drift.1,
+                            x: from + b.look.drift.0 * PARTS,
+                            base: base - b.look.raised * PARTS + b.look.drift.1 * PARTS,
                             text,
                             wide,
                             look: b.look.clone(),
@@ -681,15 +685,15 @@ impl<'b> Lines<'b> {
                             _ => base - over,
                         };
                     if let Some(look) = &frag.look {
-                        frag.x += look.drift.0;
-                        frag.y += look.drift.1;
+                        frag.x += look.drift.0 * PARTS;
+                        frag.y += look.drift.1 * PARTS;
                     }
                     self.frags.push(frag);
                 }
                 Put::Open(b, _) => {
                     run = None;
                     self.spans
-                        .push((b, from + b.look.margin[3].of(self.wide), true));
+                        .push((b, from + b.look.margin[3].part(self.wide), true));
                     if let Some(at) = b.at {
                         words.push(Mark::Name(at, self.y));
                     }
@@ -697,7 +701,7 @@ impl<'b> Lines<'b> {
                 Put::Close(_) => {
                     run = None;
                     if let Some((b, from, begun)) = self.spans.pop() {
-                        let to = to - b.look.margin[1].of(self.wide);
+                        let to = to - b.look.margin[1].part(self.wide);
                         back(b, (from, to), (begun, true), base, self.wide, &mut backs);
                     }
                 }
@@ -707,7 +711,7 @@ impl<'b> Lines<'b> {
         for &(b, from, begun) in &self.spans {
             back(
                 b,
-                (from, x / FP),
+                (from, x / FINER),
                 (begun, false),
                 base,
                 self.wide,
@@ -719,16 +723,6 @@ impl<'b> Lines<'b> {
         if seen {
             self.y += up + down;
             self.lines += 1;
-            if up + down == self.look.line_height() {
-                self.owed += self.look.line_exact() - (up + down) as f32;
-                let whole = if self.owed < -0.6 {
-                    -1
-                } else {
-                    i32::from(self.owed > 0.6)
-                };
-                self.y += whole;
-                self.owed -= whole as f32;
-            }
         }
         let dots = self.look.dotted || (self.look.dots && self.look.cut);
         if dots && used > self.room() {
@@ -784,14 +778,14 @@ fn whole_over(frag: &Frag<'_>, margin: &[i32; 4], middle: i32) -> i32 {
         (Some(base), false) => margin[0] + base,
         _ => whole,
     };
-    over + look.map_or(0, |l| l.raised)
+    over + look.map_or(0, |l| l.raised * PARTS)
 }
 
 /// Padding and lines together.
 fn edges(look: &Look, w: i32) -> [i32; 4] {
-    let mut all = look.border;
+    let mut all = look.border.map(|b| b * PARTS);
     for (sum, pad) in all.iter_mut().zip(&look.padding) {
-        *sum += pad.of(w).max(0);
+        *sum += pad.part(w).max(0);
     }
     all
 }
@@ -808,12 +802,12 @@ fn back(
     let look = &b.look;
     let (over, under) = letters(look);
     let edges = edges(look, w);
-    let y = base - look.raised - over - edges[0];
+    let y = base - look.raised * PARTS - over - edges[0];
     if let Some(at) = b.at {
         out.push(Mark::Place {
             at,
-            x: from + look.drift.0,
-            y: y + look.drift.1,
+            x: from + look.drift.0 * PARTS,
+            y: y + look.drift.1 * PARTS,
             w: (to - from).max(0),
             h: over + under + edges[0] + edges[2],
         });
@@ -830,8 +824,8 @@ fn back(
         own.border[1] *= i32::from(ends);
     }
     out.push(Mark::Back {
-        x: from + look.drift.0,
-        y: y + look.drift.1,
+        x: from + look.drift.0 * PARTS,
+        y: y + look.drift.1 * PARTS,
         w: to - from,
         h: over + under + edges[0] + edges[2],
         look,
@@ -868,7 +862,7 @@ impl Wants {
             if kid.look.is_free() {
                 continue;
             }
-            let margins = |look: &Look, n: usize| look.margin[n].of(0);
+            let margins = |look: &Look, n: usize| look.margin[n].part(0);
             if kid.look.float.is_some() {
                 let (least, most) = flow.wants(kid);
                 let m = margins(&kid.look, 1) + margins(&kid.look, 3);

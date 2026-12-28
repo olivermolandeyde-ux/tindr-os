@@ -690,6 +690,11 @@ impl Look {
         round(self.line_exact())
     }
 
+    /// The same in the parts of a pixel boxes are laid out in.
+    pub fn line_parts(&self) -> i32 {
+        super::value::in_parts(self.line_exact())
+    }
+
     /// The same, before it is made whole pixels.
     pub fn line_exact(&self) -> f32 {
         let high = match self.line {
@@ -2786,12 +2791,12 @@ impl Shift {
     }
 
     /// What it comes to for a box this large, about its own point.
-    pub fn matrix(&self, (w, h): (i32, i32)) -> Matrix {
+    pub fn matrix(&self, (w, h): (f32, f32)) -> Matrix {
         let mut m: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         for step in self.first.iter().flatten().chain(&self.steps) {
             let [a, b, c, d, e, f] = m;
             let [oa, ob, oc, od, oe, of] = match step {
-                Step::Move(x, y) => [1.0, 0.0, 0.0, 1.0, x.exact(w as f32), y.exact(h as f32)],
+                Step::Move(x, y) => [1.0, 0.0, 0.0, 1.0, x.exact(w), y.exact(h)],
                 Step::By([a, b, c, d]) => [*a, *b, *c, *d, 0.0, 0.0],
             };
             m = [
@@ -2807,7 +2812,8 @@ impl Shift {
     }
 
     /// The point that stays where it is, from the corner of a box this large.
-    pub fn origin(&self, (w, h): (i32, i32)) -> (i32, i32) {
+    pub fn origin(&self, (w, h): (f32, f32)) -> (i32, i32) {
+        let (w, h) = (super::value::round(w), super::value::round(h));
         match self.origin {
             Some([x, y]) => (x.of(w, 0), y.of(h, 0)),
             None => (w / 2, h / 2),

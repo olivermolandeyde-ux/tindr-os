@@ -13,7 +13,7 @@ const MOST: usize = 400;
 /// The size a track has whatever is in it.
 fn plain_size(track: &Track, room: Option<i32>) -> Option<i32> {
     match track {
-        Track::Size(len) => len.size(room),
+        Track::Size(len) => len.parts(room),
         Track::Between(low, high) => {
             let high = plain_size(high, room);
             plain_size(low, room)
@@ -117,7 +117,7 @@ struct Sizes<'t> {
 impl<'t> Sizes<'t> {
     fn new(tracks: &'t [Track], room: Option<i32>) -> Self {
         let low = tracks.iter().map(|t| match t {
-            Track::Size(len) => len.size(room).unwrap_or(0).max(0),
+            Track::Size(len) => len.parts(room).unwrap_or(0).max(0),
             Track::Between(low, _) => plain_size(low, room).unwrap_or(0).max(0),
             _ => 0,
         });
@@ -393,7 +393,7 @@ fn places<'b>(look: &Look, members: &[&'b Bx], columns: &mut usize) -> (Vec<Plac
 pub fn wants(flow: &mut Flow, b: &Bx) -> (i32, i32) {
     let look = &b.look;
     let members: Vec<&Bx> = b.kids.iter().filter(|k| !k.look.is_free()).collect();
-    let gap = look.gap[1].of(0).max(0);
+    let gap = look.gap[1].part(0).max(0);
     let (mut columns, _) = written_out(&look.columns, None, gap);
     let named = look.areas.iter().map(Vec::len).max().unwrap_or(0);
     let mut count = columns.len().max(named);
@@ -419,7 +419,7 @@ pub fn wants(flow: &mut Flow, b: &Bx) -> (i32, i32) {
     for alone in [true, false] {
         for p in placed.iter().filter(|p| (p.column.1 == 1) == alone) {
             let wants = flow.wants(p.b);
-            let margins = p.b.look.margin[1].of(0) + p.b.look.margin[3].of(0);
+            let margins = p.b.look.margin[1].part(0) + p.b.look.margin[3].part(0);
             let (low, high) = (wants.0 + margins, wants.1 + margins);
             least.fill(p.column.0, p.column.1, (low, low), gap);
             most.fill(p.column.0, p.column.1, (high, high), gap);
@@ -447,8 +447,8 @@ pub fn lay<'b>(
     }
     members.sort_by_key(|k| k.look.order);
     let gap = (
-        look.gap[1].of(w).max(0),
-        look.gap[0].of(h.unwrap_or(0)).max(0),
+        look.gap[1].part(w).max(0),
+        look.gap[0].part(h.unwrap_or(0)).max(0),
     );
     let (mut columns, mut goes) = written_out(&look.columns, Some(w), gap.0);
     let named = look.areas.iter().map(Vec::len).max().unwrap_or(0);
@@ -480,7 +480,7 @@ pub fn lay<'b>(
     for alone in [true, false] {
         for p in placed.iter().filter(|p| (p.column.1 == 1) == alone) {
             let wants = flow.wants(p.b);
-            let margins = p.b.look.margin[1].of(0) + p.b.look.margin[3].of(0);
+            let margins = p.b.look.margin[1].part(0) + p.b.look.margin[3].part(0);
             // What cuts its content can be as narrow as it is told.
             let low = if p.b.look.cut { 0 } else { wants.0 + margins };
             sizes.fill(p.column.0, p.column.1, (low, wants.1 + margins), gap.0);

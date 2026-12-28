@@ -938,7 +938,7 @@ impl Styled {
             "grid-row-end" => line(&l.row[1]),
             "transform" => {
                 self.said("transform").filter(|v| *v != "none")?;
-                let m = l.shift.as_ref()?.steps_only().matrix((0, 0));
+                let m = l.shift.as_ref()?.steps_only().matrix((0.0, 0.0));
                 format!("matrix({})", m.map(number).join(", "))
             }
             "box-shadow" if !l.shades.is_empty() => shades(&l.shades, true),

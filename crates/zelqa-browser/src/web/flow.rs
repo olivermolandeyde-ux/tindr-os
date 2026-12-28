@@ -11,10 +11,10 @@ use alloc::vec::Vec;
 
 use super::boxes::{Bx, Kind};
 use super::look::{Align, Display, Framed, Look, Position, Side};
-use super::value::{Len, round};
+use super::value::{Len, PARTS, in_parts, nearest, round};
 
 /// The furthest anything is from anything.
-const FAR: i32 = 1 << 24;
+const FAR: i32 = 1 << 28;
 /// How deep boxes are followed. Those further in are left out.
 pub const DEEPEST: usize = 220;
 
@@ -139,8 +139,6 @@ pub struct Room {
     pub h: Option<i32>,
     /// No wider than its content wants.
     pub fits: bool,
-    /// So much is added to the width it has of its own, as [`Shares`] finds it.
-    pub nudge: i32,
 }
 
 /// What floats, by the corner of the box they all stand in: from where and to where down,
@@ -186,30 +184,7 @@ impl Floats {
     }
 }
 
-/// Widths that are shares of the same box, one after the other: each is made whole pixels
-/// where it ends, so that together they are no wider than what they are shares of.
-#[derive(Debug, Default)]
-pub struct Shares(f32);
-
-impl Shares {
-    /// What to add to the width of the next.
-    pub fn next(&mut self, look: &Look, basis: &Len, wide: i32) -> i32 {
-        if !basis.is_share() {
-            return 0;
-        }
-        let of = |len: &Len| (len.exact(wide as f32), len.of(wide));
-        let sides = [of(basis), of(&look.margin[1]), of(&look.margin[3])];
-        let exact = self.0 + sides.iter().map(|s| s.0).sum::<f32>();
-        let whole: i32 = sides.iter().map(|s| s.1).sum();
-        if !exact.is_finite() || exact.abs() > FAR as f32 {
-            return 0;
-        }
-        self.0 = exact - round(exact) as f32;
-        (round(exact) - whole).clamp(-3, 3)
-    }
-}
-
-/// The edges of a box, in pixels: its padding and lines together, and the lines alone.
+/// The edges of a box: its padding and lines together, and the lines alone.
 #[derive(Debug, Clone, Copy)]
 struct Edges {
     all: [i32; 4],
@@ -218,14 +193,12 @@ struct Edges {
 
 impl Edges {
     fn of(look: &Look, wide: i32) -> Self {
-        let mut all = look.border;
+        let line = look.border.map(|b| b * PARTS);
+        let mut all = line;
         for (sum, pad) in all.iter_mut().zip(&look.padding) {
-            *sum += pad.of(wide).clamp(0, FAR);
+            *sum += pad.part(wide).clamp(0, FAR);
         }
-        Edges {
-            all,
-            line: look.border,
-        }
+        Edges { all, line }
     }
 
     fn across(&self) -> i32 {
@@ -241,7 +214,7 @@ impl Edges {
 /// margins meet through it. The least part of a pixel is enough to keep them apart.
 fn opens(look: &Look, n: usize, wide: i32) -> bool {
     let some = matches!(look.padding[n], Len::Sum(px, share) if px > 0.0 || share > 0.0);
-    look.border[n] == 0 && !some && look.padding[n].of(wide) <= 0
+    look.border[n] == 0 && !some && look.padding[n].part(wide) <= 0
 }
 
 /// Puts boxes in a room `w` wide as far from the right as they were from the left. The
@@ -249,7 +222,11 @@ fn opens(look: &Look, n: usize, wide: i32) -> bool {
 #[inline(never)]
 fn mirror(kids: &mut [Frag<'_>], w: i32) {
     for kid in kids {
-        let margin = |side: usize| kid.look.as_ref().and_then(|l| l.margin[side].size(Some(w)));
+        let margin = |side: usize| {
+            kid.look
+                .as_ref()
+                .and_then(|l| l.margin[side].parts(Some(w)))
+        };
         let floats = kid
             .look
             .as_ref()
@@ -274,13 +251,13 @@ fn mark_item<'b>(b: &'b Bx, sign: &str, corner: (i32, i32), frag: &mut Frag<'b>)
     let look: &Look = &b.look;
     // The page may say how they look by themselves.
     let look: &Look = b.marker.as_deref().unwrap_or(look);
-    let wide = super::boxes::whole(super::boxes::wide(sign, look));
-    let first = look.line_height() * 3 / 4 + corner.1;
+    let wide = super::lines::whole(super::boxes::wide(sign, look));
+    let first = look.line_parts() * 3 / 4 + corner.1;
     // What there is between the words and the right side.
-    let edge = b.look.border[1] + b.look.padding[1].of(frag.w);
+    let edge = b.look.border[1] * PARTS + b.look.padding[1].part(frag.w);
     let base = frag.first_line().unwrap_or(first);
     let sign = if sign.is_empty() {
-        let size = (look.size() as i32 * 3 / 8).max(3);
+        let size = (look.size() as i32 * 3 / 8).max(3) * PARTS;
         let mut own = look.child();
         let ring = look.sign == super::look::Sign::Ring;
         if ring {
@@ -292,11 +269,11 @@ fn mark_item<'b>(b: &'b Bx, sign: &str, corner: (i32, i32), frag: &mut Frag<'b>)
         }
         Mark::Back {
             x: if b.look.leftward {
-                frag.w - edge + 9
+                frag.w - edge + 9 * PARTS
             } else {
-                corner.0 - size - 9
+                corner.0 - size - 9 * PARTS
             },
-            y: base - look.size() as i32 * 3 / 8 - size / 2,
+            y: base - look.size() as i32 * 3 / 8 * PARTS - size / 2,
             w: size,
             h: size,
             look: Rc::new(own),
@@ -304,9 +281,9 @@ fn mark_item<'b>(b: &'b Bx, sign: &str, corner: (i32, i32), frag: &mut Frag<'b>)
     } else {
         Mark::Words {
             x: if b.look.leftward {
-                frag.w - edge + if sign == "•" { 8 } else { 5 }
+                frag.w - edge + if sign == "•" { 8 } else { 5 } * PARTS
             } else {
-                corner.0 - wide - if sign == "•" { 8 } else { 5 }
+                corner.0 - wide - if sign == "•" { 8 } else { 5 } * PARTS
             },
             base,
             text: sign.to_string(),
@@ -372,7 +349,7 @@ fn outer(look: &Look, size: i32, edges: i32) -> i32 {
 
 /// A side of `sides` that is `auto` gives 0.
 fn side(sides: &[Len; 4], at: usize, wide: i32) -> i32 {
-    sides[at].of(wide).clamp(-FAR, FAR)
+    sides[at].part(wide).clamp(-FAR, FAR)
 }
 
 /// One line of a row: its cells and where each starts, how high it is, and the base line
@@ -382,7 +359,7 @@ type RowLine<'b> = (Vec<(Cell<'b>, i32)>, i32, Vec<i32>);
 impl Flow {
     pub fn new(window: (i32, i32)) -> Self {
         Flow {
-            window,
+            window: (window.0 * PARTS, window.1 * PARTS),
             again: 3000,
             depth: 0,
             limit: None,
@@ -408,6 +385,7 @@ impl Flow {
             free.append(&mut placed.free);
             page.kids.push(placed);
         }
+        page.in_pixels((0, 0), (0, 0));
         page
     }
 
@@ -429,10 +407,10 @@ impl Flow {
     fn wanted(&mut self, b: &Bx) -> (i32, i32) {
         let look = &b.look;
         let edges = Edges::of(look, 0).across();
-        let own = |len: &Len| len.size(None).map(|w| outer(look, w, edges));
+        let own = |len: &Len| len.parts(None).map(|w| outer(look, w, edges));
         let (mut least, mut most) = match own(&look.width) {
             None if b.natural_wide > 0 => {
-                let w = b.natural_wide + edges;
+                let w = b.natural_wide * PARTS + edges;
                 (w, w)
             }
             // A cell or a table is never narrower than its longest word.
@@ -458,7 +436,7 @@ impl Flow {
         }
         // Shaped by its height.
         if let (Len::Auto, Some(ratio), Some(high)) =
-            (&look.width, look.ratio, look.height.size(None))
+            (&look.width, look.ratio, look.height.parts(None))
         {
             let wide = shaped_by(
                 look.border_box && !b.replaced,
@@ -489,7 +467,7 @@ impl Flow {
         let mut sum = (0, 0);
         match look.display {
             Display::Flex | Display::InlineFlex if !look.down => {
-                let gap = look.gap[1].of(0).max(0);
+                let gap = look.gap[1].part(0).max(0);
                 for (n, kid) in b.kids.iter().filter(|k| !k.look.is_free()).enumerate() {
                     let (least, most) = self.wants_outside(kid);
                     let gap = if n > 0 { gap } else { 0 };
@@ -504,8 +482,9 @@ impl Flow {
             Display::Grid | Display::InlineGrid => sum = super::grid::wants(self, b),
             Display::Table | Display::Group => {
                 let rows = super::table::rows_of(b);
-                let columns = super::table::columns_of(self, &rows, &b.columns, look.gap[1].of(0));
-                let between = look.gap[1].of(0);
+                let columns =
+                    super::table::columns_of(self, &rows, &b.columns, look.gap[1].part(0));
+                let between = look.gap[1].part(0);
                 let between = 2 * between.max(0) + between * (columns.len() as i32 - 1).max(0);
                 sum = columns
                     .iter()
@@ -603,18 +582,18 @@ impl Flow {
         let avail = (room.wide - margins).max(0);
         // Its width.
         let own_w = |len: &Len| {
-            let size = len.size(Some(room.wide))?;
+            let size = len.parts(Some(room.wide))?;
             Some(outer(look, size, edges.across()))
         };
         let table = matches!(look.display, Display::Table | Display::Group);
         let mut w = match (room.w, own_w(&look.width)) {
             (Some(w), _) => w,
             // A table is never narrower than what is in it, whatever it says.
-            (None, Some(w)) if table && !look.fixed => w.max(self.wants(b).0) + room.nudge,
-            (None, Some(w)) => w + room.nudge,
+            (None, Some(w)) if table && !look.fixed => w.max(self.wants(b).0),
+            (None, Some(w)) => w,
             // A picture with no width of its own: by its height, or as it is.
             _ if b.replaced && look.width.is_auto() => {
-                match (look.ratio, look.height.size(room.high)) {
+                match (look.ratio, look.height.parts(room.high)) {
                     (Some(ratio), Some(h)) => shaped_by(
                         false,
                         round(
@@ -623,7 +602,7 @@ impl Flow {
                         ),
                         edges.across(),
                     ),
-                    _ if b.natural_wide > 0 => b.natural_wide + edges.across(),
+                    _ if b.natural_wide > 0 => b.natural_wide * PARTS + edges.across(),
                     _ => avail,
                 }
             }
@@ -632,7 +611,7 @@ impl Flow {
                 avail.min(most).max(least)
             }
             _ if look.width == Len::MinContent => self.wants(b).0,
-            _ => match (look.ratio, look.height.size(room.high)) {
+            _ => match (look.ratio, look.height.parts(room.high)) {
                 (Some(ratio), Some(h)) => shaped_by(
                     look.border_box && !b.replaced,
                     round(h as f32 * ratio),
@@ -653,7 +632,7 @@ impl Flow {
         let inner_w = (w - edges.across()).max(0);
         // Its height, where that is said.
         let own_h = |len: &Len| {
-            let size = len.size(room.high)?;
+            let size = len.parts(room.high)?;
             Some(outer(look, size, edges.down()))
         };
         let least_h = own_h(&look.least[1]);
@@ -724,8 +703,8 @@ impl Flow {
         {
             name.y = 0;
             // It takes the room of that line, and does not come after it.
-            let (high, lift) = (name.h, look.border[0].min(name.h));
-            frag.above.0 = (high - look.border[0]).max(0) / 2;
+            let (high, lift) = (name.h, edges.line[0].min(name.h));
+            frag.above.0 = (high - edges.line[0]).max(0) / 2;
             frag.inwards(0, -lift);
             let is_name = |k: &&mut Frag<'_>| {
                 let look = k.look.as_ref();
@@ -770,19 +749,21 @@ impl Flow {
         if look.position == Position::Moved && !look.sticks {
             let inset = &look.inset;
             let by = |near: usize, far: usize, whole: Option<i32>| {
-                let near = inset[near].size(whole);
-                near.or_else(|| inset[far].size(whole).map(|v| -v))
+                let near = inset[near].parts(whole);
+                near.or_else(|| inset[far].parts(whole).map(|v| -v))
                     .unwrap_or(0)
             };
             frag.moved = (by(3, 1, Some(room.wide)), by(0, 2, room.high));
         }
         if let Some(shift) = look.shift.as_ref().filter(|s| !s.is_none()) {
-            let m = shift.matrix((frag.w, frag.h));
+            let px = |v: i32| v as f32 / PARTS as f32;
+            let size = (px(frag.w), px(frag.h));
+            let m = shift.matrix(size);
             if m[..4] == [1.0, 0.0, 0.0, 1.0] {
-                frag.moved.0 += round(m[4]);
-                frag.moved.1 += round(m[5]);
+                frag.moved.0 += in_parts(m[4]);
+                frag.moved.1 += in_parts(m[5]);
             } else {
-                frag.turn = Some((m, shift.origin((frag.w, frag.h))));
+                frag.turn = Some((m, shift.origin(size)));
             }
         }
         self.depth -= 1;
@@ -834,7 +815,6 @@ impl Flow {
         // Down to here is taken, and the last box wants this much room under it.
         let (mut y, mut under) = (0, 0);
         let mut first = !closed && opens(&b.look, 0, w);
-        let mut shares = Shares::default();
         for kid in &b.kids {
             if kid.look.is_free() {
                 out.free.push(Free {
@@ -845,9 +825,8 @@ impl Flow {
                 continue;
             }
             if let Some(side) = kid.look.float {
-                let nudge = shares.next(&kid.look, &kid.look.width, w);
                 let from = (at.0, at.1 + y + under.max(0));
-                let frag = self.float(kid, side, (w, nudge), h, floats, from);
+                let frag = self.float(kid, side, w, h, floats, from);
                 out.kids.push(frag.moved_by(-at.0, -at.1));
                 continue;
             }
@@ -869,7 +848,7 @@ impl Flow {
                 let need = kid
                     .look
                     .width
-                    .size(Some(w))
+                    .parts(Some(w))
                     .unwrap_or_else(|| self.wants(kid).0);
                 loop {
                     let (x0, x1) = floats.between(at.1 + top, 1, at.0, at.0 + w);
@@ -880,7 +859,7 @@ impl Flow {
                         } else {
                             left
                         };
-                        let own = kid.look.width.size(Some(w)).is_some();
+                        let own = kid.look.width.parts(Some(w)).is_some();
                         if !own && x1 - x0 < w {
                             room.wide = x1 - x0;
                         }
@@ -945,7 +924,7 @@ impl Flow {
         &mut self,
         b: &'b Bx,
         which: Side,
-        (w, nudge): (i32, i32),
+        w: i32,
         h: Option<i32>,
         floats: &mut Floats,
         at: (i32, i32),
@@ -954,7 +933,6 @@ impl Flow {
             wide: w,
             high: h,
             fits: true,
-            nudge,
             ..Room::default()
         };
         let mut frag = self.alone(b, room);
@@ -1039,8 +1017,7 @@ impl Flow {
             } else {
                 y
             };
-            let nudge = lines.shares.next(&kid.look, &kid.look.width, w);
-            let frag = self.float(kid, side, (w, nudge), h, floats, (at.0, at.1 + y));
+            let frag = self.float(kid, side, w, h, floats, (at.0, at.1 + y));
             lines.frags.push(frag.moved_by(-at.0, -at.1));
             lines.set_edges(edge(floats, lines.y, 1));
             return;
@@ -1048,7 +1025,7 @@ impl Flow {
         match &kid.kind {
             Kind::Words(words, after) => {
                 if !lines.is_begun() {
-                    lines.set_edges(edge(floats, lines.y, kid.look.line_height()));
+                    lines.set_edges(edge(floats, lines.y, kid.look.line_parts()));
                 }
                 for word in words {
                     lines.word(kid, word, &mut |y, high| next_edges(floats, y, high, at, w));
@@ -1076,7 +1053,6 @@ impl Flow {
                     wide: w,
                     high: h,
                     fits: true,
-                    nudge: lines.shares.next(&kid.look, &kid.look.width, w),
                     ..Room::default()
                 };
                 let frag = self.alone(kid, room);
@@ -1135,7 +1111,7 @@ impl Flow {
         let look = &b.look;
         let margin = [0, 1, 2, 3].map(|n| side(&look.margin, n, size.0));
         let inset =
-            |n: usize| look.inset[n].size(Some(if n.is_multiple_of(2) { size.1 } else { size.0 }));
+            |n: usize| look.inset[n].parts(Some(if n.is_multiple_of(2) { size.1 } else { size.0 }));
         let (top, right, bottom, left) = (inset(0), inset(1), inset(2), inset(3));
         let mut room = Room {
             wide: size.0,
@@ -1233,7 +1209,7 @@ impl Flow {
         let fills = matches!(across, Align::Stretch | Align::Auto) && !own && !auto[1] && !auto[3];
         let mut inner = (w - margin[1] - margin[3]).max(0);
         for (limit, most) in [(&look.most[0], true), (&look.least[0], false)] {
-            if let Some(limit) = limit.size(Some(w)) {
+            if let Some(limit) = limit.parts(Some(w)) {
                 let limit = outer(look, limit, Edges::of(look, w).across());
                 inner = if most {
                     inner.min(limit)
@@ -1248,7 +1224,6 @@ impl Flow {
             w: fills.then_some(inner),
             fits: true,
             h: None,
-            nudge: 0,
         };
         let frag = self.alone(b, room);
         Cell {
@@ -1286,7 +1261,7 @@ impl Flow {
             && !auto[0]
             && !auto[2];
         if fills && high > 0 {
-            let most = b.look.most[1].size(room.high);
+            let most = b.look.most[1].parts(room.high);
             let high = most.map_or(high, |most| high.min(most));
             frag = self.once_more(b, room, frag, high);
         }
@@ -1334,8 +1309,8 @@ impl Flow {
         let look = &b.look;
         let mut out = Inside::default();
         let members = Self::members(b, &mut out);
-        let gap = look.gap[1].of(w).max(0);
-        let row_gap = look.gap[0].of(h.unwrap_or(0)).max(0);
+        let gap = look.gap[1].part(w).max(0);
+        let row_gap = look.gap[0].part(h.unwrap_or(0)).max(0);
         // What each would like, and between what it must stay.
         struct Member<'b> {
             b: &'b Bx,
@@ -1345,20 +1320,12 @@ impl Flow {
             margin: i32,
             size: i32,
         }
-        let mut shares = Shares::default();
         let mut all: Vec<Member<'b>> = Vec::with_capacity(members.len());
         for kid in members {
             let k = &kid.look;
             let edges = Edges::of(k, w).across();
-            let said = |len: &Len| len.size(Some(w)).map(|v| outer(k, v, edges));
-            let len = if k.basis.is_auto() {
-                &k.width
-            } else {
-                &k.basis
-            };
-            let nudge = shares.next(k, len, w);
-            let basis = said(&k.basis).or_else(|| said(&k.width));
-            let mut basis = basis.map(|v| v + nudge);
+            let said = |len: &Len| len.parts(Some(w)).map(|v| outer(k, v, edges));
+            let mut basis = said(&k.basis).or_else(|| said(&k.width));
             // A picture stretched to the height of the row is as wide as its shape says.
             let stretched = matches!(own_align(kid, look.align), Align::Stretch | Align::Auto);
             if let (true, true, Some(h), Some(shape)) = (kid.natural, stretched, h, k.ratio) {
@@ -1368,7 +1335,7 @@ impl Flow {
             // One with a height and no width is as wide as that makes it.
             if kid.replaced
                 && k.width.is_auto()
-                && let (Some(shape), Some(high)) = (k.ratio, k.height.size(h))
+                && let (Some(shape), Some(high)) = (k.ratio, k.height.parts(h))
             {
                 basis = Some(round(high as f32 * shape) + edges);
             }
@@ -1542,14 +1509,14 @@ impl Flow {
         let look = &b.look;
         let mut out = Inside::default();
         let members = Self::members(b, &mut out);
-        let gap = look.gap[0].of(h.unwrap_or(0)).max(0);
+        let gap = look.gap[0].part(h.unwrap_or(0)).max(0);
         let mut cells: Vec<(Cell<'b>, i32)> = Vec::with_capacity(members.len());
         let mut flexed = Vec::with_capacity(members.len());
         for kid in members {
             let cell = self.in_cell(kid, own_align(kid, look.align), w, h, true);
             let edges = Edges::of(&kid.look, w).down();
             let k = &kid.look;
-            let said = |len: &Len| len.size(h).map(|v| outer(k, v, edges));
+            let said = |len: &Len| len.parts(h).map(|v| outer(k, v, edges));
             let high = said(&k.most[1]).unwrap_or(FAR);
             // As high as what is in it, when that is all it says.
             let base = match said(&k.basis) {
@@ -1770,6 +1737,45 @@ impl Cell<'_> {
 }
 
 impl<'b> Frag<'b> {
+    /// From the parts of a pixel it was laid out in to whole pixels, each edge to the
+    /// nearest. `exact` is where the corner of the box around it is on the page, and `at`
+    /// the pixel that became.
+    fn in_pixels(&mut self, exact: (i32, i32), at: (i32, i32)) {
+        let place = |v: i32, exact: i32, at: i32| nearest(exact + v) - at;
+        let (x, y) = (exact.0 + self.x, exact.1 + self.y);
+        let still = (nearest(x), nearest(y));
+        let exact = (x + self.moved.0, y + self.moved.1);
+        let corner = (nearest(exact.0), nearest(exact.1));
+        (self.x, self.y) = (still.0 - at.0, still.1 - at.1);
+        self.moved = (corner.0 - still.0, corner.1 - still.1);
+        self.w = place(self.w, exact.0, corner.0);
+        self.h = place(self.h, exact.1, corner.1);
+        let down = |v: i32| place(v, exact.1, corner.1);
+        self.filled = down(self.filled);
+        self.above = (nearest(self.above.0), nearest(self.above.1));
+        self.base = self.base.map(down);
+        self.last = self.last.map(down);
+        for mark in &mut self.marks {
+            match mark {
+                Mark::Words { x, base, wide, .. } => {
+                    let end = place(*x + *wide, exact.0, corner.0);
+                    *x = place(*x, exact.0, corner.0);
+                    *wide = end - *x;
+                    *base = down(*base);
+                }
+                Mark::Back { x, y, w, h, .. } | Mark::Place { x, y, w, h, .. } => {
+                    let end = (place(*x + *w, exact.0, corner.0), down(*y + *h));
+                    (*x, *y) = (place(*x, exact.0, corner.0), down(*y));
+                    (*w, *h) = (end.0 - *x, end.1 - *y);
+                }
+                Mark::Name(_, y) => *y = down(*y),
+            }
+        }
+        for kid in &mut self.kids {
+            kid.in_pixels(exact, corner);
+        }
+    }
+
     fn moved_by(mut self, x: i32, y: i32) -> Self {
         self.x += x;
         self.y += y;

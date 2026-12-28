@@ -12,6 +12,19 @@ use super::reckon;
 use super::sheet::split_top;
 
 /// To the nearest whole pixel.
+/// So many parts to a pixel are boxes laid out in.
+pub const PARTS: i32 = 64;
+
+/// This many pixels in the parts boxes are laid out in.
+pub fn in_parts(px: f32) -> i32 {
+    (px * PARTS as f32) as i32
+}
+
+/// The nearest whole pixel to so many parts.
+pub fn nearest(parts: i32) -> i32 {
+    parts.saturating_add(PARTS / 2).div_euclid(PARTS)
+}
+
 pub fn round(v: f32) -> i32 {
     // The bounds keep sums of them far from the end of the numbers.
     let v = v.clamp(-1.0e6, 1.0e6);
@@ -97,6 +110,36 @@ impl Len {
         match whole {
             Some(whole) => Some(self.of(whole)),
             None => (!self.is_share()).then(|| self.of(0)),
+        }
+    }
+
+    /// As [`Self::of`], but both in the parts of a pixel boxes are laid out in.
+    pub fn part(&self, whole: i32) -> i32 {
+        let all = |all: &[Len]| all.iter().map(|l| l.part(whole)).collect::<Vec<_>>();
+        match self {
+            // Never more than the shares together: what is left of a part is left out.
+            Len::Sum(px, share) => {
+                let own = f64::from(*px) * f64::from(PARTS);
+                let share = f64::from(*share) * f64::from(whole) / 100.0;
+                // So much nearer than a number of 32 bits says it.
+                let sum = own + share;
+                let near = if sum < 0.0 { -0.002 } else { 0.002 };
+                (sum + near) as i32
+            }
+            Len::Least(of) => all(of).into_iter().min().unwrap_or(0),
+            Len::Most(of) => all(of).into_iter().max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// As [`Self::size`], in parts of a pixel.
+    pub fn parts(&self, whole: Option<i32>) -> Option<i32> {
+        if matches!(self, Len::Auto | Len::MaxContent | Len::MinContent) {
+            return None;
+        }
+        match whole {
+            Some(whole) => Some(self.part(whole)),
+            None => (!self.is_share()).then(|| self.part(0)),
         }
     }
 

@@ -342,7 +342,11 @@ fn lines_are_as_high_as_in_other_browsers() {
     assert_eq!(high("", "x"), 20);
     // An empty part of a line is as high as its letters, but makes no line by itself.
     assert_eq!(high("i { font-size: 32px }", "x<i></i>"), 39);
-    assert_eq!(high("i { font-size: 32px }", "<i></i>"), 1, "a page has a height");
+    assert_eq!(
+        high("i { font-size: 32px }", "<i></i>"),
+        1,
+        "a page has a height"
+    );
     // And so is one that goes on from the line before.
     let css = "body { width: 40px } i { line-height: 50px } u { line-height: 10px }";
     assert_eq!(high(css, "<i>aaaa <u>bbbb</u></i>"), 100);

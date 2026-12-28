@@ -1992,7 +1992,7 @@ fn measured(frag: &Frag<'_>, boxes: &mut Boxes) {
     if let (Some(look), Some(at)) = (&frag.look, frag.at)
         && let Some(names) = &look.holds
     {
-        let inner = frag.w - super::flow::across(look);
+        let inner = frag.w - super::value::nearest(super::flow::across(look));
         boxes.insert(at, (inner as f32, names.clone()));
     }
     for kid in &frag.kids {
