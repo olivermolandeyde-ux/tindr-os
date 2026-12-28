@@ -235,6 +235,9 @@ pub enum Hang {
     Top,
     Middle,
     Bottom,
+    /// At the top or the foot of the letters around it.
+    WordsTop,
+    WordsBottom,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -245,6 +248,10 @@ pub enum Track {
     /// No less than the first and no more than the second.
     Between(Box<Track>, Box<Track>),
     Auto,
+    /// As wide as its content would like, but no more than this unless it must.
+    Fit(Len),
+    /// Those of the grid around it.
+    Around,
     /// As many as there is room for; with `true` those left empty take none.
     Repeat(Vec<Track>, bool),
 }
@@ -285,6 +292,8 @@ pub struct Look {
     /// Which sides have a line at all, whatever its width.
     lined: [bool; 4],
     pub strokes: [Stroke; 4],
+    /// Sides where the page wants no line, whatever others that share it say.
+    pub veiled: [bool; 4],
     /// At the top the left and the right, then at the bottom the right and the left.
     pub radius: [Len; 4],
     /// How far down each bend goes, when that is not as far as it goes across.
@@ -364,6 +373,8 @@ pub struct Look {
     pub sealed: bool,
     /// Above or below the line, for the small letters of notes and powers.
     pub raised: i32,
+    /// How far over the line around it it stands itself, in pixels.
+    pub lift: f32,
     /// More room between the letters, in pixels.
     pub spacing: f32,
     pub hang: Hang,
@@ -383,6 +394,8 @@ pub struct Look {
     pub in_words: bool,
     pub opacity: f32,
     pub hidden: bool,
+    /// Rows of a table are then not there at all.
+    pub fallen: bool,
     pub cut: bool,
     /// The only part of it that is seen, when it stands free: from its corner to each side.
     pub clip: Option<[Len; 4]>,
@@ -425,6 +438,8 @@ pub struct Look {
     pub sign_inside: bool,
     /// The lines the older way gives all cells of a table.
     pub cell_lines: bool,
+    /// The colour the page gave those lines, in the older way.
+    pub lines_ink: Option<Ink>,
     pub item: bool,
     pub shift: Option<Rc<Shift>>,
     // Of a box that lays its children out in a row or a grid.
@@ -436,6 +451,13 @@ pub struct Look {
     pub align_all: Align,
     pub justify_items: Align,
     pub gap: [Len; 2],
+    /// The page has said how wide that is.
+    pub gapped: bool,
+    /// What is in it stands in columns beside each other, as those of a newspaper do.
+    pub columned: super::columns::Said,
+    /// In such columns it goes across them all, or is not cut in two.
+    pub spans_all: bool,
+    pub stays: bool,
     pub columns: Vec<Track>,
     pub rows: Vec<Track>,
     pub auto_columns: Track,
@@ -490,6 +512,7 @@ impl Look {
             border_ink: [Ink::BLACK; 4],
             lined: [false; 4],
             strokes: [Stroke::Solid; 4],
+            veiled: [false; 4],
             radius: [Len::ZERO; 4],
             radius_down: None,
             outline: None,
@@ -534,6 +557,7 @@ impl Look {
             breaks: false,
             window: 0,
             raised: 0,
+            lift: 0.0,
             spacing: 0.0,
             hang: Hang::Line,
             paper: Ink::NONE,
@@ -546,6 +570,7 @@ impl Look {
             in_words: false,
             opacity: 1.0,
             hidden: false,
+            fallen: false,
             drift: (0, 0),
             faint: 1.0,
             holds: None,
@@ -573,16 +598,21 @@ impl Look {
             sign_said: None,
             sign_inside: false,
             cell_lines: false,
+            lines_ink: None,
             item: false,
             shift: None,
             down: false,
             backwards: false,
             wraps: false,
-            justify: Align::Start,
+            justify: Align::Stretch,
             align: Align::Stretch,
             align_all: Align::Stretch,
             justify_items: Align::Stretch,
             gap: [Len::ZERO; 2],
+            gapped: false,
+            columned: super::columns::Said::default(),
+            spans_all: false,
+            stays: false,
             columns: Vec::new(),
             rows: Vec::new(),
             auto_columns: Track::Auto,
@@ -647,6 +677,7 @@ impl Look {
             raised: self.raised,
             spacing: self.spacing,
             hidden: self.hidden,
+            fallen: self.fallen,
             drift: if self.display == Display::Inline {
                 self.drift
             } else {
@@ -662,6 +693,7 @@ impl Look {
             below: self.below,
             sign_inside: self.sign_inside,
             cell_lines: self.cell_lines,
+            lines_ink: self.lines_ink,
             cell_room: self.cell_room,
             word_shades: self.word_shades.clone(),
             indent: self.indent.clone(),
@@ -1070,6 +1102,7 @@ fn hints(el: &Element, look: &mut Look) {
     let cell = matches!(el.tag.as_str(), "td" | "th");
     if el.tag == "table" {
         look.cell_lines = lined;
+        look.lines_ink = el.attr("bordercolor").and_then(|c| ink(c, look.ink));
         let room = el
             .attr("cellpadding")
             .and_then(|v| v.trim().parse::<i32>().ok());
@@ -1077,7 +1110,13 @@ fn hints(el: &Element, look: &mut Look) {
     }
     if (el.tag == "table" && lined) || (cell && look.cell_lines) {
         (look.border, look.lined) = ([1; 4], [true; 4]);
-        look.border_ink = [Ink::rgba(128, 128, 128, 255); 4];
+        // The table stands out, and its cells are pressed into it.
+        let how = if cell { Stroke::Inset } else { Stroke::Outset };
+        look.strokes = [how; 4];
+        look.border_ink = [look.ink; 4];
+        if let Some(own) = look.lines_ink {
+            (look.strokes, look.border_ink) = ([Stroke::Solid; 4], [own; 4]);
+        }
     }
     if cell && el.attr("nowrap").is_some() {
         look.spaces = Spaces::NoWrap;
@@ -1295,6 +1334,7 @@ fn take(look: &mut Look, name: &str, from: &Look) {
             look.border = from.border;
             look.lined = from.lined;
             look.strokes = from.strokes;
+            look.veiled = from.veiled;
             look.border_ink = from.border_ink;
         }
         "border-radius" => {
@@ -1303,7 +1343,7 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         }
         "position" => (look.position, look.sticks) = (from.position, from.sticks),
         "float" => look.float = from.float,
-        "visibility" => look.hidden = from.hidden,
+        "visibility" => (look.hidden, look.fallen) = (from.hidden, from.fallen),
         "opacity" => look.opacity = from.opacity,
         "list-style" | "list-style-type" => look.sign = from.sign,
         "box-sizing" => look.border_box = from.border_box,
@@ -1341,6 +1381,7 @@ fn take(look: &mut Look, name: &str, from: &Look) {
                         if matches!(what, "" | "style") {
                             look.lined[n] = from.lined[n];
                             look.strokes[n] = from.strokes[n];
+                            look.veiled[n] = from.veiled[n];
                         }
                         if matches!(what, "" | "color") {
                             look.border_ink[n] = from.border_ink[n];
@@ -1400,6 +1441,10 @@ fn stroke(word: &str) -> Option<Stroke> {
         "dashed" => Stroke::Dashed,
         "dotted" => Stroke::Dotted,
         "double" => Stroke::Double,
+        "inset" => Stroke::Inset,
+        "outset" => Stroke::Outset,
+        "groove" => Stroke::Groove,
+        "ridge" => Stroke::Ridge,
         _ => Stroke::Solid,
     })
 }
@@ -1440,6 +1485,9 @@ fn align(word: &str) -> Option<Align> {
 /// The tracks of a grid. `None` for what is not understood.
 fn tracks(text: &str, units: &Units, depth: usize) -> Option<Vec<Track>> {
     let mut out = Vec::new();
+    if text.split_ascii_whitespace().next() == Some("subgrid") {
+        return Some(Vec::from([Track::Around]));
+    }
     for word in split_top(text, ' ') {
         // The names of the lines: see [`named`].
         if word.starts_with('[') {
@@ -1531,11 +1579,7 @@ fn track(word: &str, units: &Units) -> Option<Track> {
         .strip_prefix("fit-content(")
         .and_then(|w| w.strip_suffix(')'))
     {
-        let most = Track::Size(length(inner, units)?);
-        return Some(Track::Between(
-            Box::new(Track::Size(Len::MinContent)),
-            Box::new(most),
-        ));
+        return length(inner, units).map(Track::Fit);
     }
     length(word, units).map(Track::Size)
 }
@@ -2208,6 +2252,7 @@ fn set(
         "border-style" => {
             four("", value, line_style, &mut look.lined);
             four("", value, stroke, &mut look.strokes);
+            four("", value, |w| Some(w == "hidden"), &mut look.veiled);
         }
         "border-width" => four("", value, |w| width_of_line(w, units), &mut look.border),
         "background-color" => look.paper = color(value).unwrap_or(look.paper),
@@ -2384,16 +2429,19 @@ fn set(
                 "middle" => Hang::Middle,
                 "top" => Hang::Top,
                 "bottom" => Hang::Bottom,
+                "text-top" => Hang::WordsTop,
+                "text-bottom" => Hang::WordsBottom,
                 _ => Hang::Line,
             };
-            look.raised = match value {
-                "super" => parent.raised + round(parent.px / 3.0) + 1,
-                "sub" => parent.raised - round(parent.px / 5.0) - 1,
+            look.lift = match value {
+                "super" => parent.px / 3.0 + 1.0,
+                "sub" => -(parent.px / 5.0 + 1.0),
                 _ => match len(value) {
-                    Some(l) if !l.is_auto() => parent.raised + l.of(look.line_height()),
-                    _ => parent.raised,
+                    Some(l) if !l.is_auto() => l.exact(look.line_exact()),
+                    _ => 0.0,
                 },
             };
+            look.raised = parent.raised + round(look.lift);
         }
         "opacity" => {
             if let Some((v, unit)) = number(value) {
@@ -2401,7 +2449,10 @@ fn set(
                 look.opacity = v.clamp(0.0, 1.0);
             }
         }
-        "visibility" => look.hidden = value != "visible",
+        "visibility" => {
+            look.hidden = value != "visible";
+            look.fallen = value == "collapse";
+        }
         "overflow" | "overflow-x" | "overflow-y" => {
             let cut = split_top(value, ' ').iter().any(|v| *v != "visible");
             look.cut = cut || (look.cut && name != "overflow");
@@ -2639,6 +2690,7 @@ fn set(
             let column = words.last().and_then(|w| len(w));
             if let (Some(row), Some(column)) = (row, column) {
                 look.gap = [row, column];
+                look.gapped = value != "normal";
             }
         }
         // The room between the cells of a table. Lines that are one lie on each other.
@@ -2650,7 +2702,50 @@ fn set(
         }
         "border-collapse" => look.joins = value == "collapse",
         "row-gap" | "grid-row-gap" => look.gap[0] = len(value).unwrap_or(Len::ZERO),
-        "column-gap" | "grid-column-gap" => look.gap[1] = len(value).unwrap_or(Len::ZERO),
+        "column-gap" | "grid-column-gap" => {
+            look.gap[1] = len(value).unwrap_or(Len::ZERO);
+            look.gapped = value != "normal";
+        }
+        "columns" | "-webkit-columns" => {
+            let words = || split_top(value, ' ').into_iter();
+            look.columned.count = words().find_map(super::columns::count);
+            look.columned.wide = words()
+                .filter(|w| super::columns::count(w).is_none())
+                .find_map(|w| super::columns::width(len(w)));
+        }
+        "column-count" | "-webkit-column-count" => {
+            look.columned.count = super::columns::count(value);
+        }
+        "column-width" | "-webkit-column-width" => {
+            look.columned.wide = super::columns::width(len(value));
+        }
+        "column-rule" | "-webkit-column-rule" => {
+            let (mut wide, mut ink, mut how) = (3, None, None);
+            for word in split_top(value, ' ') {
+                if let Some(on) = line_style(word) {
+                    how = stroke(word).filter(|_| on);
+                } else if let Some(w) = width_of_line(word, units) {
+                    wide = w;
+                } else {
+                    ink = color(word);
+                }
+            }
+            look.columned.rule = (if how.is_some() { wide } else { 0 }, ink, how);
+        }
+        "column-rule-color" => look.columned.rule.1 = color(value),
+        "column-rule-style" => {
+            look.columned.rule.2 = stroke(value).filter(|_| line_style(value) == Some(true));
+            if look.columned.rule.0 == 0 && look.columned.rule.2.is_some() {
+                look.columned.rule.0 = 3;
+            }
+        }
+        "column-rule-width" => {
+            look.columned.rule.0 = width_of_line(value, units).unwrap_or(3);
+        }
+        "column-span" | "-webkit-column-span" => look.spans_all = value == "all",
+        "break-inside" | "page-break-inside" | "-webkit-column-break-inside" => {
+            look.stays = value.starts_with("avoid");
+        }
         "grid-template-columns" => {
             look.columns = tracks(value, units, 0).unwrap_or_default();
             look.named[0] = named(value);
@@ -2783,17 +2878,19 @@ fn border(look: &mut Look, rest: &str, value: &str, units: &Units) {
         "style" => {
             four(side, value, line_style, &mut look.lined);
             four(side, value, stroke, &mut look.strokes);
+            four(side, value, |w| Some(w == "hidden"), &mut look.veiled);
         }
         "width" => four(side, value, |w| width_of_line(w, units), &mut look.border),
         _ => {
             let (mut lined, mut wide, mut color) = (false, 3, current);
-            let mut how = Stroke::Solid;
+            let (mut how, mut veiled) = (Stroke::Solid, false);
             // Each may be said once; with anything else in it nothing of it counts.
             let mut said = [false; 3];
             for word in split_top(value, ' ') {
                 let kind = if let Some(on) = line_style(word) {
                     lined = on;
                     how = stroke(word).unwrap_or_default();
+                    veiled = word == "hidden";
                     0
                 } else if let Some(w) = width_of_line(word, units) {
                     wide = w;
@@ -2811,6 +2908,7 @@ fn border(look: &mut Look, rest: &str, value: &str, units: &Units) {
             for &side in which {
                 look.lined[side] = lined;
                 look.strokes[side] = how;
+                look.veiled[side] = veiled;
                 look.border[side] = wide;
                 look.border_ink[side] = color;
             }

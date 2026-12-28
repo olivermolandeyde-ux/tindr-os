@@ -68,6 +68,9 @@ pub enum Len {
     MinContent,
 }
 
+/// The most one length is, in parts of a pixel.
+const MOST: i32 = 1 << 26;
+
 impl Len {
     pub const ZERO: Len = Len::Sum(0.0, 0.0);
 
@@ -124,7 +127,8 @@ impl Len {
                 // So much nearer than a number of 32 bits says it.
                 let sum = own + share;
                 let near = if sum < 0.0 { -0.002 } else { 0.002 };
-                (sum + near) as i32
+                // Nothing is further away than sums of it can be told.
+                ((sum + near) as i32).clamp(-MOST, MOST)
             }
             Len::Least(of) => all(of).into_iter().min().unwrap_or(0),
             Len::Most(of) => all(of).into_iter().max().unwrap_or(0),

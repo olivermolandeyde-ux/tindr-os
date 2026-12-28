@@ -18,12 +18,15 @@ struct Line {
     wide: i32,
     ink: Ink,
     stroke: Stroke,
+    /// None is wanted here, whatever else meets it.
+    veiled: bool,
 }
 
 const NONE: Line = Line {
     wide: 0,
     ink: Ink::NONE,
     stroke: Stroke::Solid,
+    veiled: false,
 };
 
 /// The lines between the cells of a table, those at its edges with them.
@@ -42,15 +45,32 @@ pub struct Joined {
 /// The side `n` of a box, as a line.
 fn side(look: &Look, n: usize) -> Line {
     Line {
-        wide: look.border[n].max(0),
+        wide: if look.veiled[n] {
+            0
+        } else {
+            look.border[n].max(0)
+        },
         ink: look.border_ink[n],
         stroke: look.strokes[n],
+        veiled: look.veiled[n],
     }
 }
 
-/// Of two that meet the wider is seen, and else the one that came first.
+/// Of two that meet the wider is seen, then that with the most to it, and else the one
+/// that came first. Where one wants none, there is none.
 fn meet(own: &mut Line, other: Line) {
-    if other.wide > own.wide {
+    let rank = |line: &Line| match line.stroke {
+        Stroke::Double => 7,
+        Stroke::Solid => 6,
+        Stroke::Dashed => 5,
+        Stroke::Dotted => 4,
+        Stroke::Ridge => 3,
+        Stroke::Outset => 2,
+        Stroke::Groove => 1,
+        Stroke::Inset => 0,
+    };
+    let more = other.wide > 0 && (other.wide, rank(&other)) > (own.wide, rank(own));
+    if !own.veiled && (other.veiled || own.wide == 0 && other.wide > 0 || more) {
         *own = other;
     }
 }
@@ -133,7 +153,7 @@ impl Joined {
 
     /// Takes in the four lines of what stands in these rows and columns.
     fn around(&mut self, look: &Look, (top, foot): (usize, usize), (left, right): (usize, usize)) {
-        if look.border == [0; 4] {
+        if look.border == [0; 4] && look.veiled == [false; 4] {
             return;
         }
         for r in top..foot {

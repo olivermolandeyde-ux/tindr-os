@@ -6,7 +6,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::boxes::Bx;
-use super::flow::{Flow, Frag, InsideOf, Room, Total};
+use super::flow::{Flow, Frag, InsideOf, Room, Total, times};
 use super::joined::{Joined, bare};
 use super::look::{Display, Hang, Stands};
 use super::value::{Ink, Len, PARTS};
@@ -153,146 +153,386 @@ fn part_out(room: i32, sizes: impl Iterator<Item = i32>) -> Vec<i32> {
     ends.collect()
 }
 
-/// How wide a table must be for the columns that ask for a share of it to have the most
-/// they want, and for the others to have that in the rest.
-pub fn wide_for_shares(rows: &[Row<'_>], said: &[Len], columns: &[(i32, i32)]) -> i32 {
-    let mut shares = alloc::vec![0.0f32; columns.len()];
-    let share = |len: &Len| match len {
-        Len::Sum(_, share) => share.max(0.0),
-        _ => 0.0,
-    };
-    for (own, said) in shares.iter_mut().zip(said) {
-        *own = share(said);
-    }
-    for (cell, at) in rows.iter().flat_map(|r| &r.cells) {
-        if cell.span.0 == 1
-            && let Some(own) = shares.get_mut(*at)
-        {
-            *own = own.max(share(&cell.look.width));
-        }
-    }
-    let sum: f32 = shares.iter().sum();
-    if sum <= 0.0 {
-        return 0;
-    }
-    const MOST_WIDE: f32 = (1 << 26) as f32;
-    let own = columns.iter().zip(&shares).filter(|(_, s)| **s > 0.0);
-    let own = own.map(|(c, s)| c.1 as f32 * 100.0 / s).fold(0.0, f32::max);
-    let rest = columns.iter().zip(&shares).filter(|(_, s)| **s <= 0.0);
-    let rest = rest.map(|(c, _)| c.1).total() as f32;
-    let beside = match rest > 0.0 {
-        true => rest * 100.0 / (100.0 - sum).max(0.001),
-        false => 0.0,
-    };
-    own.max(beside).min(MOST_WIDE) as i32
+/// What a column asks for.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Column {
+    /// The least it can be, and what it would like.
+    low: i32,
+    high: i32,
+    /// So much of the whole table, of a hundred.
+    share: Option<f32>,
+    /// What a cell that asks for a share has beside that, where only the first row counts.
+    edges: i32,
+    /// The page has said how wide it is.
+    said: bool,
+    /// One that no cell begins in is not there: it takes no room, nor any beside it.
+    there: bool,
 }
 
-/// The least and the most width of each column.
+/// The most of anything there is, so that sums of it hold.
+const MOST_WIDE: i32 = 1 << 24;
+
+/// The width a page has said, or the share it has asked for.
+fn asked(len: &Len) -> (Option<i32>, Option<f32>) {
+    match len {
+        Len::Sum(_, share) if *share > 0.0 => (None, Some(*share)),
+        len => (len.parts(None), None),
+    }
+}
+
+/// Shares `more` between columns by how much each has, or evenly where none has any.
+fn add_by(out: &mut [i32], more: i32, by: impl Fn(usize) -> Option<i32>) {
+    let of: Vec<usize> = (0..out.len()).filter(|&n| by(n).is_some()).collect();
+    let parts = part_out(more, of.iter().map(|&n| by(n).unwrap_or(0)));
+    for (n, part) in of.into_iter().zip(parts) {
+        out[n] += part;
+    }
+}
+
+/// The columns in `room`: first as narrow as they can be, then those that ask for a share
+/// as wide as that, then those that have said how wide they are, then the others, and what
+/// is left goes to those that have said the least. With `held` what a page has said is
+/// only passed when there is nothing else.
+fn in_room(columns: &[Column], room: i32, held: bool) -> Vec<i32> {
+    let there = |n: usize| columns[n].there;
+    let low = |c: &Column| c.low;
+    let by_share = |c: &Column| match c.share {
+        Some(share) => (f64::from(room.max(0)) * f64::from(share) / 100.0) as i32,
+        None => c.low,
+    };
+    let shared = |c: &Column| by_share(c).max(c.low);
+    let said = |c: &Column| {
+        if c.said && c.share.is_none() {
+            c.high
+        } else {
+            shared(c)
+        }
+    };
+    let full = |c: &Column| if c.share.is_none() { c.high } else { shared(c) };
+    let steps: [&dyn Fn(&Column) -> i32; 4] = [&low, &shared, &said, &full];
+    let mut out: Vec<i32> = columns.iter().map(low).collect();
+    let mut left = room - out.iter().copied().total();
+    for step in &steps[1..] {
+        if left <= 0 {
+            return out;
+        }
+        let grows: Vec<i32> = columns
+            .iter()
+            .zip(&out)
+            .map(|(c, own)| step(c) - own)
+            .collect();
+        let sum = grows.iter().copied().total();
+        if sum > left {
+            add_by(&mut out, left, |n| Some(grows[n]).filter(|&g| g > 0));
+            return out;
+        }
+        out.iter_mut()
+            .zip(&grows)
+            .for_each(|(own, more)| *own += more);
+        left -= sum;
+    }
+    if left <= 0 {
+        return out;
+    }
+    let open = |n: usize| there(n) && columns[n].share.is_none() && !columns[n].said;
+    let fixed = |n: usize| there(n) && columns[n].share.is_none() && columns[n].said;
+    let part = |n: usize| columns[n].share.filter(|_| there(n));
+    let all = 0..columns.len();
+    if all.clone().any(open) {
+        add_by(&mut out, left, |n| open(n).then_some(columns[n].high));
+    } else if all.clone().any(fixed) && !(held && all.clone().any(|n| part(n).is_some())) {
+        add_by(&mut out, left, |n| fixed(n).then_some(columns[n].high));
+    } else {
+        add_by(&mut out, left, |n| part(n).map(|p| (p * 1000.0) as i32));
+    }
+    out
+}
+
+/// What each column asks for, by the cells in it and by what the page has said of it.
 #[inline(never)]
 pub fn columns_of(
     flow: &mut Flow,
     rows: &[Row<'_>],
-    said: &[Len],
+    b: &Bx,
     between: i32,
     joined: Option<&Joined>,
-) -> Vec<(i32, i32)> {
-    let mut columns: Vec<(i32, i32)> = Vec::new();
-    let mut across: Vec<(usize, usize, (i32, i32))> = Vec::new();
+) -> Vec<Column> {
+    let mut columns: Vec<Column> = Vec::new();
+    for said in &b.columns {
+        let (wide, share) = asked(said);
+        let wide = wide.unwrap_or(0).clamp(0, MOST_WIDE);
+        columns.push(Column {
+            low: if is_fixed(b) { wide } else { 0 },
+            high: wide,
+            edges: 0,
+            share,
+            said: wide > 0,
+            there: wide > 0 || share.is_some(),
+        });
+    }
+    let is_fixed = is_fixed(b);
+    let mut across: Vec<(usize, usize, Column)> = Vec::new();
     for (n, row) in rows.iter().enumerate() {
+        if is_fixed && n > 0 {
+            // Only the first row counts, but the others may have more columns.
+            for (cell, at) in &row.cells {
+                let end = (at + usize::from(cell.span.0)).min(MOST);
+                columns.resize(columns.len().max(end), Column::default());
+            }
+            continue;
+        }
         for (cell, at) in &row.cells {
             let end = (at + usize::from(cell.span.0)).min(MOST);
-            if columns.len() < end {
-                columns.resize(end, (0, 0));
-            }
-            let mut wants = flow.wants(cell);
+            columns.resize(columns.len().max(end), Column::default());
+            let look = &cell.look;
+            let mut edges = super::flow::across(look);
+            let (mut low, mut high) = match is_fixed {
+                true => (0, 0),
+                false => flow.wants(cell),
+            };
             if let Some(joined) = joined {
                 // Of the lines it shares only its part counts.
                 let shared = joined.cell(cell, (n, last_row(rows, n, cell)), *at);
-                let own = (cell.look.border[1] + cell.look.border[3]) * PARTS;
+                let own = (look.border[1] + look.border[3]) * PARTS;
                 let more = shared[1] + shared[3] - own;
-                wants = ((wants.0 + more).max(0), (wants.1 + more).max(0));
+                (low, high) = ((low + more).max(0), (high + more).max(0));
+                edges = (edges + more).max(0);
             }
+            let (wide, share) = match look.display {
+                Display::Cell => asked(&look.width),
+                _ => (None, None),
+            };
+            if let Some(wide) = wide.filter(|w| *w > 0) {
+                let wide = if look.border_box {
+                    wide.max(edges)
+                } else {
+                    wide + edges
+                };
+                high = wide.max(low);
+                if is_fixed {
+                    low = wide;
+                }
+            }
+            let asks = Column {
+                low: low.min(MOST_WIDE),
+                high: high.min(MOST_WIDE),
+                share,
+                edges: if share.is_some() && !look.border_box {
+                    edges
+                } else {
+                    0
+                },
+                said: wide.is_some_and(|w| w > 0),
+                there: true,
+            };
+            let column = &mut columns[*at];
+            column.there = true;
             if end - at <= 1 {
-                let column = &mut columns[*at];
-                *column = (column.0.max(wants.0), column.1.max(wants.1));
+                if is_fixed && (column.said || column.share.is_some()) {
+                    continue;
+                }
+                column.low = column.low.max(asks.low);
+                // One that has said how wide it is has the last word over what it holds.
+                column.high = match (column.said, asks.said) {
+                    (true, false) => column.high.max(asks.low),
+                    (false, true) => asks.high.max(column.low),
+                    _ => column.high.max(asks.high),
+                };
+                column.said |= asks.said;
+                column.edges = column.edges.max(asks.edges);
+                column.share = match (column.share, asks.share) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
             } else {
-                across.push((*at, end, wants));
+                across.push((*at, end, asks));
             }
         }
     }
-    for (column, said) in columns.iter_mut().zip(said) {
-        if let Some(own) = said.parts(None) {
-            column.1 = own.max(column.0);
-        }
+    across.sort_by_key(|(from, to, _)| (to - from, *from));
+    for (from, to, asks) in across {
+        over_several(&mut columns[from..to], &asks, between, is_fixed);
     }
-    // What covers several shares out what they lack.
-    for (from, to, wants) in across {
-        let part = &mut columns[from..to];
-        let count = part.len() as i32;
-        let sum = part.iter().fold((0, 0), |s, c| (s.0 + c.0, s.1 + c.1));
-        // The room between them is theirs too.
-        let gaps = between * (count - 1);
-        let (least, most) = (wants.0 - gaps, wants.1 - gaps);
-        if least > sum.0 {
-            // Each grows toward the most it wants, and then all by how much that is.
-            let open = sum.1 - sum.0;
-            if least <= sum.1 && open > 0 {
-                let more = part_out(least - sum.0, part.iter().map(|c| c.1 - c.0));
-                part.iter_mut().zip(more).for_each(|(c, v)| c.0 += v);
-            } else {
-                let more = part_out(least - sum.1, part.iter().map(|c| c.1));
-                part.iter_mut().zip(more).for_each(|(c, v)| c.0 = c.1 + v);
-            }
+    // Together they never ask for more than all of it.
+    let mut left = 100.0f32;
+    for column in &mut columns {
+        if let Some(share) = &mut column.share {
+            *share = share.min(left);
+            left -= *share;
         }
-        if most > sum.1 {
-            let more = part_out(most - sum.1, part.iter().map(|c| c.1));
-            part.iter_mut().zip(more).for_each(|(c, v)| c.1 += v);
-        }
-        for column in part.iter_mut() {
-            column.1 = column.1.max(column.0);
-        }
+        column.high = column.high.max(column.low);
     }
     columns
 }
 
-/// The columns when only the first row and the `<col>`s say how wide they are: the others
-/// share what is left evenly.
-fn fixed(rows: &[Row<'_>], said: &[Len], count: usize, room: i32) -> Vec<i32> {
-    let mut own: Vec<Option<i32>> = alloc::vec![None; count];
-    for (own, said) in own.iter_mut().zip(said) {
-        *own = said.parts(Some(room));
+/// What a cell over several columns lacks is shared out between them.
+fn over_several(part: &mut [Column], asks: &Column, between: i32, is_fixed: bool) {
+    let count = part.iter().filter(|c| c.there).count().max(1) as i32;
+    // The room between them is its too.
+    let gaps = times(between, count - 1);
+    let (low, high) = ((asks.low - gaps).max(0), (asks.high - gaps).max(0));
+    if is_fixed {
+        let open = |c: &Column| !c.said && c.share.is_none();
+        let each = part.len() as i32;
+        for column in part.iter_mut().filter(|c| open(c)) {
+            column.there = true;
+            if asks.said {
+                (column.low, column.high, column.said) = (low / each, low / each, true);
+            }
+            column.share = asks.share.map(|s| s / each as f32);
+            column.edges = asks.edges / each;
+        }
+        return;
     }
-    for (cell, at) in rows.first().map_or(&[][..], |r| &r.cells) {
-        let look = &cell.look;
-        let edges = if look.border_box {
-            0
-        } else {
-            super::flow::across(look)
-        };
-        if let Some(wide) = look.width.parts(Some(room)) {
-            let count = usize::from(cell.span.0);
-            for own in own.iter_mut().skip(*at).take(count) {
-                *own = own.or(Some((wide + edges) / count as i32));
+    if let Some(share) = asks.share {
+        let taken: f32 = part.iter().filter_map(|c| c.share).sum();
+        let open = |c: &Column| c.there && c.share.is_none();
+        let sum = part.iter().filter(|c| open(c)).map(|c| c.high).total();
+        let opens = part.iter().filter(|c| open(c)).count();
+        if share > taken && opens > 0 {
+            for column in part.iter_mut().filter(|c| open(c)) {
+                let own = match sum {
+                    0 => 1.0 / opens as f32,
+                    sum => column.high as f32 / sum as f32,
+                };
+                column.share = Some((share - taken) * own);
             }
         }
     }
-    let taken: i32 = own.iter().flatten().sum();
-    let open = own.iter().filter(|o| o.is_none()).count() as i32;
-    let left = (room - taken).max(0);
-    let mut n = 0;
-    let shares = own.into_iter().map(|own| {
-        own.unwrap_or_else(|| {
-            n += 1;
-            left * n / open - left * (n - 1) / open
-        })
-    });
-    let mut out: Vec<i32> = shares.collect();
-    if open == 0 && taken > 0 {
-        for own in &mut out {
-            *own = (i64::from(*own) * i64::from(room) / i64::from(taken)) as i32;
+    let lows = in_room(part, low, asks.said);
+    let highs = in_room(part, high, asks.said);
+    for ((column, low), high) in part.iter_mut().zip(lows).zip(highs) {
+        column.low = column.low.max(low);
+        column.high = column.high.max(high).max(column.low);
+    }
+}
+
+/// Whether it is only what the page says of the first row that decides.
+fn is_fixed(b: &Bx) -> bool {
+    b.look.fixed && !b.look.width.is_auto() && b.look.display == Display::Table
+}
+
+/// The least a table can be, and what it would like: so much that those of its columns
+/// that ask for a share of it have what they want.
+pub fn wants(columns: &[Column], between: i32) -> (i32, i32) {
+    let there = columns.iter().filter(|c| c.there).count() as i32;
+    let gaps = times(between.max(0), there + 1);
+    let gaps = if columns.is_empty() {
+        2 * between.max(0)
+    } else {
+        gaps
+    };
+    let low = columns.iter().map(|c| c.low).total();
+    let high = columns.iter().map(|c| c.high).total();
+    let (mut shares, mut others, mut most) = (0.0f64, 0i64, 0.0f64);
+    for column in columns {
+        match column.share {
+            Some(share) if share > 0.0 => {
+                shares += f64::from(share);
+                most = most.max(f64::from(column.high) * 100.0 / f64::from(share));
+            }
+            _ => others += i64::from(column.high),
         }
     }
+    if others > 0 && shares > 0.0 {
+        let rest = 100.0 - shares;
+        most = most.max(if rest > 0.01 {
+            others as f64 * 100.0 / rest
+        } else {
+            f64::MAX
+        });
+    }
+    let high = high.max(most.min(f64::from(MOST_WIDE)) as i32).max(low);
+    (low.saturating_add(gaps), high.saturating_add(gaps))
+}
+
+/// The columns when only the first row and the `<col>`s say how wide they are: the others
+/// share what is left evenly.
+fn fixed(columns: &[Column], room: i32) -> Vec<i32> {
+    let own = columns.iter().map(|c| match c.share {
+        Some(share) => Some((f64::from(room) * f64::from(share) / 100.0) as i32 + c.edges),
+        None => c.said.then_some(c.low.max(c.high)),
+    });
+    let own: Vec<Option<i32>> = own.collect();
+    let left = room - own.iter().flatten().copied().total();
+    let mut out: Vec<i32> = own.iter().map(|o| o.unwrap_or(0)).collect();
+    if left > 0 {
+        let open = own.iter().any(Option::is_none);
+        add_by(&mut out, left, |n| match open {
+            true => own[n].is_none().then_some(0),
+            false => own[n],
+        });
+    }
     out
+}
+
+/// What a row is, when it is to be made higher.
+#[derive(Debug, Clone, Copy, Default)]
+struct High {
+    high: i32,
+    /// The page has said how high it is, or what share of the table.
+    said: bool,
+    share: Option<f32>,
+    /// A cell that goes on below it begins here.
+    begins: bool,
+    /// It is not to be seen at all.
+    fallen: bool,
+}
+
+/// Makes rows higher, `more` together: first those that ask for a share of the `whole`,
+/// then those the page has said nothing of, and else all by how high they are.
+fn heighten(rows: &mut [&mut High], mut more: i32, whole: Option<i32>, spans: bool) {
+    if more <= 0 || rows.is_empty() {
+        return;
+    }
+    let add = |rows: &mut [&mut High], more: i32, which: &dyn Fn(usize, &High) -> Option<i32>| {
+        let mut out = alloc::vec![0; rows.len()];
+        add_by(&mut out, more, |n| {
+            which(n, rows[n]).filter(|_| !rows[n].fallen)
+        });
+        rows.iter_mut().zip(out).for_each(|(r, v)| r.high += v);
+    };
+    if let Some(whole) = whole {
+        let lacks = |r: &High| {
+            let share = f64::from(r.share?) / 100.0;
+            let own = (f64::from(whole) * share) as i32 - r.high;
+            (own > 0).then_some(own)
+        };
+        let sum = rows.iter().filter_map(|r| lacks(r)).total();
+        if sum > 0 {
+            add(rows, sum.min(more), &|_, r| lacks(r));
+            more -= sum.min(more);
+        }
+    }
+    let open = |r: &High| r.high > 0 && !r.said && (r.share.is_none() || whole.is_none());
+    if more <= 0 {
+    } else if spans && rows.iter().skip(1).any(|r| r.begins) {
+        add(rows, more, &|n, r| (n > 0 && r.begins).then_some(r.high));
+    } else if rows.iter().any(|r| open(r)) {
+        add(rows, more, &|_, r| open(r).then_some(r.high));
+    } else if rows.iter().any(|r| r.high == 0 && !r.fallen) {
+        let last = rows.iter().rposition(|r| r.high == 0 && !r.fallen);
+        add(rows, more, &|n, r| {
+            (r.high == 0 && (!spans || Some(n) == last)).then_some(0)
+        });
+    } else {
+        add(rows, more, &|_, r| Some(r.high));
+    }
+}
+
+/// Whether the cell stands on the same line as others in its row.
+fn stands_on_line(cell: &Bx) -> bool {
+    cell.look.display == Display::Cell
+        && !matches!(cell.look.hang, Hang::Top | Hang::Middle | Hang::Bottom)
+}
+
+/// How far down in a cell its first line of words is, or the foot of what is in it.
+fn line_from(frag: &Frag<'_>) -> i32 {
+    let under = frag
+        .look
+        .as_ref()
+        .map_or(0, |l| super::flow::around(l, frag.w)[2]);
+    frag.base.unwrap_or(frag.filled - under)
 }
 
 #[inline(never)]
@@ -304,117 +544,22 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     };
     let between = gap(1);
     let rows = rows_of(b);
-    let columns = columns_of(flow, &rows, &b.columns, between, joined.as_deref());
+    let columns = columns_of(flow, &rows, b, between, joined.as_deref());
     let count = columns.len();
     let edge = between;
     let apart = gap(0);
-    let room = (w - 2 * edge - between * (count as i32 - 1).max(0)).max(0);
-    // Shares of the table's width that cells ask for.
-    let mut asked: Vec<Option<i32>> = alloc::vec![None; count];
-    for row in &rows {
-        for (cell, at) in &row.cells {
-            if cell.span.0 == 1 && cell.look.width.is_share() {
-                let want = cell.look.width.part(room).max(columns[*at].0);
-                asked[*at] = Some(asked[*at].unwrap_or(0).max(want));
-            }
-        }
-    }
-    for (n, said) in b.columns.iter().enumerate().take(count) {
-        if said.is_share() {
-            asked[n] = Some(said.part(room).max(columns[n].0));
-        }
-    }
-    // One over several columns that asks for a share asks for those that do not.
-    for (cell, at) in rows.iter().flat_map(|r| &r.cells) {
-        let end = (at + usize::from(cell.span.0)).min(count);
-        if end - at < 2 || !cell.look.width.is_share() {
-            continue;
-        }
-        let taken: i32 = asked[*at..end].iter().flatten().sum();
-        let left = cell.look.width.part(room) - taken;
-        let open = |t: &usize| asked[*t].is_none();
-        let those: Vec<usize> = (*at..end).filter(open).collect();
-        if left > 0 {
-            let parts = part_out(left, those.iter().map(|&t| columns[t].1));
-            for (t, part) in those.into_iter().zip(parts) {
-                asked[t] = Some(part.max(columns[t].0));
-            }
-        }
-    }
-    let low: i32 = columns.iter().map(|c| c.0).sum();
-    let high: i32 = columns.iter().map(|c| c.1).sum();
-    let mut wide: Vec<i32> = if room <= low {
-        columns.iter().map(|c| c.0).collect()
-    } else if asked.iter().any(Option::is_some) {
-        let mut wide: Vec<i32> = columns.iter().map(|c| c.0).collect();
-        let mut left = room - low;
-        // Those that ask for more than there is share it by how much they ask for.
-        let more: Vec<i32> = wide
-            .iter()
-            .zip(&asked)
-            .map(|(own, want)| (want.unwrap_or(*own) - own).max(0))
-            .collect();
-        let sum = more.iter().copied().total();
-        let parts = match sum > left {
-            true => part_out(left, more.iter().copied()),
-            false => more,
-        };
-        for (own, part) in wide.iter_mut().zip(parts) {
-            *own += part;
-            left -= part;
-        }
-        for (n, own) in wide.iter_mut().enumerate() {
-            if asked[n].is_none() {
-                let more = (columns[n].1 - *own).clamp(0, left);
-                *own += more;
-                left -= more;
-            }
-        }
-        wide
-    } else if room < high {
-        let (left, span) = (i64::from(room - low), i64::from((high - low).max(1)));
-        let own = |c: &(i32, i32)| c.0 + (left * i64::from(c.1 - c.0) / span) as i32;
-        columns.iter().map(own).collect()
-    } else {
-        columns.iter().map(|c| c.1).collect()
+    let there = columns.iter().filter(|c| c.there).count() as i32;
+    let room = (w - times(between, there + 1)).max(0);
+    let wide = match is_fixed(b) {
+        true => fixed(&columns, room),
+        false => in_room(&columns, room, false),
     };
-    // What is left over goes to those that have not said how wide they are, by how much
-    // each has, or else to all.
-    let left = room - wide.iter().copied().total();
-    if left > 0 && count > 0 {
-        let mut open = alloc::vec![true; count];
-        for row in &rows {
-            for (cell, at) in row.cells.iter().filter(|c| c.0.span.0 == 1) {
-                open[*at] &= cell.look.width.is_auto();
-            }
-        }
-        for (open, said) in open.iter_mut().zip(&b.columns) {
-            *open &= said.is_auto();
-        }
-        if !open.contains(&true) {
-            open.fill(true);
-        }
-        let of: Vec<usize> = (0..count).filter(|&t| open[t]).collect();
-        let sum: i64 = of.iter().map(|&t| i64::from(wide[t])).sum();
-        let mut given = 0;
-        for (n, &t) in of.iter().enumerate() {
-            let more = match (n + 1 == of.len(), sum) {
-                (true, _) => left - given,
-                (_, 0) => left / of.len() as i32,
-                _ => (i64::from(left) * i64::from(wide[t]) / sum) as i32,
-            };
-            wide[t] += more;
-            given += more;
-        }
-    }
-    if b.look.fixed && !b.look.width.is_auto() && count > 0 {
-        wide = fixed(&rows, &b.columns, count, room);
-    }
+    // Where each begins. One that is not there begins where the next does.
     let mut starts = Vec::with_capacity(count + 1);
     let mut x = edge;
-    for own in &wide {
+    for (own, column) in wide.iter().zip(&columns) {
         starts.push(x);
-        x += own + between;
+        x = (x + own + if column.there { between } else { 0 }).min(super::flow::FURTHEST);
     }
     starts.push(x);
     let mut kids: Vec<Frag<'b>> = Vec::new();
@@ -451,11 +596,19 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     }
     // Every cell as wide as its columns, and then the rows by the highest in each.
     let mut laid: Vec<Vec<(Frag<'b>, usize, usize)>> = Vec::with_capacity(rows.len());
-    let mut highs: Vec<i32> = Vec::with_capacity(rows.len());
+    let mut highs: Vec<High> = Vec::with_capacity(rows.len());
+    let mut lines: Vec<i32> = Vec::with_capacity(rows.len());
     for (n, row) in rows.iter().enumerate() {
-        let said = row.row.and_then(|r| r.look.height.parts(None));
-        let mut high = said.unwrap_or(0);
+        let mut own = High::default();
+        if let Some(row) = row.row {
+            let (high, share) = asked(&row.look.height);
+            own.fallen = row.look.fallen;
+            own.high = high.unwrap_or(0).max(0);
+            (own.said, own.share) = (own.high > 0, share);
+        }
         let mut cells = Vec::with_capacity(row.cells.len());
+        // Those that stand on one line, and how far that is down.
+        let (mut line, mut below) = (0, 0);
         for (cell, at) in &row.cells {
             let end = (at + usize::from(cell.span.0)).min(count);
             // What is no cell goes across them all.
@@ -464,59 +617,83 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
             } else {
                 count.max(1)
             };
-            let own = starts[end.min(count)] - starts[*at] - between;
+            let wide = starts[end.min(count)] - starts[*at] - between;
+            let last = last_row(&rows, n, cell);
             let room = Room {
-                wide: own,
-                w: Some(own.max(0)),
-                lines: joined
-                    .as_ref()
-                    .map(|j| j.cell(cell, (n, last_row(&rows, n, cell)), *at)),
+                wide,
+                w: Some(wide.max(0)),
+                lines: joined.as_ref().map(|j| j.cell(cell, (n, last), *at)),
                 ..Room::default()
             };
             let mut frag = flow.alone(cell, room);
             frag.x = starts[*at];
-            let last = last_row(&rows, n, cell);
+            let foot = frag.h;
+            if stands_on_line(cell) {
+                let own = line_from(&frag);
+                line = line.max(own);
+                if last == n {
+                    below = below.max(frag.h - own);
+                }
+            }
             if last == n {
-                high = high.max(frag.h);
+                own.high = own.high.max(foot);
+                let (said, share) = asked(&cell.look.height);
+                own.said |= said.is_some_and(|h| h > 0);
+                own.share = own.share.or(share);
+            } else {
+                own.begins = true;
             }
             cells.push((frag, n, last));
         }
-        highs.push(high);
+        own.high = own.high.max(line + below);
+        if own.fallen {
+            own.high = 0;
+        }
+        lines.push(line);
+        highs.push(own);
         laid.push(cells);
     }
-    for cells in &laid {
-        for (frag, from, to) in cells.iter().filter(|c| c.2 > c.1) {
-            let has: i32 =
-                highs[*from..=*to].iter().copied().total() + apart * (*to - *from) as i32;
-            // What they lack is shared out by how high each is.
-            let (more, mut given) = ((frag.h - has).max(0), 0);
-            let sum: i64 = highs[*from..=*to].iter().map(|&h| i64::from(h)).sum();
-            let count = (*to - *from + 1) as i32;
-            for (n, high) in highs[*from..=*to].iter_mut().enumerate() {
-                let own = match (n as i32 + 1 == count, sum) {
-                    (true, _) => more - given,
-                    (_, 0) => more / count,
-                    _ => (i64::from(more) * i64::from(*high) / sum) as i32,
-                };
-                *high += own;
-                given += own;
-            }
-        }
+    // What a cell over several rows lacks is shared out between them, those over the
+    // fewest first.
+    let mut over: Vec<(usize, usize, i32)> = Vec::new();
+    let spanning = laid.iter().flatten().filter(|c| c.2 > c.1);
+    over.extend(spanning.map(|(frag, from, to)| (*from, *to, frag.h)));
+    over.sort_by_key(|(from, to, _)| (to - from, *from));
+    for (from, to, high) in over {
+        let part = &mut highs[from..=to];
+        let seen = part.iter().filter(|r| !r.fallen).count() as i32;
+        let has = part.iter().map(|r| r.high).total() + times(apart, (seen - 1).max(0));
+        let mut part: Vec<&mut High> = part.iter_mut().collect();
+        heighten(&mut part, high - has, None, true);
     }
-    // Higher than what is in it: the rows share out the rest.
-    let used = y + highs.iter().copied().total() + apart * (rows.len() as i32 - 1) + apart;
-    let rest = h.map_or(0, |h| h - used);
-    if rest > 0 && !highs.is_empty() {
-        let count = highs.len() as i32;
-        for (n, high) in highs.iter_mut().enumerate() {
-            let n = n as i32;
-            *high += rest * (n + 1) / count - rest * n / count;
-        }
+    let seen = highs.iter().filter(|r| !r.fallen).count() as i32;
+    let gaps = times(apart, seen.max(1));
+    // Higher than what is in it: the rows share out the rest, and first those that are in
+    // neither its head nor its foot.
+    let used = y - above + highs.iter().map(|r| r.high).total() + gaps;
+    if let Some(rest) = h.map(|h| h - used).filter(|&r| r > 0) {
+        let whole = h.map(|h| h - gaps - apart);
+        let is_body = |r: &Row<'_>| r.group.is_none_or(|g| g.look.stands == Stands::Among);
+        let any = rows.iter().any(is_body);
+        let part = highs
+            .iter_mut()
+            .zip(&rows)
+            .filter(|(_, r)| !any || is_body(r));
+        let mut part: Vec<&mut High> = part.map(|p| p.0).collect();
+        heighten(&mut part, rest, whole, false);
     }
+    let mut aparts: Vec<i32> = highs
+        .iter()
+        .map(|r| if r.fallen { 0 } else { apart })
+        .collect();
+    if let Some(last) = aparts.last_mut().filter(|_| seen == 0) {
+        *last = apart;
+    }
+    let highs: Vec<i32> = highs.iter().map(|r| r.high).collect();
     let mut tops = Vec::with_capacity(rows.len() + 1);
-    for high in &highs {
+    for (high, apart) in highs.iter().zip(&aparts) {
         tops.push(y);
-        y += high + apart;
+        y = (y + high + apart).min(super::flow::FURTHEST);
     }
     tops.push(y);
     let reaches = laid.iter().flatten().any(|c| c.2 > c.1);
@@ -605,7 +782,11 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
             match frag.look.as_ref().map(|l| l.hang) {
                 Some(Hang::Middle) => frag.inwards(0, left / 2),
                 Some(Hang::Bottom) => frag.inwards(0, left),
-                _ => {}
+                Some(Hang::Top) | None => {}
+                _ => {
+                    let own = line_from(&frag);
+                    frag.inwards(0, (lines[from] - own).clamp(0, left.max(0)));
+                }
             }
             frag.y = tops[from];
             frag.h = high;

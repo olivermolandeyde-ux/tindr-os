@@ -230,7 +230,8 @@
     for (const name of ['createElement', 'createElementNS', 'createTextNode', 'createComment', 'createDocumentFragment', 'createRange', 'createTreeWalker', 'createNodeIterator', 'importNode', 'adoptNode']) all[name] = (...a) => document[name](...a);
     return hide(doc, {
       ...apart, ...all, get documentElement() { return top; }, get head() { return top.querySelector('head'); }, get body() { return top.querySelector('body'); },
-      get title() { return top.querySelector('title')?.textContent ?? ''; }, get implementation() { return document.implementation; }, get baseURI() { return document.baseURI; }, defaultView: null,
+      get title() { return (top.querySelector('title')?.textContent ?? '').trim().replace(/\s+/g, ' '); },
+      set title(v) { let t = top.querySelector('title'); if (!t) (this.head ?? top).append(t = this.createElement('title')); t.textContent = v; }, get implementation() { return document.implementation; }, get baseURI() { return document.baseURI; }, defaultView: null,
     });
   };
 

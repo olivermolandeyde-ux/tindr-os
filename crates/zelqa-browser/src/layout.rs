@@ -108,6 +108,12 @@ pub enum Stroke {
     Dashed,
     Dotted,
     Double,
+    /// As if what is in it were pressed in or stood out: two sides are darker.
+    Inset,
+    Outset,
+    /// The same twice, for half of the line each and the other way round.
+    Groove,
+    Ridge,
 }
 
 /// What a box cuts off all that is in it by: its sides, and the round corners it, or one

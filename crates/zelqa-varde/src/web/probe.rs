@@ -365,6 +365,45 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_frame_is_a_page_and_a_window_of_its_own() {
+        let page = "<!doctype html><iframe id=f name=nm></iframe><script>const {log}=console;\
+            const w=f.contentWindow,d=f.contentDocument;log(length,window[0]===w,frames[0]===w,nm===w);\
+            d.open();d.write('<!doctype html><title>T</title><script>window.q=5;parent.mine=window===parent;\
+            var own=q+1;function seven(){return 7}<\\/script><p>z');d.close();\
+            log(w.q,window.q,mine,w.own,w.seven(),window.own,d.title,d.compatMode);d.title='abc';log(d.title);\
+            log(d.body.ownerDocument===d,d.createElement('p').ownerDocument===d,document.body.ownerDocument===document);\
+            let heard='';d.addEventListener('x',()=>heard+='d');w.addEventListener('x',()=>heard+='w');\
+            addEventListener('x',()=>heard+='!');d.querySelector('p').dispatchEvent(new Event('x',{bubbles:true}));log(heard);\
+            const g=document.createElement('iframe');let loads=0;g.onload=()=>loads++;document.body.append(g);\
+            const old=g.contentDocument;old.body.innerHTML='old';log(loads);g.remove();document.body.append(g);\
+            log(g.contentDocument===old,g.contentDocument.body.innerHTML==='');\
+            const e=g.contentDocument;e.open();for(let n=0;n<3000;n++)e.write('<p>'+n);e.close();log(e.querySelectorAll('p').length);\
+            const s=d.createElement('script');s.textContent='parent.runs=(parent.runs||0)+1';d.body.append(s);log(runs)</script>";
+        let mut probe = Probe::new(page, "https://a.no/", (200, 200));
+        let mut said = Vec::new();
+        probe.run(
+            900.0,
+            &mut |_| Some((200, Vec::new(), Vec::new())),
+            &mut |_, line| {
+                said.push(line.to_string());
+                false
+            },
+        );
+        let want = [
+            "1 true true true",
+            "5 undefined false 6 7 undefined T CSS1Compat",
+            "abc",
+            "true true true",
+            "dw",
+            "1",
+            "false true",
+            "3000",
+            "1",
+        ];
+        assert_eq!(said, want);
+    }
+
+    #[test]
     fn a_page_in_a_page_is_shown_pressed_and_spoken_to() {
         let outer = "<style>body{margin:0}iframe{display:block;border:0;width:100px;height:60px}</style>\
             <iframe id=f src=https://b.no/x></iframe><iframe id=g srcdoc='<body style=background:#0f0>'></iframe><script>\

@@ -2927,3 +2927,19 @@ klart at bildet mangler. Valgt (b), som andre nettlesere: siden hopper ikke mens
 Unntak: et bilde som er en lenke, viser navnet, så det alltid finnes noe å trykke på.
 Prøvene som ventet navnet med en gang, venter det nå når bildet er kjent borte. Bredden på et felt uten
 stil er 158 punkter, etter målene til skriften andre nettlesere bruker i felt (før 177).
+
+## 2026-12-28: Oppsettet måles mot tilfeldige sider
+En streng gransker fant feil vanlige prøver ikke så. Alternativer: (a) rette funnene én og én,
+(b) lage tilfeldige tabeller, rutenett, flyt og linjer, og sammenligne hvert element med Chromium.
+Valgt (b): `crates/zelqa-varde/testdata/cases`. Rutenett, tabeller og loddrett plass på linja ble
+skrevet om etter framgangsmåten i standardene. Tilfeller som er feil, ble 60 % → 4 % for tabeller,
+23 % → 3 % for rutenett, 58 % → 20 % for flyt og 47 % → 15 % for linjer.
+Endrede prøver, begge kontrollert mot Chromium:
+- `fields_of_no_size_fill_their_cells_in_a_grid`: et felt i en kolonne på `1fr` blir aldri smalere enn
+  det er alene. Prøven bruker nå `minmax(0, 1fr)` der den vil ha feltet smalere, og sjekker begge deler.
+- `the_older_ways_of_tables_and_letters_still_count`: `<table border>` har svarte kanter som står ut,
+  og celler som er presset inn, ikke grå.
+
+## 2026-12-28: Det lengste noe kan være
+Summer av svært store tall gikk rundt. Én lengde er nå høyst 2^20 punkter, og summer av dem stopper
+på 2^22. Alternativet var 64-biters tall overalt, som ville gjort oppsettet tregere uten nytte.

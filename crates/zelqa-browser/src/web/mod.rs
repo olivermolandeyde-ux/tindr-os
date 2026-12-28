@@ -5,6 +5,7 @@
 pub mod blend;
 pub mod boxes;
 pub mod canvas;
+mod columns;
 pub mod dom;
 mod drawing;
 pub mod fields;

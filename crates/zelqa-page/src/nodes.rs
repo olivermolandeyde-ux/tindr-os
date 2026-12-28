@@ -49,6 +49,8 @@ pub struct Node {
     pub on: Option<bool>,
     /// Whether it stands over all else: 1 for a dialog that keeps from it, 2 for a popover.
     pub modal: u8,
+    /// The page in a frame that has no address: what is in it is there as on this one.
+    pub framed: bool,
     /// A script that has been run, or is to be.
     pub begun: bool,
     /// What the page was like when it, or something in it, was changed last.
@@ -73,6 +75,7 @@ impl Node {
             value: None,
             on: None,
             modal: 0,
+            framed: false,
             begun: false,
             touched: 0,
         }
@@ -314,7 +317,7 @@ pub fn is_connected(vm: &mut Vm, id: Id) -> bool {
             return true;
         }
         match host_of(vm, at) {
-            NONE => return false,
+            NONE => return node(vm, at).is_some_and(|n| n.framed),
             host => at = root(vm, host),
         }
     }
@@ -1266,6 +1269,15 @@ const HELPERS: &[Do] = &[
             n.rules = text;
         }
         touch(vm, id);
+        Ok(Value::Undef)
+    }),
+    ("live", 1, |vm, a| {
+        let id = node_arg(vm, a, 0)?;
+        if let Some(n) = node_mut(vm, id) {
+            n.framed = true;
+        }
+        // It is to be told when a frame is taken away.
+        page(vm).customs = true;
         Ok(Value::Undef)
     }),
     // A whole page, in a fragment.

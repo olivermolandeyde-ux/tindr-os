@@ -1418,12 +1418,16 @@ fn the_older_ways_of_tables_and_letters_still_count() {
         "",
         "<table border=1><tr><td>a<td>b</table><font size=5>stor</font>",
     );
-    let gray = "rgb(128, 128, 128)";
-    let want = ink(gray, Ink::BLACK).expect("a colour");
-    let lined = shown.layout.paints.iter().filter(
-        |p| matches!(p, Paint::Box { border: [1, 1, 1, 1], lines, .. } if lines[0].0.r == want.r),
-    );
-    assert_eq!(lined.count(), 3);
+    // The table stands out, and its two cells are pressed into it.
+    let lined = |how: Stroke| {
+        let all = shown.layout.paints.iter();
+        let all = all.filter(|p| {
+            matches!(p, Paint::Box { border: [1, 1, 1, 1], lines, strokes, .. }
+                if lines[0].0 == Color::rgb(0, 0, 0) && *strokes == [how; 4])
+        });
+        all.count()
+    };
+    assert_eq!((lined(Stroke::Outset), lined(Stroke::Inset)), (1, 2));
     let large = |p: &Paint| matches!(p, Paint::Text { text, px: 24, .. } if text == "stor");
     assert!(shown.layout.paints.iter().any(large));
     let css = "ul { list-style: inside; padding: 0 }";
@@ -4028,11 +4032,19 @@ fn enter_sends_one_line_without_a_button_and_suggestions_are_not_sent() {
 
 #[test]
 fn fields_of_no_size_fill_their_cells_in_a_grid() {
-    let body = "<div style='display:grid;grid-template-columns:1fr 1fr;gap:10px;width:190px'>\
-                <input name=a><input name=b><input name=c style='width:40px'></div>";
-    let (shown, _) = typed(body, |_, _| {});
-    let wide: Vec<i32> = shown.layout.interactive.iter().map(|i| i.rect.w).collect();
-    assert_eq!(wide, [90, 90, 48]);
+    let wide = |columns: &str, w: i32| -> Vec<i32> {
+        let body = format!(
+            "<div style='display:grid;grid-template-columns:{columns};gap:10px;width:{w}px'>\
+             <input name=a><input name=b><input name=c style='width:40px'></div>"
+        );
+        let (shown, _) = typed(&body, |_, _| {});
+        let all = shown.layout.interactive.iter();
+        all.map(|i| i.rect.w).collect()
+    };
+    assert_eq!(wide("1fr", 190), [190, 190, 48]);
+    assert_eq!(wide("repeat(2, minmax(0, 1fr))", 190), [90, 90, 48]);
+    // But a share alone is never narrower than the field is by itself.
+    assert_eq!(wide("1fr 20px", 100)[0], 158);
 }
 
 #[test]

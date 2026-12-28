@@ -254,7 +254,16 @@
 
   class Window extends EventTarget { }
   // Elements are found by their `id` alone, when nothing else goes by that name.
-  const byName = k => typeof k === 'string' && k && document ? N.byId(k) : null;
+  let namedAt = -1, namedFrames = new Map();
+  const frameBy = k => {
+    if (namedAt !== N.version()) {
+      // While the page is read, more may come without it being changed.
+      namedAt = document.readyState === 'loading' ? -1 : N.version();
+      namedFrames = new Map([...document.querySelectorAll('iframe[name]')].map(f => [made.getAttribute.call(f, 'name'), f]));
+    }
+    return namedFrames.get(k)?.contentWindow;
+  };
+  const byName = k => typeof k === 'string' && k && document ? frameBy(k) ?? N.byId(k) : null;
   Object.setPrototypeOf(Window.prototype, new Proxy(EventTarget.prototype, {
     has: (t, k) => k in t || !!byName(k),
     get: (t, k, me) => k in t ? Reflect.get(t, k, me) : byName(k) ?? undefined,
@@ -335,32 +344,82 @@
     const src = made.getAttribute.call(el, 'src');
     if (made.hasAttribute.call(el, 'srcdoc') || src && !/^\s*(about:blank|javascript:)/i.test(src)) return null;
     if (blanks.has(el)) return blanks.get(el);
-    const doc = H.detached(''), w = Object.create(G), top = doc.documentElement;
-    let said = null;
-    const show = () => { if (doc.body?.firstChild || doc.head?.firstChild) N.fill(el, N.whole(doc.documentElement)); };
+    const doc = H.detached(''), w = Object.create(G);
+    let said = null, shown = false, writes = 0, later = false, old = true, ran = new WeakSet();
+    const show = () => {
+      // Nothing is shown of what has never had anything in it.
+      if (!shown && !doc.body?.firstChild && !doc.head?.firstChild) return;
+      shown = true;
+      N.fill(el, N.whole(doc.documentElement));
+    };
     const put = text => {
       const read = N.readPage(text).querySelector('html'), at = doc.documentElement;
+      old = !/^\s*<!doctype html/i.test(text);
       for (const a of [...at.attributes]) at.removeAttribute(a.name);
       for (const a of read.attributes) at.setAttribute(a.name, a.value);
+      // What was there has been run, if it is the same from the start.
+      const before = [...at.querySelectorAll('script')].filter(s => ran.has(s)), all = [...read.querySelectorAll('script')];
+      const open = /<script\b(?![\s\S]*<\/script)/i.test(text);
+      all.forEach((s, n) => { if (n < before.length || open && n === all.length - 1) ran.add(s); });
       at.replaceChildren(...read.childNodes);
+      if (open && all.length) ran.delete(all.at(-1));
       show();
     };
+    const flush = () => { later = false; if (said !== null) put(said); };
+    H.runs.set(doc, s => {
+      if (ran.has(s) || !/^$|javascript|ecmascript/.test(s.type)) return;
+      ran.add(s);
+      const run = text => {
+        if (!pagesIn.has(doc)) return;
+        // What it says is there for all is so in the window of the frame.
+        let deep = 0, called = '';
+        for (const [all, name] of text.matchAll(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/.*|\/\*[\s\S]*?\*\/|[{}]|\b(?:var|function\s*\*?)\s+([\w$]+)/g)) {
+          if (all === '{') deep++;
+          else if (all === '}') deep--;
+          else if (!name || deep) continue;
+          else if (all.startsWith('var')) { if (!Object.hasOwn(w, name)) w[name] = undefined; }
+          else called += `if (typeof ${name} === 'function') w.${name} = ${name};`;
+        }
+        w.currentScript = s;
+        try { Function('w', `with (w) { ${called} ${text}\n}`).call(w, w); } catch (e) { report(e); }
+      };
+      if (!s.src) return run(s.textContent);
+      fetch(s.src).then(r => r.ok ? r.text() : Promise.reject(r)).then(t => { run(t); s.dispatchEvent(new Event('load')); }, () => s.dispatchEvent(new Event('error')));
+    });
+    const all = {};
+    for (const name of ['createElement', 'createElementNS', 'createTextNode', 'createComment', 'createDocumentFragment']) {
+      const from = doc[name];
+      all[name] = (...a) => { const made = from(...a); madeFor.set(made, doc); return made; };
+    }
     hide(doc, {
-      open() { said = ''; put(''); return doc; }, close() { said = null; },
-      write(...all) { said = (said ?? N.whole(doc.documentElement)) + all.join(''); put(said); }, writeln(...all) { doc.write(...all, '\n'); },
+      ...all,
+      open() { said = ''; ran = new WeakSet(); put(''); return doc; }, close() { flush(); said = null; el.dispatchEvent(new Event('load')); },
+      write(...all) {
+        said = (said ?? N.whole(doc.documentElement)) + all.join('');
+        // Each time all of it is read again: with very many it waits for the last.
+        if (++writes < 40) put(said);
+        else if (!later) { later = true; queueMicrotask(flush); }
+      }, writeln(...all) { doc.write(...all, '\n'); },
       readyState: 'complete', URL: 'about:blank', documentURI: 'about:blank', cookie: '', activeElement: null, designMode: 'off', location: { href: 'about:blank' },
-      compatMode: 'BackCompat', styleSheets: [], hasFocus: () => false, execCommand: () => false, getSelection: () => null,
+      get compatMode() { return old ? 'BackCompat' : 'CSS1Compat'; }, styleSheets: [], hasFocus: () => false, execCommand: () => false, getSelection: () => null,
     });
     Object.defineProperty(doc, 'defaultView', { value: w, configurable: true });
     const heard = new EventTarget();
     for (const name of ['addEventListener', 'removeEventListener', 'dispatchEvent']) Object.defineProperty(w, name, { value: heard[name].bind(heard), writable: true, configurable: true });
-    const own = { document: doc, window: w, self: w, frames: w, globalThis: w, parent: G, top: G.top, frameElement: el, length: 0, name: '', closed: false, opener: null, location: doc.location };
+    const own = { document: doc, window: w, self: w, frames: w, globalThis: w, parent: G, top: G.top, frameElement: el, length: 0, name: made.getAttribute.call(el, 'name') ?? '', closed: false, opener: null, location: doc.location };
     for (const k of Object.keys(own)) Object.defineProperty(w, k, { value: own[k], writable: true, configurable: true });
     for (const [name, side] of [['innerWidth', 'clientWidth'], ['innerHeight', 'clientHeight']]) Object.defineProperty(w, name, { get: () => el[side], configurable: true });
-    new MutationObserver(show).observe(top, { childList: true, subtree: true, attributes: true, characterData: true });
+    pagesIn.set(doc, heard);
+    anyFrames = true;
+    N.live(doc);
+    new MutationObserver(show).observe(doc, { childList: true, subtree: true, attributes: true, characterData: true });
     blanks.set(el, doc);
     return doc;
   };
+  H.runs = new WeakMap();
+  H.runIn = (doc, script) => H.runs.get(doc)?.(script);
+  // Put back on the page it begins again.
+  H.forget = el => { const doc = blanks.get(el); if (doc) { pagesIn.delete(doc); blanks.delete(el); } };
   H.windowOf = el => windowOf(el, to => { el.src = String(to); });
   H.message = (from, text, origin) => {
     let v;
@@ -372,6 +431,9 @@
   H.framed = () => { framed = true; };
   Object.defineProperty(G, 'parent', { get: () => around(0), set() { }, configurable: true });
   Object.defineProperty(G, 'top', { get: () => around(1), configurable: true });
+  const framesHere = () => document.querySelectorAll('iframe, frame');
+  Object.defineProperty(G, 'length', { get: () => framesHere().length, set() { }, configurable: true });
+  for (let n = 0; n < 32; n++) Object.defineProperty(G, n, { get: () => framesHere()[n]?.contentWindow, set(v) { Object.defineProperty(G, n, { value: v, writable: true, configurable: true }); }, configurable: true });
   Object.defineProperty(G, 'frames', { get: () => G, set() { }, configurable: true });
   Object.defineProperty(G, 'location', { get: () => location, set(v) { location.href = v; } });
   Object.defineProperty(G, 'origin', { get: () => location.origin, configurable: true });

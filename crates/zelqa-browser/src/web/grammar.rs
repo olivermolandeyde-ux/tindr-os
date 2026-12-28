@@ -861,12 +861,8 @@ pub fn is_supported(name: &str, value: &str) -> bool {
     let Some(rule) = rule_of(&name).filter(|r| !r.starts_with('!')) else {
         return false;
     };
-    // Grids that take their lines from the one around are not there yet.
     let mut low = String::from(value);
     low.make_ascii_lowercase();
-    if name.starts_with("grid-template") && low.contains("subgrid") {
-        return false;
-    }
     let missing = [
         "calc-size(",
         "anchor(",
@@ -1097,7 +1093,7 @@ mod tests {
             "((position: sticky) or (position: boks))",
             "(--a: b)",
             "selector(:has(a))",
-            "not (grid-template-rows: subgrid)",
+            "(grid-template-rows: subgrid)",
             "(width: 1px) and (color: red) and (top: 0)",
         ] {
             assert!(holds(asked), "{asked}");

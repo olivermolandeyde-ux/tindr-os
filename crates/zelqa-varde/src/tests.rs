@@ -8749,3 +8749,64 @@ fn elements_stand_where_other_browsers_have_them() {
     assert!(seen > 250, "{seen}");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Many small layouts, most of them made up at random, where Chromium has them: tables,
+/// grids, what floats, lines and columns. See the note in the folder.
+#[test]
+fn small_layouts_are_as_in_other_browsers() {
+    const HEAD: &str = "<!doctype html><meta charset=utf-8><style>@font-face{font-family:TT;src:url(/T.otf)}\
+        body{margin:0;font:16px/20px TT}b{display:inline-block;background:#ccc}\
+        .c{width:400px;display:flow-root;position:relative;margin-bottom:20px}</style><body>";
+    const TAIL: &str = "<script>addEventListener('load',()=>setTimeout(()=>{\
+        for(const c of document.querySelectorAll('.c')){const o=c.getBoundingClientRect();\
+        const a=[...c.querySelectorAll('*')].filter(e=>!/^(COL|COLGROUP|BR|WBR|SPAN)$/.test(e.tagName)).map(e=>{\
+        const q=e.getBoundingClientRect();return e.tagName+':'+[q.x-o.x,q.y-o.y,q.width,q.height].map(v=>Math.round(v*10)/10).join(',')});\
+        console.log(c.id+' '+o.height+' '+a.join(' '))}console.log('OVER')},300))</script>";
+    let root = env!("CARGO_MANIFEST_DIR");
+    let font = std::format!("{root}/../../assets/fonts/inter/Inter-Regular.otf");
+    let font = std::fs::read(font).unwrap();
+    let numbers = |said: &str| -> Vec<f32> {
+        let all = said.split([' ', ',', ':']);
+        all.filter_map(|v| v.parse().ok()).collect()
+    };
+    let (mut wrong, mut seen) = (Vec::new(), 0);
+    for name in ["hand", "table", "grid", "flow", "lines"] {
+        let all = std::fs::read_to_string(std::format!("{root}/testdata/cases/{name}.txt"));
+        let all = all.unwrap();
+        let cases: Vec<(&str, &str)> = all
+            .split("\n\n")
+            .filter_map(|c| c.split_once('\n'))
+            .filter(|c| !c.0.starts_with('#'))
+            .collect();
+        let mut page = String::from(HEAD);
+        for (n, (case, _)) in cases.iter().enumerate() {
+            page += &std::format!("<div class=c id=c{n}>{case}</div>\n");
+        }
+        page += TAIL;
+        let mut lines: Vec<String> = Vec::new();
+        let mut probe = crate::Probe::new(&page, "http://x.test/side", (1280, 800));
+        probe.run(
+            6000.0,
+            &mut |ask| match ask.url.ends_with("/T.otf") {
+                true => Some((200, Vec::new(), font.clone())),
+                false => Some((404, Vec::new(), Vec::new())),
+            },
+            &mut |_, line| {
+                lines.push(line.to_string());
+                line == "OVER"
+            },
+        );
+        for (n, (case, said)) in cases.iter().enumerate() {
+            let id = std::format!("c{n} ");
+            let own = lines.iter().find_map(|l| l.strip_prefix(&id));
+            let (own, said) = (numbers(own.unwrap_or("")), numbers(said));
+            seen += 1;
+            let near = |(a, b): (&f32, &f32)| (a - b).abs() <= 1.6;
+            if own.len() != said.len() || !own.iter().zip(&said).all(near) {
+                wrong.push(std::format!("{name}: {case}\n  {said:?}\n  {own:?}"));
+            }
+        }
+    }
+    assert!(seen > 550, "{seen}");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

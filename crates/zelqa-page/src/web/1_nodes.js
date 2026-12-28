@@ -114,11 +114,16 @@
   give(eventKinds);
   const { ErrorEvent, MessageEvent } = eventKinds;
 
+  // The windows of the pages in frames with no address of their own, and those pages by what
+  // has been made for them.
+  const pagesIn = new WeakMap(), madeFor = new WeakMap();
+  let anyFrames = false;
+  const pageOf = n => { const top = N.root(n); return top === document ? document : pagesIn.has(top) ? top : madeFor.get(n) ?? document; };
   const above = at => {
     if (at === G || !at) return null;
     if (at === document) return G;
     if (!(at instanceof Node)) return at[state]?.up ?? null;
-    return at.parentNode || N.hostOf(at) || null;
+    return at.parentNode || N.hostOf(at) || pagesIn.get(at) || null;
   };
   const keep = at => {
     if (!at[listeners]) Object.defineProperty(at, listeners, { value: { all: new Map(), on: Object.create(null) } });
@@ -250,7 +255,7 @@
   };
   const isText = n => n.nodeType === 3 || n.nodeType === 8;
   hide(Node.prototype, {
-    get ownerDocument() { return this === document ? null : document; },
+    get ownerDocument() { return this === document || pagesIn.has(this) ? null : anyFrames ? pageOf(this) : document; },
     get baseURI() { return document.baseURI; },
     get textContent() { return this.nodeType === 9 ? null : N.text(this); },
     set textContent(v) { N.setText(this, v); },

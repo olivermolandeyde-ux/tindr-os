@@ -28,6 +28,8 @@ pub enum Encoding {
     EucJp,
     /// Japanese that goes between sets by what follows an escape.
     Iso2022Jp,
+    /// Bytes as they are, those past the first half in a place where there are no letters.
+    Bytes,
 }
 
 /// That of most pages which do not say what they are written in.
@@ -37,6 +39,7 @@ pub const WESTERN: Encoding = Encoding::One(19);
 const NAMES: &[(&str, Encoding)] = &[
     ("utf-8 utf8 unicode-1-1-utf-8 unicode11utf8 unicode20utf8 x-unicode20utf8", Encoding::Utf8),
     ("utf-16 utf-16le unicode ucs-2 csunicode iso-10646-ucs-2 unicodefeff", Encoding::Utf16 { low_first: true }),
+    ("x-user-defined", Encoding::Bytes),
     ("utf-16be unicodefffe", Encoding::Utf16 { low_first: false }),
     ("866 cp866 csibm866 ibm866", Encoding::One(0)),
     ("iso-8859-2 iso8859-2 iso88592 iso_8859-2 latin2 l2 csisolatin2 iso-ir-101", Encoding::One(1)),
@@ -173,7 +176,11 @@ pub fn read(bytes: &[u8], encoding: Encoding) -> String {
                 false => u16::from_be_bytes([p[0], p[1]]),
             });
             let units: Vec<u16> = units.collect();
-            String::from_utf16_lossy(&units)
+            let mut out = String::from_utf16_lossy(&units);
+            if !bytes.len().is_multiple_of(2) {
+                out.push('\u{fffd}');
+            }
+            out
         }
         Encoding::One(set) => bytes
             .iter()
@@ -183,8 +190,25 @@ pub fn read(bytes: &[u8], encoding: Encoding) -> String {
             })
             .collect(),
         Encoding::Iso2022Jp => escaped(bytes),
+        Encoding::Bytes => bytes
+            .iter()
+            .map(|&b| match b {
+                0..=127 => char::from(b),
+                _ => char::from_u32(0xf700 + u32::from(b)).unwrap_or('\u{fffd}'),
+            })
+            .collect(),
         _ => pairs(bytes, encoding),
     }
+}
+
+/// A letter of Big5 past the first plane. They stand last, in the order of their bytes.
+fn far(lead: u8, trail: u8) -> Option<char> {
+    let all = OLD.get((ONE * 128 + 6 * LEADS * 256) * 2..)?;
+    let (all, _) = all.as_chunks::<4>();
+    let of = |c: &[u8; 4]| u16::from_le_bytes([c[0], c[1]]);
+    let found = all.binary_search_by_key(&u16::from_be_bytes([lead, trail]), of).ok()?;
+    let [.., low, high] = all[found];
+    char::from_u32(0x20000 + u32::from(u16::from_le_bytes([low, high])))
 }
 
 /// Text where some letters are one byte and others two or more.
@@ -206,6 +230,20 @@ fn pairs(bytes: &[u8], encoding: Encoding) -> String {
             out.push('€');
             continue;
         }
+        if encoding == Encoding::Jis && lead == 0x80 {
+            out.push('\u{80}');
+            continue;
+        }
+        // One that never begins a letter is by itself.
+        let begins = match encoding {
+            Encoding::Jis => matches!(lead, 0x81..=0x9f | 0xe0..=0xfc),
+            Encoding::EucJp => matches!(lead, 0x8e | 0x8f | 0xa1..=0xfe),
+            _ => matches!(lead, 0x81..=0xfe),
+        };
+        if !begins {
+            out.push('\u{fffd}');
+            continue;
+        }
         let trail = bytes.get(at).copied().unwrap_or(0);
         if encoding == Encoding::EucJp
             && lead == 0x8e
@@ -216,8 +254,10 @@ fn pairs(bytes: &[u8], encoding: Encoding) -> String {
             continue;
         }
         if encoding == Encoding::Gb && trail.is_ascii_digit() && lead <= 0xfe {
-            out.push(four(lead, bytes.get(at..at + 3)).unwrap_or('\u{fffd}'));
-            at = (at + 3).min(bytes.len());
+            // When it is none, only the first of them is lost.
+            let letter = four(lead, bytes.get(at..at + 3));
+            at += if letter.is_some() { 3 } else { 0 };
+            out.push(letter.unwrap_or('\u{fffd}'));
             continue;
         }
         // Rare letters, of a set of their own.
@@ -234,6 +274,23 @@ fn pairs(bytes: &[u8], encoding: Encoding) -> String {
             Encoding::Korean => 3,
             _ => 4,
         };
+        if encoding == Encoding::Big5 {
+            // Two letters in one, and those past the first plane.
+            let both = match (lead, trail) {
+                (0x88, 0x62) => "\u{ca}\u{304}",
+                (0x88, 0x64) => "\u{ca}\u{30c}",
+                (0x88, 0xa3) => "\u{ea}\u{304}",
+                (0x88, 0xa5) => "\u{ea}\u{30c}",
+                _ => "",
+            };
+            out.push_str(both);
+            let letter = far(lead, trail).filter(|_| both.is_empty());
+            out.extend(letter);
+            if letter.is_some() || !both.is_empty() {
+                at += 1;
+                continue;
+            }
+        }
         match pair(set, lead, trail) {
             Some(letter) => {
                 out.push(letter);
@@ -254,7 +311,7 @@ static FOUR: [(u16, u16); 206] = [(0, 0x80), (36, 0xa5), (38, 0xa9), (45, 0xb2),
 
 /// A letter of four bytes: those past the first plane are in order there.
 fn four(lead: u8, rest: Option<&[u8]>) -> Option<char> {
-    let rest = rest?;
+    let rest = rest.filter(|r| r[1] <= 0xfe && r[2] <= 0x39)?;
     let digit = |b: u8, from: u8| u32::from(b).checked_sub(u32::from(from));
     let at = ((digit(lead, 0x81)? * 10 + digit(rest[0], 0x30)?) * 126 + digit(rest[1], 0x81)?) * 10
         + digit(rest[2], 0x30)?;
@@ -303,8 +360,9 @@ fn escaped(bytes: &[u8]) -> String {
         let half = set == Set::Half && (0x21..=0x5f).contains(&b);
         out.push(match b {
             _ if half => char::from_u32(0xff61 + u32::from(b) - 0x21).unwrap_or('\u{fffd}'),
-            0..=0x7f => char::from(b),
-            _ => '\u{fffd}',
+            // Those that would go to yet another set are not followed.
+            0x0e | 0x0f | 0x80.. => '\u{fffd}',
+            _ => char::from(b),
         });
         at += 1;
     }
@@ -327,6 +385,13 @@ mod tests {
             ("euc-jp", b"\x8f\xb0\xa1!", "丂!"),
             ("iso-2022-jp", b"\x1b<b>\x1b(I1", "\u{fffd}<b>ｱ"),
             ("Big5", b"\xa4\xa4\xa4\xe5", "中文"),
+            ("Big5", b"\x8e\xb5\x88\x62", "\u{26121}\u{ca}\u{304}"),
+            ("koi8-u", b"\xae\xbe", "ўЎ"),
+            ("shift_jis", b"\xa0\x93\xfa\x80", "\u{fffd}日\u{80}"),
+            ("gb18030", b"\xff\xeb\x85", "\u{fffd}雲"),
+            ("gb18030", b"\xfe\x39a", "\u{fffd}9a"),
+            ("x-user-defined", b"a\xff", "a\u{f7ff}"),
+            ("utf-16le", b"h\0x", "h\u{fffd}"),
             ("euc-kr", b"\xc7\xd1\xb1\xb9\xbe\xee", "한국어"),
             ("windows-1251", b"\xcf\xf0\xe8\xe2\xe5\xf2", "Привет"),
             ("koi8-r", b"\xf0\xd2\xc9\xd7\xc5\xd4", "Привет"),

@@ -729,7 +729,11 @@
         upgrade(el);
         joined(el);
       } else if (tag === 'script') {
-        if (!N.isQuiet()) N.script(el, !!mine(el).ordered);
+        if (anyFrames && pageOf(el) !== document) H.runIn(pageOf(el), el);
+        else if (!N.isQuiet()) N.script(el, !!mine(el).ordered);
+      } else if (tag === 'iframe') {
+        // One with nothing in it is there at once.
+        if (!N.isQuiet() && H.blankOf(el)) el.dispatchEvent(new Event('load'));
       } else if (tag === 'style' || tag === 'link' && /stylesheet|preload/.test(el.rel)) loaded(el);
       else if (tag === 'img' && made.hasAttribute.call(el, 'src') && !mine(el).asked) wants(el);
       const shade = tag === 'template' ? null : N.inner(el);
@@ -737,6 +741,7 @@
     }
   };
   H.left = top => each(top, el => {
+    if (anyFrames && el.localName === 'iframe') H.forget(el);
     const s = el[state];
     if (!s || !s.in || el.isConnected) return;
     s.in = false;

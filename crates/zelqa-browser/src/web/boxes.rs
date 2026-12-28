@@ -170,7 +170,7 @@ dd { margin-inline-start: 40px }
 h1 { font-size: 2em; margin: .67em 0; font-weight: bold } h2 { font-size: 1.5em; margin: .83em 0; font-weight: bold }
 h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold } h4 { margin: 1.33em 0; font-weight: bold }
 h5 { font-size: .83em; margin: 1.67em 0; font-weight: bold } h6 { font-size: .67em; margin: 2.33em 0; font-weight: bold }
-hr { overflow: hidden; border: 1px inset #808080; margin: .5em auto; color: #808080 } hr[noshade] { border-style: solid }
+hr { overflow: hidden; border: 1px inset #eee; margin: .5em auto } hr:not([color]) { color: #808080 } hr[noshade], hr[color] { border: 1px solid; background: currentcolor }
 marquee { display: inline-block; width: 100%; overflow: hidden }
 b, strong { font-weight: bold } i, em, cite, dfn, var, address { font-style: italic }
 u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }
@@ -182,9 +182,10 @@ sub { vertical-align: sub; font-size: .8333em } sup { vertical-align: super; fon
 center { text-align: center } center table, div[align=center] table, td[align=center] table { text-align: start }
 center > table, center > div, div[align=center] > table, div[align=center] > div,
 td[align=center] > table { margin-left: auto; margin-right: auto } mark { background: #ffef7a; color: #000 }
-fieldset { border: 2px solid #c0c0c0; padding: .35em .75em .625em; margin: 0 2px }
-iframe { border: 2px solid #c8c8c8 } iframe[frameborder='0'], iframe[frameborder=no] { border: 0 }
+fieldset { border: 2px groove #efefef; padding: .35em .75em .625em; margin: 0 2px }
+iframe { border: 2px inset #eee } iframe[frameborder='0'], iframe[frameborder=no] { border: 0 }
 video { object-fit: contain }
+br[clear=all i], br[clear=both i] { clear: both } br[clear=left i] { clear: left } br[clear=right i] { clear: right }
 legend { width: fit-content; padding: 0 2px } legend[align=center] { margin: 0 auto } legend[align=right] { margin-left: auto }
 progress, meter { display: inline-block; box-sizing: border-box; width: 10em; height: 1em; vertical-align: -.2em }
 meter { width: 5em }
@@ -801,7 +802,7 @@ impl Maker<'_> {
         };
         // It stands on the line by its own foot, not by the room under it.
         if kind == Control::Slide {
-            own.raised -= own.margin[2].size(None).unwrap_or(0);
+            own.lift -= own.margin[2].exact(0.0);
         }
         let line = own.line_exact().max(1.0);
         // Room for so many letters of middling width, and the last may be the widest.
@@ -823,6 +824,8 @@ impl Maker<'_> {
         };
         let px = own.px;
         let mut kids = Vec::new();
+        // What it would be, for one that asks for a share of what is around it.
+        let mut natural_wide = 0;
         match kind {
             Control::Tick | Control::Radio => {
                 // One the page does not draw by itself is a small square or round,
@@ -835,7 +838,7 @@ impl Maker<'_> {
                     own.shades.clear();
                 }
                 // It stands on the line by its own foot, not by the room under it.
-                own.raised -= own.margin[2].size(None).unwrap_or(0);
+                own.lift -= own.margin[2].exact(0.0);
                 if own.width.is_auto() {
                     own.width = Len::px(13.0);
                 }
@@ -849,7 +852,7 @@ impl Maker<'_> {
                 } else {
                     1.0
                 };
-                if own.width.is_auto() {
+                if own.width.is_auto() || own.width.is_share() {
                     let room = match kind {
                         // One for a day or a time is as wide as what is written in it.
                         Control::Line(_) => Some(match el.attr("type") {
@@ -872,7 +875,10 @@ impl Maker<'_> {
                         _ => None,
                     };
                     if let Some(room) = room {
-                        own.width = Len::px(room + across as f32);
+                        natural_wide = super::value::whole(room).max(1);
+                        if own.width.is_auto() {
+                            own.width = Len::px(room + across as f32);
+                        }
                     }
                 }
                 // It is as high as its lines, and what does not fit is scrolled.
@@ -962,6 +968,7 @@ impl Maker<'_> {
         made.at = Some(at);
         // In a column it is stretched across, as one the page gave no width.
         made.natural = unsized_by_page;
+        made.natural_wide = natural_wide;
         out.push(made);
     }
 
@@ -1028,7 +1035,7 @@ impl Maker<'_> {
         }
         (own.cut, own.scrolls) = (true, [false, true]);
         // Others in its line stand level with the words at its foot.
-        own.raised -= super::value::round(own.px * 0.3);
+        own.lift -= super::value::round(own.px * 0.3) as f32;
         // The room it has as a choice in one line is for the arrow there.
         if own.padding == [1.0, 17.0, 1.0, 3.0].map(Len::px) {
             own.padding = [const { Len::ZERO }; 4];

@@ -4,11 +4,16 @@
 use alloc::vec::Vec;
 
 use super::boxes::Bx;
-use super::flow::{Cell, Flow, Frag, InsideOf, Total, own_align, spread};
-use super::look::{Align, Line, Look, Track};
+use super::flow::{Cell, Flow, Frag, InsideOf, Total, around, on, own_align, spread, times};
+use super::look::{Align, Display, Line, Look, Track};
 use super::value::{Len, round};
 
+/// So many columns there may be, and so many rows a thing may ask for or cover.
 const MOST: usize = 400;
+const MOST_DOWN: usize = 10_000;
+const MOST_OVER: usize = 1000;
+/// The most a track can be that has no end of its own.
+const OPEN: i32 = i32::MAX;
 
 /// The size a track has whatever is in it.
 fn plain_size(track: &Track, room: Option<i32>) -> Option<i32> {
@@ -32,7 +37,7 @@ fn written_out(tracks: &[Track], room: Option<i32>, gap: i32) -> (Vec<Track>, Ve
         .iter()
         .filter(|t| !matches!(t, Track::Repeat(..)))
         .map(|t| plain_size(t, room).unwrap_or(0) + gap)
-        .sum();
+        .total();
     for track in tracks {
         let Track::Repeat(each, fit) = track else {
             out.push(track.clone());
@@ -46,7 +51,7 @@ fn written_out(tracks: &[Track], room: Option<i32>, gap: i32) -> (Vec<Track>, Ve
                 .unwrap_or(0),
             t => plain_size(t, room).unwrap_or(0),
         };
-        let one: i32 = each.iter().map(|t| least(t) + gap).sum();
+        let one = each.iter().map(|t| least(t) + gap).total();
         let times = match room {
             Some(room) if one > 0 => ((room - others + gap) / one).max(1),
             _ => 1,
@@ -66,6 +71,7 @@ fn written_out(tracks: &[Track], room: Option<i32>, gap: i32) -> (Vec<Track>, Ve
 fn asked(
     lines: &[Line; 2],
     count: usize,
+    most: usize,
     area: impl Fn(&str) -> Option<(usize, usize)>,
 ) -> (Option<usize>, usize) {
     let line = |line: &Line, end: bool| -> Option<i32> {
@@ -92,7 +98,7 @@ fn asked(
         Line::Span(n) => Some(*n as usize),
         _ => None,
     });
-    let place = |v: i32| v.clamp(0, MOST as i32) as usize;
+    let place = |v: i32| v.clamp(0, most as i32) as usize;
     match (from, to) {
         (Some(a), Some(b)) => {
             let (a, b) = (place(a.min(b)), place(a.max(b)));
@@ -107,176 +113,376 @@ fn asked(
     }
 }
 
-/// What each track came to.
-struct Sizes<'t> {
-    tracks: &'t [Track],
-    low: Vec<i32>,
-    high: Vec<i32>,
+/// What decides the least a track is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Low {
+    Said(i32),
+    /// The least of what is in it, which is nothing for one that cuts its content.
+    Auto,
+    /// As narrow as its content can be, or as wide as it would like to be.
+    Min,
+    Max,
 }
 
-impl<'t> Sizes<'t> {
-    fn new(tracks: &'t [Track], room: Option<i32>) -> Self {
-        let low = tracks.iter().map(|t| match t {
-            Track::Size(len) => len.parts(room).unwrap_or(0).max(0),
-            Track::Between(low, _) => plain_size(low, room).unwrap_or(0).max(0),
-            _ => 0,
-        });
-        let low: Vec<i32> = low.collect();
-        let high = tracks.iter().zip(&low).map(|(t, low)| match t {
-            Track::Between(_, high) => plain_size(high, room).unwrap_or(*low).max(*low),
-            _ => *low,
-        });
-        let high = high.collect();
-        Sizes { tracks, low, high }
-    }
+/// What decides the most.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum High {
+    Said(i32),
+    Min,
+    /// As much as its content would like, up to so much.
+    Max(i32),
+    Share(f32),
+}
 
-    /// Whether what is in the track decides its least, and its most.
-    fn open(&self, at: usize) -> (bool, bool) {
-        let by_content = |t: &Track| match t {
-            Track::Size(len) => matches!(len, Len::Auto | Len::MaxContent | Len::MinContent),
-            Track::Auto => true,
-            _ => false,
+/// What something in a grid asks of the tracks it covers.
+#[derive(Debug, Clone, Copy)]
+struct Asks {
+    from: usize,
+    span: usize,
+    /// The least it may be made, the least it can be without anything standing outside
+    /// it, and what it would like.
+    least: i32,
+    low: i32,
+    high: i32,
+    /// Whether it is only what is in it that decides the least.
+    by_content: bool,
+}
+
+/// Which tracks one step is about, and what of a thing it makes room for.
+type Step = (fn(Low) -> bool, fn(&Asks) -> i32);
+
+/// What each track came to.
+struct Sizes {
+    low: Vec<Low>,
+    high: Vec<High>,
+    /// Those that take what is left over.
+    auto: Vec<bool>,
+    base: Vec<i32>,
+    most: Vec<i32>,
+    gap: i32,
+}
+
+/// Shares `extra` evenly between some tracks, each only up to its end. What is left is
+/// given back.
+fn evenly(mut extra: i32, of: &[usize], given: &mut [i32], end: impl Fn(usize) -> i32) -> i32 {
+    let mut open: Vec<usize> = of.to_vec();
+    while extra > 0 {
+        open.retain(|&t| given[t] < end(t));
+        if open.is_empty() {
+            break;
+        }
+        let count = open.len() as i32;
+        let (each, rest) = (extra / count, extra % count);
+        for (n, &t) in open.iter().enumerate() {
+            let part = each + i32::from((n as i32) < rest);
+            let part = part.min(end(t) - given[t]);
+            given[t] += part;
+            extra -= part;
+        }
+    }
+    extra
+}
+
+impl Sizes {
+    fn new(tracks: &[Track], room: Option<i32>, gap: i32) -> Self {
+        let low = |t: &Track| match t {
+            Track::Size(Len::MinContent) => Low::Min,
+            Track::Size(Len::MaxContent) => Low::Max,
+            Track::Size(len) => len.parts(room).map_or(Low::Auto, |v| Low::Said(v.max(0))),
+            _ => Low::Auto,
         };
-        match &self.tracks[at] {
-            Track::Share(_) => (true, false),
-            Track::Between(low, high) => {
-                // `minmax(auto, …)`, and what is so high that it must be made out.
-                (by_content(low), by_content(high))
-            }
-            t => (by_content(t), by_content(t)),
+        let high = |t: &Track| match t {
+            Track::Size(Len::MinContent) => High::Min,
+            Track::Size(len) => len
+                .parts(room)
+                .map_or(High::Max(OPEN), |v| High::Said(v.max(0))),
+            Track::Share(v) => High::Share(v.max(0.0)),
+            Track::Fit(len) => High::Max(len.parts(room).unwrap_or(OPEN)),
+            _ => High::Max(OPEN),
+        };
+        let ends = |t: &Track| match t {
+            Track::Between(a, b) => (low(a), high(b)),
+            t => (low(t), high(t)),
+        };
+        let is_auto = |t: &Track| match t {
+            Track::Between(_, high) => matches!(**high, Track::Auto | Track::Size(Len::Auto)),
+            t => matches!(t, Track::Auto | Track::Size(Len::Auto)),
+        };
+        let (low, high): (Vec<Low>, Vec<High>) = tracks.iter().map(ends).unzip();
+        let base: Vec<i32> = low
+            .iter()
+            .map(|l| if let Low::Said(v) = l { *v } else { 0 })
+            .collect();
+        let most = high.iter().zip(&base).map(|(h, base)| match h {
+            High::Said(v) => (*v).max(*base),
+            _ => OPEN,
+        });
+        Sizes {
+            most: most.collect(),
+            low,
+            high,
+            auto: tracks.iter().map(is_auto).collect(),
+            base,
+            gap,
         }
     }
 
     fn share(&self, at: usize) -> f32 {
-        match &self.tracks[at] {
-            Track::Share(v) => v.max(0.0),
-            Track::Between(_, high) => match **high {
-                Track::Share(v) => v.max(0.0),
-                _ => 0.0,
-            },
+        match self.high[at] {
+            High::Share(v) => v,
             _ => 0.0,
         }
     }
 
-    /// Makes room for something that wants from `least` to `most` over some tracks.
-    fn fill(&mut self, from: usize, span: usize, (least, most): (i32, i32), gap: i32) {
-        let to = (from + span).min(self.tracks.len());
-        if span == 1 && from < to {
-            let (low, high) = self.open(from);
-            if low {
-                self.low[from] = self.low[from].max(least);
-            }
-            if high {
-                self.high[from] = self.high[from].max(most);
-            }
-            self.high[from] = self.high[from].max(self.low[from]);
-            return;
+    fn is_share(&self, at: usize) -> bool {
+        matches!(self.high[at], High::Share(_))
+    }
+
+    fn gaps(&self, asks: &Asks) -> i32 {
+        times(self.gap, asks.span as i32 - 1).max(0)
+    }
+
+    /// Makes room for all that is in the tracks: first for what is in one alone, then for
+    /// what covers more and more of them, and last for what is in one that shares the room.
+    fn hold(&mut self, all: &mut [Asks]) {
+        let count = self.low.len();
+        for a in all.iter_mut() {
+            a.from = a.from.min(count.saturating_sub(1));
+            a.span = a.span.clamp(1, (count - a.from).max(1));
         }
-        // What it lacks goes to those of its tracks that go by what is in them.
-        let gaps = gap * (to.saturating_sub(from) as i32 - 1).max(0);
-        if (from..to).any(|t| self.share(t) > 0.0) {
-            return;
-        }
-        let open: Vec<usize> = (from..to).filter(|&t| self.open(t).0).collect();
-        let count = open.len() as i32;
         if count == 0 {
             return;
         }
-        let low: i32 = self.low[from..to].iter().sum();
-        let high: i32 = self.high[from..to].iter().sum();
-        let lacks = ((least - gaps - low).max(0), (most - gaps - high).max(0));
-        for t in open {
-            self.low[t] += (lacks.0 + count - 1) / count;
-            self.high[t] = (self.high[t] + (lacks.1 + count - 1) / count).max(self.low[t]);
+        let shares = |s: &Self, a: &Asks| (a.from..a.from + a.span).any(|t| s.is_share(t));
+        for a in all.iter_mut() {
+            let over = a.from..a.from + a.span;
+            if !a.by_content {
+                continue;
+            }
+            if a.span > 1 && shares(self, a) {
+                a.least = 0;
+            }
+            // In tracks that all have an end it is no more than they can be.
+            let ends = over.map(|t| match self.high[t] {
+                High::Said(_) => Some(self.most[t]),
+                High::Max(end) if end != OPEN => Some(end),
+                _ => None,
+            });
+            if let Some(ends) = ends.collect::<Option<Vec<i32>>>() {
+                let room = ends.into_iter().total() + self.gaps(a);
+                a.least = a.least.min(room);
+            }
+        }
+        all.sort_by_key(|a| (shares(self, a), if shares(self, a) { 0 } else { a.span }));
+        let mut from = 0;
+        while from < all.len() {
+            let first = all[from];
+            let flexes = shares(self, &first);
+            let same = |a: &&Asks| flexes || a.span == first.span;
+            let to = from + all[from..].iter().take_while(same).count();
+            self.hold_some(&all[from..to], flexes);
+            from = to;
+        }
+        for (most, base) in self.most.iter_mut().zip(&self.base) {
+            if *most == OPEN {
+                *most = *base;
+            }
         }
     }
 
-    /// The sizes in a room, which is shared out when it is known.
-    fn end(self, room: Option<i32>, gaps: i32, fills: bool) -> Vec<i32> {
-        let mut out = self.low.clone();
-        let count = out.len();
-        let shares: f32 = (0..count).map(|t| self.share(t)).sum();
-        let Some(room) = room else {
-            // Each share as large as the one that asks for the most.
-            let each = (0..count)
-                .filter(|&t| self.share(t) > 0.0)
-                .map(|t| self.low[t].max(self.high[t]) as f32 / self.share(t).max(1.0))
-                .fold(0.0, f32::max);
-            for (t, own) in out.iter_mut().enumerate() {
-                *own = match self.share(t) {
-                    0.0 => self.high[t].max(*own),
-                    share => round(each * share).max(*own),
-                };
-            }
-            return out;
-        };
-        let mut left = room - gaps - out.iter().copied().total();
-        // First those with an end of their own, evenly, up to it.
-        for _ in 0..8 {
-            let can: Vec<usize> = (0..count)
-                .filter(|&t| self.share(t) == 0.0 && out[t] < self.high[t])
-                .collect();
-            if left <= 0 || can.is_empty() {
-                break;
-            }
-            let each = (left / can.len() as i32).max(1);
-            for t in can {
-                let more = each.min(self.high[t] - out[t]).min(left);
-                out[t] += more;
-                left -= more;
-            }
-        }
-        if shares > 0.0 {
-            // Then the shares, of all that no other has. One whose least is more than its
-            // share keeps that, and the rest share what is then left.
-            let others: i32 = (0..count)
-                .filter(|&t| self.share(t) == 0.0)
-                .map(|t| out[t])
-                .sum();
-            let mut held = alloc::vec![false; count];
-            for _ in 0..count {
-                let kept: i32 = (0..count).filter(|&t| held[t]).map(|t| self.low[t]).sum();
-                let sum: f32 = (0..count)
-                    .filter(|&t| !held[t])
-                    .map(|t| self.share(t))
-                    .sum();
-                let whole = (room - gaps - others - kept).max(0) as f32;
-                let each = whole / sum.max(1.0);
-                let mut changed = false;
-                // Rounded where each ends, so that together they are the whole.
-                let mut end = 0.0;
-                for t in 0..count {
-                    if self.share(t) > 0.0 && !held[t] {
+    fn hold_some(&mut self, all: &[Asks], flexes: bool) {
+        let count = self.low.len();
+        let steps: [Step; 3] = [
+            (|l| !matches!(l, Low::Said(_)), |a| a.least),
+            (|l| matches!(l, Low::Min | Low::Max), |a| a.low),
+            (|l| matches!(l, Low::Max), |a| a.high),
+        ];
+        let mut planned = alloc::vec![0; count];
+        let mut given = alloc::vec![0; count];
+        for (which, wants) in steps {
+            planned.fill(0);
+            for a in all {
+                let over = a.from..a.from + a.span;
+                let of: Vec<usize> = over
+                    .clone()
+                    .filter(|&t| which(self.low[t]) && (!flexes || self.is_share(t)))
+                    .collect();
+                let has = over.map(|t| self.base[t]).total() + self.gaps(a);
+                let extra = wants(a) - has;
+                if of.is_empty() || extra <= 0 {
+                    continue;
+                }
+                of.iter().for_each(|&t| given[t] = 0);
+                let sum: f32 = of.iter().map(|&t| self.share(t)).sum();
+                if flexes && sum > 0.0 {
+                    let mut end = 0.0;
+                    for &t in &of {
                         let from = round(end);
-                        end += each * self.share(t);
-                        out[t] = round(end) - from;
-                        if out[t] < self.low[t] {
-                            out[t] = self.low[t];
-                            held[t] = true;
-                            changed = true;
-                        }
+                        end += extra as f32 * self.share(t) / sum;
+                        given[t] = round(end) - from;
+                    }
+                } else {
+                    // Up to the most each may be, and then those with no end of their own.
+                    let left = evenly(extra, &of, &mut given, |t| match self.most[t] {
+                        OPEN => OPEN,
+                        most => most - self.base[t],
+                    });
+                    if left > 0 {
+                        let grows = |t: &usize| !matches!(self.high[*t], High::Said(_));
+                        let open: Vec<usize> = of.iter().copied().filter(grows).collect();
+                        let open = if open.is_empty() { &of } else { &open };
+                        evenly(left, open, &mut given, |_| OPEN);
                     }
                 }
-                if !changed {
-                    break;
-                }
+                of.iter()
+                    .for_each(|&t| planned[t] = planned[t].max(given[t]));
             }
-        } else if fills && left > 0 {
-            // Only those that are `auto`: one as high as what is in it stays so.
-            let even = |t: &Track| matches!(t, Track::Auto | Track::Size(Len::Auto));
-            let grows = |t: &usize| match &self.tracks[*t] {
-                Track::Between(_, high) => even(high),
-                t => even(t),
-            };
-            let open: Vec<usize> = (0..count).filter(grows).collect();
-            let count = open.len() as i32;
-            for (n, t) in open.into_iter().enumerate() {
-                out[t] += left / count + i32::from((n as i32) < left % count);
+            for (t, more) in planned.iter().enumerate() {
+                self.base[t] += more;
+                self.most[t] = self.most[t].max(self.base[t]);
             }
         }
-        out
+        if flexes {
+            return;
+        }
+        // Then the most they may be, by the same rule.
+        let mut fresh = alloc::vec![false; count];
+        for (by_most, wants) in [(false, (|a| a.low) as fn(&Asks) -> i32), (true, |a| a.high)] {
+            planned.fill(-1);
+            for a in all {
+                let over = a.from..a.from + a.span;
+                let takes = |t: &usize| match self.high[*t] {
+                    High::Min => !by_most,
+                    High::Max(_) => true,
+                    _ => false,
+                };
+                let of: Vec<usize> = over.clone().filter(takes).collect();
+                if of.is_empty() {
+                    continue;
+                }
+                of.iter().for_each(|&t| given[t] = 0);
+                let own = |t: usize| match self.most[t] {
+                    OPEN => self.base[t],
+                    most => most,
+                };
+                let extra = wants(a) - over.map(own).total() - self.gaps(a);
+                if extra > 0 {
+                    let end = |t: usize| match self.high[t] {
+                        High::Max(end) if end != OPEN => (end - own(t)).max(0),
+                        _ => OPEN,
+                    };
+                    let grows = |t: &usize| self.most[*t] == OPEN || fresh[*t];
+                    let open: Vec<usize> = of.iter().copied().filter(grows).collect();
+                    evenly(
+                        extra,
+                        if open.is_empty() { &of } else { &open },
+                        &mut given,
+                        end,
+                    );
+                }
+                of.iter()
+                    .for_each(|&t| planned[t] = planned[t].max(given[t]));
+            }
+            for (t, more) in planned.iter().enumerate().filter(|p| *p.1 >= 0) {
+                fresh[t] = !by_most && self.most[t] == OPEN;
+                self.most[t] = match self.most[t] {
+                    OPEN => self.base[t],
+                    most => most,
+                } + more;
+            }
+        }
+    }
+
+    /// How large one share of `room` is over some tracks, when none of them may be less
+    /// than it is.
+    fn one_share(&self, over: core::ops::Range<usize>, room: i32) -> f32 {
+        let mut held: Vec<bool> = over.clone().map(|t| !self.is_share(t)).collect();
+        loop {
+            let kept = over.clone().zip(&held).filter(|(_, held)| **held);
+            let left = room - kept.map(|(t, _)| self.base[t]).total();
+            let open = over.clone().zip(&held).filter(|(_, held)| !**held);
+            let sum: f32 = open.map(|(t, _)| self.share(t)).sum();
+            let each = left.max(0) as f32 / sum.max(1.0);
+            let mut changed = false;
+            for (t, held) in over.clone().zip(&mut held) {
+                if !*held && self.base[t] as f32 > each * self.share(t) {
+                    (*held, changed) = (true, true);
+                }
+            }
+            if !changed {
+                return each;
+            }
+        }
+    }
+
+    /// Each that shares as large as its shares come to. They end where all of them
+    /// together would, so that no part of a pixel is lost on the way.
+    fn give_shares(&self, each: f32) -> Vec<i32> {
+        let mut end = 0.0;
+        let own = (0..self.base.len()).map(|t| {
+            if !self.is_share(t) || self.share(t) * each < self.base[t] as f32 {
+                return self.base[t];
+            }
+            let from = round(end);
+            end += each * self.share(t);
+            round(end) - from
+        });
+        own.collect()
+    }
+
+    /// The sizes in a room, which is shared out when it is known. When it is not, they are
+    /// as large as they would like to be, but together no less than `least`.
+    fn end(
+        mut self,
+        all: &[Asks],
+        room: Option<i32>,
+        least: i32,
+        gaps: i32,
+        fills: bool,
+    ) -> Vec<i32> {
+        let count = self.base.len();
+        let every: Vec<usize> = (0..count).collect();
+        match room {
+            Some(room) => {
+                let left = room - gaps - self.base.iter().copied().total();
+                let mut given = alloc::vec![0; count];
+                evenly(left, &every, &mut given, |t| self.most[t] - self.base[t]);
+                self.base.iter_mut().zip(given).for_each(|(b, v)| *b += v);
+            }
+            None => self.base.clone_from(&self.most),
+        }
+        if every.iter().any(|&t| self.is_share(t)) {
+            let each = match room {
+                Some(room) => self.one_share(0..count, room - gaps),
+                None => {
+                    let own = every.iter().filter(|&&t| self.is_share(t));
+                    let own = own.map(|&t| self.base[t] as f32 / self.share(t).max(1.0));
+                    let in_them = all
+                        .iter()
+                        .filter(|a| (a.from..a.from + a.span).any(|t| self.is_share(t)));
+                    let in_them = in_them
+                        .map(|a| self.one_share(a.from..a.from + a.span, a.high - self.gaps(a)));
+                    own.chain(in_them).fold(0.0, f32::max)
+                }
+            };
+            let mut out = self.give_shares(each);
+            if room.is_none() && out.iter().copied().total() + gaps < least {
+                out = self.give_shares(self.one_share(0..count, least - gaps));
+            }
+            self.base = out;
+        }
+        let left = room.unwrap_or(least) - gaps - self.base.iter().copied().total();
+        if fills && left > 0 {
+            let open: Vec<usize> = (0..count).filter(|&t| self.auto[t]).collect();
+            evenly(left, &open, &mut self.base, |_| OPEN);
+        }
+        self.base
     }
 }
+
+/// A thing as wide as its cell: its rows, how far in that begins and how wide it is, and
+/// the tracks it shares.
+type Laid<'b> = (Cell<'b>, (usize, usize), i32, i32, Given);
 
 struct Placed<'b> {
     b: &'b Bx,
@@ -285,7 +491,14 @@ struct Placed<'b> {
 }
 
 /// Gives each its place: first those that ask for one, then the rest where there is room.
-fn places<'b>(look: &Look, members: &[&'b Bx], columns: &mut usize) -> (Vec<Placed<'b>>, usize) {
+/// `columns` and `rows` are how many the page has said there are, and then how many there
+/// came to be.
+fn places<'b>(
+    look: &Look,
+    members: &[&'b Bx],
+    columns: &mut usize,
+    rows: &mut usize,
+) -> Vec<Placed<'b>> {
     let area = |down: bool| {
         move |name: &str| -> Option<(usize, usize)> {
             let mut found: Option<(usize, usize)> = None;
@@ -311,29 +524,37 @@ fn places<'b>(look: &Look, members: &[&'b Bx], columns: &mut usize) -> (Vec<Plac
                 .or_else(|| Some((ends("-start")?, ends("-end")?)))
         }
     };
-    let rows = look.rows.len().max(look.areas.len());
+    // They are laid along one way, in as many as there are across it, and go on down the
+    // other. Which way that is, is all that differs.
+    let turned = look.by_column;
     let mut wanted = Vec::with_capacity(members.len());
+    let mut count = if turned { *rows } else { *columns }.min(MOST);
     for &b in members {
-        let column = asked(&b.look.column, *columns, area(false));
-        let row = asked(&b.look.row, rows, area(true));
-        *columns = (*columns).max(column.0.unwrap_or(0) + column.1).min(MOST);
-        wanted.push((b, column, row));
+        let column = asked(
+            &b.look.column,
+            *columns,
+            if turned { MOST_DOWN } else { MOST },
+            area(false),
+        );
+        let row = asked(
+            &b.look.row,
+            *rows,
+            if turned { MOST } else { MOST_DOWN },
+            area(true),
+        );
+        let (along, down) = if turned { (row, column) } else { (column, row) };
+        count = count.max(along.0.unwrap_or(0) + along.1).min(MOST);
+        wanted.push((b, along, down));
     }
-    let count = (*columns).max(1);
-    *columns = count;
+    let count = count.max(1);
     let mut taken: Vec<Vec<bool>> = Vec::new();
     let free = |taken: &[Vec<bool>], c: usize, r: usize, w: usize, h: usize| {
-        c + w <= count
-            && (r..r + h).all(|r| {
-                taken
-                    .get(r)
-                    .is_none_or(|row| !row[c..c + w].contains(&true))
-            })
+        c + w <= count && (r..(r + h).min(taken.len())).all(|r| !taken[r][c..c + w].contains(&true))
     };
     let mut out: Vec<Option<Placed<'b>>> = Vec::new();
     out.resize_with(wanted.len(), || None);
     let mut put = |taken: &mut Vec<Vec<bool>>, n: usize, c: usize, r: usize, w: usize, h: usize| {
-        let (h, w) = (h.min(MOST), w.min(count - c.min(count - 1)));
+        let (h, w) = (h.min(MOST_OVER), w.min(count - c.min(count - 1)));
         let c = c.min(count - 1);
         while taken.len() < r + h {
             taken.push(alloc::vec![false; count]);
@@ -341,51 +562,182 @@ fn places<'b>(look: &Look, members: &[&'b Bx], columns: &mut usize) -> (Vec<Plac
         for row in &mut taken[r..r + h] {
             row[c..c + w].fill(true);
         }
+        let (along, down) = ((c, w), (r, h));
         out[n] = Some(Placed {
             b: wanted[n].0,
-            column: (c, w),
-            row: (r, h),
+            column: if turned { down } else { along },
+            row: if turned { along } else { down },
         });
     };
-    for (n, (_, column, row)) in wanted.iter().enumerate() {
-        if let (Some(c), Some(r)) = (column.0, row.0) {
-            put(&mut taken, n, c, r, column.1, row.1);
+    for (n, (_, along, down)) in wanted.iter().enumerate() {
+        if let (Some(c), Some(r)) = (along.0, down.0) {
+            put(&mut taken, n, c, r, along.1, down.1);
+        }
+    }
+    // Then those that are held to a line.
+    for (n, (_, along, down)) in wanted.iter().enumerate() {
+        if let (None, Some(r)) = (along.0, down.0) {
+            let (w, h) = (along.1.min(count), down.1.min(MOST_OVER));
+            let c = (0..count).find(|&c| free(&taken, c, r, w, h)).unwrap_or(0);
+            put(&mut taken, n, c, r, w, h);
         }
     }
     let (mut at_c, mut at_r) = (0, 0);
-    for (n, (_, column, row)) in wanted.iter().enumerate() {
-        let (w, h) = (column.1.min(count), row.1.min(MOST));
-        match (column.0, row.0) {
-            (Some(_), Some(_)) => {}
-            (None, Some(r)) => {
-                let c = (0..count).find(|&c| free(&taken, c, r, w, h)).unwrap_or(0);
-                put(&mut taken, n, c, r, w, h);
+    // The first row with room in it, and how long there is still time to look for it.
+    let (mut open, mut time) = (0, 3_000_000usize);
+    for (n, (_, along, down)) in wanted.iter().enumerate() {
+        if down.0.is_some() {
+            continue;
+        }
+        let (w, h) = (along.1.min(count), down.1.min(MOST_OVER));
+        if look.dense && time > 0 {
+            while taken.get(open).is_some_and(|row| !row.contains(&false)) {
+                open += 1;
             }
-            (Some(c), None) => {
-                let c = c.min(count - 1);
-                let w = w.min(count - c);
-                let mut r = if c < at_c { at_r + 1 } else { at_r };
-                while !free(&taken, c, r, w, h) && r < 10_000 {
-                    r += 1;
-                }
-                put(&mut taken, n, c, r, w, h);
-                (at_c, at_r) = (c, r);
+            (at_c, at_r) = (0, open);
+        }
+        // Below all that is taken there is always room.
+        if let Some(c) = along.0 {
+            let c = c.min(count - 1);
+            let w = w.min(count - c);
+            let mut r = if c < at_c { at_r + 1 } else { at_r };
+            while !free(&taken, c, r, w, h) {
+                time = time.saturating_sub(w + h);
+                r += 1;
             }
-            (None, None) => {
-                if look.dense && wanted.len() < 2000 {
-                    (at_c, at_r) = (0, 0);
+            put(&mut taken, n, c, r, w, h);
+            (at_c, at_r) = (c, r);
+        } else {
+            while !free(&taken, at_c, at_r, w, h) {
+                time = time.saturating_sub(w + h);
+                at_c += 1;
+                if at_c + w > count {
+                    (at_c, at_r) = (0, at_r + 1);
                 }
-                while !free(&taken, at_c, at_r, w, h) && at_r < 10_000 {
-                    at_c += 1;
-                    if at_c + w > count {
-                        (at_c, at_r) = (0, at_r + 1);
-                    }
-                }
-                put(&mut taken, n, at_c, at_r, w, h);
             }
+            put(&mut taken, n, at_c, at_r, w, h);
         }
     }
-    (out.into_iter().flatten().collect(), taken.len())
+    let down = taken.len();
+    if turned {
+        (*columns, *rows) = ((*columns).max(down), count);
+    } else {
+        (*columns, *rows) = (count, (*rows).max(down));
+    }
+    out.into_iter().flatten().collect()
+}
+
+/// The tracks the page has said the size of, and which of them are to go when nothing is
+/// put in them. One that takes them from the grid around it has as many as it covers there.
+fn said(
+    tracks: &[Track],
+    given: Option<usize>,
+    room: Option<i32>,
+    gap: i32,
+) -> (Vec<Track>, Vec<bool>) {
+    match given {
+        Some(count) => (alloc::vec![Track::Auto; count], alloc::vec![false; count]),
+        None if tracks == [Track::Around] => (Vec::new(), Vec::new()),
+        None => written_out(tracks, room, gap),
+    }
+}
+
+/// Whether a thing in a grid takes its columns, or its rows, from that.
+fn takes(b: &Bx, down: bool) -> bool {
+    matches!(b.look.display, Display::Grid | Display::InlineGrid)
+        && *(if down { &b.look.rows } else { &b.look.columns }) == [Track::Around]
+}
+
+/// The tracks a grid has got from the one around it.
+#[derive(Debug, Default, Clone)]
+pub struct Given {
+    columns: Option<Vec<i32>>,
+    /// How many rows, and how high each is once that is known.
+    rows: Option<(usize, Option<Vec<i32>>)>,
+}
+
+/// The parts of the tracks around that a grid inside them has within its edges, when the
+/// room between its own is `own` and between theirs `gap`.
+fn within(sizes: &[i32], gap: i32, own: i32, (near, far): (i32, i32)) -> Vec<i32> {
+    let last = sizes.len().saturating_sub(1);
+    let part = |(n, size): (usize, &i32)| {
+        let near = if n == 0 { near } else { (own - gap) / 2 };
+        let far = if n == last { far } else { (own - gap) / 2 };
+        (size - near - far).max(0)
+    };
+    sizes.iter().enumerate().map(part).collect()
+}
+
+/// What `b` asks of the columns `from` and on, or what is in it when it shares them.
+fn asks_across(
+    flow: &mut Flow,
+    b: &Bx,
+    (from, span): (usize, usize),
+    deep: usize,
+    out: &mut Vec<Asks>,
+) {
+    let look = &b.look;
+    let margins = look.margin[1].part(0) + look.margin[3].part(0);
+    if takes(b, false) && deep < 8 {
+        let members: Vec<&Bx> = b.kids.iter().filter(|k| !k.look.is_free()).collect();
+        let (mut columns, mut rows) = (span, look.rows.len().max(look.areas.len()));
+        let edges = around(look, 0);
+        let before = out.len();
+        for p in places(look, &members, &mut columns, &mut rows) {
+            if p.column.0 >= span {
+                continue;
+            }
+            let own = (p.column.0, p.column.1.min(span - p.column.0));
+            let first = out.len();
+            asks_across(flow, p.b, (from + own.0, own.1), deep + 1, out);
+            for a in &mut out[first..] {
+                let near = if a.from == from {
+                    edges[3] + look.margin[3].part(0)
+                } else {
+                    0
+                };
+                let far = a.from + a.span == from + span;
+                let far = if far {
+                    edges[1] + look.margin[1].part(0)
+                } else {
+                    0
+                };
+                let more = near + far;
+                (a.least, a.low, a.high) = (a.least + more, a.low + more, a.high + more);
+            }
+        }
+        if out.len() > before {
+            return;
+        }
+    }
+    let wants = flow.wants(b);
+    let (low, high) = (wants.0 + margins, wants.1 + margins);
+    // A field the page gave no size has its own, but may be less where it can be rolled.
+    let auto = look.width.is_auto() || (b.natural && look.scrolls != [false; 2]);
+    let by_content = auto && look.least[0].is_auto();
+    // What cuts its content, or says that it may, can be as narrow as it is told.
+    let least = match auto {
+        true if look.cut || !look.least[0].is_auto() => {
+            let edges = around(look, 0);
+            let edges = edges[1] + edges[3];
+            let said = look.least[0].part(0);
+            let said = if look.border_box {
+                said.max(edges)
+            } else {
+                said + edges
+            };
+            (said + margins).min(low)
+        }
+        _ => low,
+    };
+    out.push(Asks {
+        from,
+        span,
+        least,
+        low,
+        high,
+        by_content,
+    });
 }
 
 /// How narrow a grid can be and how wide it would like to be, without its edges.
@@ -394,41 +746,39 @@ pub fn wants(flow: &mut Flow, b: &Bx) -> (i32, i32) {
     let look = &b.look;
     let members: Vec<&Bx> = b.kids.iter().filter(|k| !k.look.is_free()).collect();
     let gap = look.gap[1].part(0).max(0);
-    let (mut columns, _) = written_out(&look.columns, None, gap);
+    let (mut columns, _) = said(&look.columns, None, None, gap);
     let named = look.areas.iter().map(Vec::len).max().unwrap_or(0);
     let mut count = columns.len().max(named);
-    if look.by_column && look.columns.is_empty() {
-        count = count.max(members.len().div_ceil(look.rows.len().max(1)));
+    let mut rows = said(&look.rows, None, None, 0)
+        .0
+        .len()
+        .max(look.areas.len());
+    let placed = places(look, &members, &mut count, &mut rows);
+    columns.resize(count, look.auto_columns.clone());
+    let gaps = times(gap, count as i32 - 1).max(0);
+    let mut asks = Vec::with_capacity(placed.len());
+    for p in &placed {
+        asks_across(flow, p.b, p.column, 0, &mut asks);
     }
-    let (placed, _) = places(look, &members, &mut count);
-    while columns.len() < count {
-        columns.push(look.auto_columns.clone());
-    }
-    let gaps = gap * (count as i32 - 1).max(0);
-    // At its widest what would share the room has as much as it wants.
-    let shares = |t: &Track| match t {
-        Track::Share(_) => true,
-        Track::Between(_, high) => matches!(**high, Track::Share(_)),
-        _ => false,
-    };
-    let open: Vec<Track> = columns
-        .iter()
-        .map(|t| if shares(t) { Track::Auto } else { t.clone() })
-        .collect();
-    let (mut least, mut most) = (Sizes::new(&columns, None), Sizes::new(&open, None));
-    for alone in [true, false] {
-        for p in placed.iter().filter(|p| (p.column.1 == 1) == alone) {
-            let wants = flow.wants(p.b);
-            let margins = p.b.look.margin[1].part(0) + p.b.look.margin[3].part(0);
-            let (low, high) = (wants.0 + margins, wants.1 + margins);
-            least.fill(p.column.0, p.column.1, (low, low), gap);
-            most.fill(p.column.0, p.column.1, (high, high), gap);
+    // When it is to be as narrow as it can, so is all that is in it.
+    let mut narrow: Vec<Asks> = asks.clone();
+    for a in &mut narrow {
+        a.high = a.low;
+        if !a.by_content || a.least == a.low {
+            a.least = a.low;
         }
     }
-    let least = least.low.iter().copied().total() + gaps;
-    (least, (most.high.iter().copied().total() + gaps).max(least))
+    let mut least = Sizes::new(&columns, None, gap);
+    least.hold(&mut narrow);
+    let least = least.base.iter().copied().total() + gaps;
+    let mut most = Sizes::new(&columns, None, gap);
+    most.hold(&mut asks);
+    let most = most.end(&asks, None, 0, gaps, false).into_iter().total() + gaps;
+    (least, most.max(least))
 }
 
+/// Lays out what is in a grid. `h` is how high its inside is when that is known, and
+/// `least` how high it is at the least.
 #[inline(never)]
 pub fn lay<'b>(
     flow: &mut Flow,
@@ -438,6 +788,7 @@ pub fn lay<'b>(
     least: Option<i32>,
 ) -> InsideOf<'b> {
     let look = &b.look;
+    let given = flow.given.take().unwrap_or_default();
     let (mut members, mut free) = (Vec::new(), Vec::new());
     for kid in &b.kids {
         match kid.look.is_free() {
@@ -450,97 +801,231 @@ pub fn lay<'b>(
         look.gap[1].part(w).max(0),
         look.gap[0].part(h.unwrap_or(0)).max(0),
     );
-    let (mut columns, mut goes) = written_out(&look.columns, Some(w), gap.0);
+    let (mut columns, mut goes) = said(
+        &look.columns,
+        given.columns.as_ref().map(Vec::len),
+        Some(w),
+        gap.0,
+    );
     let named = look.areas.iter().map(Vec::len).max().unwrap_or(0);
     let mut count = columns.len().max(named);
-    // All beside each other, when that is the way they go on.
-    if look.by_column && look.columns.is_empty() {
-        let rows = look.rows.len().max(1);
-        count = count.max(members.len().div_ceil(rows));
-    }
-    let (placed, row_count) = places(look, &members, &mut count);
-    while columns.len() < count {
-        columns.push(look.auto_columns.clone());
-        goes.push(false);
-    }
+    let (mut rows, mut rows_go) = said(&look.rows, given.rows.as_ref().map(|r| r.0), h, gap.1);
+    let mut row_count = rows.len().max(look.areas.len());
+    let placed = places(look, &members, &mut count, &mut row_count);
+    columns.resize(count, look.auto_columns.clone());
+    goes.resize(count, false);
     // Those that were only there to fill the room, and hold nothing.
-    let holds = |t: usize| {
-        placed
+    let mut held = (alloc::vec![false; count], alloc::vec![false; row_count]);
+    for p in &placed {
+        held.0[p.column.0..(p.column.0 + p.column.1).min(count)].fill(true);
+        held.1[p.row.0..(p.row.0 + p.row.1).min(row_count)].fill(true);
+    }
+    let drop = |tracks: &mut [Track], goes: &[bool], held: &[bool]| -> Vec<bool> {
+        let gone: Vec<bool> = goes
             .iter()
-            .any(|p| (p.column.0..p.column.0 + p.column.1).contains(&t))
-    };
-    let gone: Vec<bool> = (0..count).map(|t| goes[t] && !holds(t)).collect();
-    for (track, gone) in columns.iter_mut().zip(&gone) {
-        if *gone {
+            .zip(held)
+            .map(|(goes, held)| *goes && !held)
+            .collect();
+        for (track, _) in tracks.iter_mut().zip(&gone).filter(|t| *t.1) {
             *track = Track::Size(Len::ZERO);
         }
-    }
-    let there = gone.iter().filter(|g| !**g).count() as i32;
-    let mut sizes = Sizes::new(&columns, Some(w));
-    for alone in [true, false] {
-        for p in placed.iter().filter(|p| (p.column.1 == 1) == alone) {
-            let wants = flow.wants(p.b);
-            let margins = p.b.look.margin[1].part(0) + p.b.look.margin[3].part(0);
-            // What cuts its content can be as narrow as it is told.
-            let low = if p.b.look.cut { 0 } else { wants.0 + margins };
-            sizes.fill(p.column.0, p.column.1, (low, wants.1 + margins), gap.0);
+        gone
+    };
+    let gone = drop(&mut columns, &goes, &held.0);
+    let there = gone.iter().filter(|g| !**g).count();
+    let gaps = times(gap.0, there as i32 - 1).max(0);
+    let wide = match &given.columns {
+        Some(own) => {
+            let mut own = own.clone();
+            own.resize(count, 0);
+            own
         }
-    }
-    let gaps = gap.0 * (there - 1).max(0);
-    let fills = matches!(look.justify, Align::Stretch | Align::Auto | Align::Start);
-    let wide = sizes.end(Some(w), gaps, fills);
-    let used: i32 = wide.iter().copied().total() + gaps;
-    let (mut x, between) = spread(look.justify, w - used, there as usize);
+        None => {
+            let mut sizes = Sizes::new(&columns, Some(w), gap.0);
+            let mut asks = Vec::with_capacity(placed.len());
+            for p in &placed {
+                asks_across(flow, p.b, p.column, 0, &mut asks);
+            }
+            sizes.hold(&mut asks);
+            let fills = matches!(look.justify, Align::Stretch | Align::Auto);
+            sizes.end(&asks, Some(w), 0, gaps, fills)
+        }
+    };
+    let used = wide.iter().copied().total() + gaps;
+    let (mut x, between) = spread(look.justify, w - used, there);
     let mut lefts = Vec::with_capacity(count);
     for (own, gone) in wide.iter().zip(&gone) {
         lefts.push(x);
-        x += own + if *gone { 0 } else { gap.0 + between };
+        x = on(x, own + if *gone { 0 } else { gap.0 + between });
     }
     // Every thing as wide as its cell, and then the rows as high as what is in them.
     let across = |b: &Bx| match b.look.justify_self {
         Align::Auto => look.justify_items,
         own => own,
     };
-    let mut cells: Vec<(Cell<'b>, (usize, usize), i32, i32)> = Vec::with_capacity(placed.len());
-    let (rows, _) = written_out(&look.rows, h, gap.1);
-    let mut rows = rows;
-    while rows.len() < row_count {
-        rows.push(look.auto_rows.clone());
-    }
-    let mut sizes = Sizes::new(&rows, h);
+    // What a grid that shares the tracks of this one gets of them.
+    let part = |b: &Bx, sizes: &[i32], (from, span): (usize, usize), down: bool| {
+        let (gap, n) = if down {
+            (gap.1, 0)
+        } else {
+            (gap.0 + between, 1)
+        };
+        let own = match b.look.gapped {
+            false => gap,
+            true => b.look.gap[1 - n].part(w).max(0),
+        };
+        let edges = around(&b.look, w);
+        let margin = |side: usize| b.look.margin[side].part(w);
+        let (near, far) = if down { (0, 2) } else { (3, 1) };
+        let ends = (edges[near] + margin(near), edges[far] + margin(far));
+        let to = (from + span).min(sizes.len());
+        within(&sizes[from.min(to)..to], gap, own, ends)
+    };
+    let mut asks: Vec<Asks> = Vec::with_capacity(placed.len());
+    let mut cells: Vec<Laid<'b>> = Vec::with_capacity(placed.len());
     for p in &placed {
-        let last = p.column.0 + p.column.1 - 1;
+        let last = (p.column.0 + p.column.1 - 1).min(count - 1);
         let own = lefts[last] + wide[last] - lefts[p.column.0];
+        let shares = Given {
+            columns: takes(p.b, false).then(|| part(p.b, &wide, p.column, false)),
+            rows: takes(p.b, true).then_some((p.row.1, None)),
+        };
+        flow.given = (shares.columns.is_some() || shares.rows.is_some()).then(|| shares.clone());
+        flow.told.clear();
         let cell = flow.in_cell(p.b, across(p.b), own, None, false);
-        cells.push((cell, p.row, lefts[p.column.0], own));
-    }
-    for alone in [true, false] {
-        for (cell, row, ..) in cells.iter().filter(|c| (c.1.1 == 1) == alone) {
+        flow.given = None;
+        let (from, span) = p.row;
+        let told = core::mem::take(&mut flow.told);
+        if shares.rows.is_some() && !told.is_empty() {
+            let edges = around(&p.b.look, w);
+            for (row, over, high) in told {
+                let near = if row == 0 {
+                    edges[0] + cell.margin[0]
+                } else {
+                    0
+                };
+                let far = if row + over >= span {
+                    edges[2] + cell.margin[2]
+                } else {
+                    0
+                };
+                let high = high + near + far;
+                asks.push(Asks {
+                    from: from + row.min(span - 1),
+                    span: over.min(span - row.min(span - 1)),
+                    least: high,
+                    low: high,
+                    high,
+                    by_content: true,
+                });
+            }
+        } else {
+            let k = &p.b.look;
             let high = cell.high();
-            sizes.fill(row.0, row.1, (high, high), gap.1);
+            // One that cuts its content may be as low as it is told.
+            let auto = k.height.is_auto() && k.ratio.is_none() && !p.b.replaced;
+            let least = match auto && (k.cut || !k.least[1].is_auto()) {
+                true => {
+                    let edges = around(k, own);
+                    let least = k.least[1].part(0) + edges[0] + edges[2];
+                    (least + cell.margin[0] + cell.margin[2]).min(high)
+                }
+                false => high,
+            };
+            asks.push(Asks {
+                from,
+                span,
+                least,
+                low: high,
+                high,
+                by_content: k.height.is_auto(),
+            });
+        }
+        cells.push((cell, p.row, lefts[p.column.0], own, shares));
+    }
+    // Those that begin on the same row and stand on one line push each other down.
+    let mut lines: Vec<(usize, i32)> = Vec::new();
+    let stands = |b: &Bx| own_align(b, look.align) == Align::Baseline;
+    let line_of = |cell: &Cell<'_>| cell.margin[0] + cell.frag.base.unwrap_or(cell.frag.h);
+    for (cell, row, ..) in cells.iter().filter(|c| stands(c.0.b)) {
+        match lines.iter_mut().find(|l| l.0 == row.0) {
+            Some(line) => line.1 = line.1.max(line_of(cell)),
+            None => lines.push((row.0, line_of(cell))),
         }
     }
-    let gaps = gap.1 * (rows.len() as i32 - 1).max(0);
-    let asked = h.or(least);
+    let lower = |cell: &Cell<'_>, row: usize| {
+        let line = lines.iter().find(|l| l.0 == row).filter(|_| stands(cell.b));
+        line.map_or(0, |l| l.1 - line_of(cell))
+    };
+    if !lines.is_empty() && asks.len() == cells.len() {
+        for (a, (cell, row, ..)) in asks.iter_mut().zip(&cells) {
+            let more = lower(cell, row.0);
+            (a.least, a.low, a.high) = (a.least + more, a.low + more, a.high + more);
+        }
+    }
+    // The one around asks for this instead, when it is that whose rows these are.
+    if let Some((_, None)) = given.rows {
+        flow.told = asks.iter().map(|a| (a.from, a.span, a.high)).collect();
+    }
+    rows.resize(row_count, look.auto_rows.clone());
+    rows_go.resize(row_count, false);
+    let rows_gone = drop(&mut rows, &rows_go, &held.1);
+    let rows_there = rows_gone.iter().filter(|g| !**g).count();
+    let gaps = times(gap.1, rows_there as i32 - 1).max(0);
     let fills = matches!(look.align_all, Align::Stretch | Align::Auto);
-    let natural: i32 = sizes.low.iter().copied().total() + gaps;
-    // At least so high, but never lower than what is in it.
-    let room = asked.filter(|&a| h.is_some() || a > natural);
-    let high = sizes.end(room, gaps, fills);
-    let used: i32 = high.iter().copied().total() + gaps;
-    let whole = h.unwrap_or(used.max(least.unwrap_or(0)));
-    let (mut y, between) = spread(look.align_all, whole - used, rows.len());
+    let sized = |room: Option<i32>, asks: &[Asks]| {
+        let mut asks = asks.to_vec();
+        let mut sizes = Sizes::new(&rows, room, gap.1);
+        sizes.hold(&mut asks);
+        sizes.end(&asks, room, least.unwrap_or(0), gaps, fills)
+    };
+    let whole_of = |high: &[i32]| {
+        let used = high.iter().copied().total() + gaps;
+        h.unwrap_or(used.max(least.unwrap_or(0)))
+    };
+    let (high, whole) = match given.rows {
+        Some((_, Some(mut own))) => {
+            own.resize(row_count, 0);
+            let whole = whole_of(&own);
+            (own, whole)
+        }
+        _ => {
+            let high = sized(h, &asks);
+            let whole = whole_of(&high);
+            // Rows that are a part of a height that was not known are so of what it came to.
+            let is_part = |t: &Track| match t {
+                Track::Size(len) | Track::Fit(len) => len.is_share(),
+                _ => false,
+            };
+            let parts = |t: &Track| match t {
+                Track::Between(a, b) => is_part(a) || is_part(b),
+                t => is_part(t),
+            };
+            match h.is_none() && rows.iter().any(parts) {
+                true => (sized(Some(whole), &asks), whole),
+                false => (high, whole),
+            }
+        }
+    };
+    let used = high.iter().copied().total() + gaps;
+    let (mut y, between) = spread(look.align_all, whole - used, rows_there);
     let mut tops = Vec::with_capacity(rows.len());
-    for own in &high {
+    for (own, gone) in high.iter().zip(&rows_gone) {
         tops.push(y);
-        y += own + gap.1 + between;
+        y = on(y, own + if *gone { 0 } else { gap.1 + between });
     }
     let mut kids: Vec<Frag<'b>> = Vec::with_capacity(cells.len());
-    for (cell, row, x, own) in cells {
-        let last = row.0 + row.1 - 1;
+    for (cell, row, x, own, mut shares) in cells {
+        let last = (row.0 + row.1 - 1).min(row_count - 1);
         let tall = tops[last] + high[last] - tops[row.0];
         let how = (across(cell.b), own_align(cell.b, look.align));
-        flow.settle(cell, how, (x, tops[row.0], own, tall), &mut kids);
+        let down = lower(&cell, row.0);
+        if let Some(rows) = &mut shares.rows {
+            rows.1 = Some(part(cell.b, &high, row, true));
+        }
+        flow.given = (shares.columns.is_some() || shares.rows.is_some()).then_some(shares);
+        flow.settle(cell, how, (x, tops[row.0] + down, own, tall), &mut kids);
+        flow.given = None;
     }
     InsideOf::new(kids, whole, &free).free_in((w, whole), |k| (across(k), own_align(k, look.align)))
 }

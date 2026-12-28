@@ -512,6 +512,53 @@ fn paint_box(
         let round = round.within([top, right, low, left]);
         return paint_box(c, inner, round, (fill.0, 0), ((one, lines), &solid, k));
     }
+    if strokes
+        .iter()
+        .any(|s| matches!(s, Stroke::Groove | Stroke::Ridge))
+    {
+        // One box in the other, that go opposite ways.
+        let one = border.map(|b| b / 2);
+        let two = core::array::from_fn(|n| border[n] - one[n]);
+        let half = |ridge: Stroke, groove: Stroke| {
+            strokes.map(|s| match s {
+                Stroke::Ridge => ridge,
+                Stroke::Groove => groove,
+                other => other,
+            })
+        };
+        let (outer, inner) = (
+            half(Stroke::Outset, Stroke::Inset),
+            half(Stroke::Inset, Stroke::Outset),
+        );
+        paint_box(c, r, round, fill, ((one, lines), &outer, k));
+        let [top, right, low, left] = one;
+        let r = PxRect::new(r.x + left, r.y + top, r.w - left - right, r.h - top - low);
+        return paint_box(
+            c,
+            r,
+            round.within(one),
+            (fill.0, 0),
+            ((two, lines), &inner, k),
+        );
+    }
+    if strokes
+        .iter()
+        .any(|s| matches!(s, Stroke::Inset | Stroke::Outset))
+    {
+        let lines = core::array::from_fn(|n| {
+            let (ink, covers) = lines[n];
+            match strokes[n] {
+                Stroke::Inset => (pressed(ink, n == 0 || n == 3), covers),
+                Stroke::Outset => (pressed(ink, n == 1 || n == 2), covers),
+                _ => (ink, covers),
+            }
+        });
+        let strokes = strokes.map(|s| match s {
+            Stroke::Inset | Stroke::Outset => Stroke::Solid,
+            other => other,
+        });
+        return paint_box(c, r, round, fill, ((border, &lines), &strokes, k));
+    }
     let solid = strokes.iter().all(|s| *s == Stroke::Solid);
     let even = (0..4).all(|n| border[n] == border[0] && lines[n] == lines[0]);
     let lined = border[0] > 0 && lines[0].1 > 0;
@@ -551,6 +598,43 @@ fn paint_box(
         }
     }
     corners.put_back(c);
+}
+
+/// The colour of a side of a box that looks pressed in or standing out: a third of all
+/// there is darker on two of its sides, and as much lighter on the others, unless it is
+/// so light already. One that is nearly black is made lighter first.
+fn pressed(ink: Color, dark: bool) -> Color {
+    let most = |c: Color| f32::from(c.r.max(c.g).max(c.b)) / 255.0;
+    let to = |c: Color, wanted: f32| {
+        let own = most(c);
+        if own == 0.0 {
+            let v = (wanted * 255.0 + 0.5) as u8;
+            return Color::rgb(v, v, v);
+        }
+        let [r, g, b] =
+            [c.r, c.g, c.b].map(|v| (f32::from(v) * wanted / own + 0.5).min(255.0) as u8);
+        Color::rgb(r, g, b)
+    };
+    let lighter = |c: Color| to(c, (most(c) + 0.33).min(1.0));
+    let one = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        // Near enough to how light it looks: between the square and the cube of it.
+        if v < 0.04 {
+            v / 12.92
+        } else {
+            v * v * (0.7 + 0.3 * v)
+        }
+    };
+    let light = 0.2126 * one(ink.r) + 0.7152 * one(ink.g) + 0.0722 * one(ink.b);
+    if light < 0.02 {
+        let own = lighter(ink);
+        return if dark { own } else { lighter(own) };
+    }
+    match dark {
+        true => to(ink, (most(ink) - 0.33).max(0.0)),
+        false if light > 0.8 => ink,
+        false => lighter(ink),
+    }
 }
 
 /// The lines of a box: how wide each is, and its colour.

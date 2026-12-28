@@ -563,6 +563,8 @@ fn track(one: &Track) -> String {
         Track::Share(v) => number(*v) + "fr",
         Track::Between(a, b) => format!("minmax({}, {})", track(a), track(b)),
         Track::Auto => "auto".to_string(),
+        Track::Fit(len) => format!("fit-content({})", length(len, "auto")),
+        Track::Around => "subgrid".to_string(),
         Track::Repeat(all, empty) => {
             let how = if *empty { "auto-fit" } else { "auto-fill" };
             format!("repeat({how}, {})", tracks(all))
@@ -592,6 +594,10 @@ fn stroke(stroke: Stroke) -> &'static str {
         Stroke::Dashed => "dashed",
         Stroke::Dotted => "dotted",
         Stroke::Double => "double",
+        Stroke::Inset => "inset",
+        Stroke::Outset => "outset",
+        Stroke::Groove => "groove",
+        Stroke::Ridge => "ridge",
     }
 }
 
@@ -816,6 +822,8 @@ impl Styled {
                 Hang::Top => "top".to_string(),
                 Hang::Middle => "middle".to_string(),
                 Hang::Bottom => "bottom".to_string(),
+                Hang::WordsTop => "text-top".to_string(),
+                Hang::WordsBottom => "text-bottom".to_string(),
                 Hang::Line => self
                     .said("vertical-align")
                     .unwrap_or("baseline")

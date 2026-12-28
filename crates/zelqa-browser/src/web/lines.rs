@@ -22,7 +22,7 @@ fn letters(look: &Look) -> (i32, i32) {
 }
 
 /// How much of a line's height is over the line the letters stand on, and under it.
-fn halves(look: &Look) -> (i32, i32) {
+pub fn halves(look: &Look) -> (i32, i32) {
     let (over, under) = letters(look);
     let high = look.line_parts();
     // Letters stand on whole pixels from the top of their line.
@@ -64,6 +64,15 @@ enum Put<'b> {
 }
 
 impl Put<'_> {
+    /// Whether the line has begun with it: not so for a mere place to end it.
+    fn is_there(&self) -> bool {
+        match self {
+            Put::Word { text, .. } => !text.is_empty(),
+            Put::Whole { .. } => true,
+            _ => false,
+        }
+    }
+
     /// In parts of a pixel, as all along a line until it is done.
     fn wide(&self) -> i32 {
         match self {
@@ -171,8 +180,9 @@ fn turned(row: Vec<Put<'_>>, left: bool) -> Vec<Put<'_>> {
     out.into_iter().flatten().collect()
 }
 
-/// Where the next line may be, given how far down and how high it is.
-type Next<'f> = &'f mut dyn FnMut(i32, i32) -> (i32, i32);
+/// Where the next line may be, given how far down and how high it is, and how far down
+/// there may be more room.
+pub type Next<'f> = &'f mut dyn FnMut(i32, i32) -> ((i32, i32), i32);
 
 #[derive(Debug)]
 pub struct Lines<'b> {
@@ -189,15 +199,20 @@ pub struct Lines<'b> {
     pending: Option<i32>,
     /// The parts of a line that are open, and where they begin on this one.
     spans: Vec<(&'b Bx, i32, bool)>,
+    /// All that is open where the next word comes.
+    within: Vec<&'b Bx>,
     space: Option<(*const Look, i32)>,
     /// The break the line ends in: its element, how high its letters go, and from where in
     /// a line of its own.
     broken: Option<(usize, (i32, i32), i32)>,
     pub marks: Vec<Mark>,
     pub frags: Vec<Frag<'b>>,
+    /// What floats, but has no room beside this line: it is placed when that is over.
+    pub waits: Vec<&'b Bx>,
     pub free: Vec<(&'b Bx, i32, i32)>,
     pub base: Option<i32>,
     pub last: Option<i32>,
+    ends: Option<&'b Bx>,
     /// How many lines there are, and whether there were more than may be shown.
     lines: u16,
     pub over: bool,
@@ -215,13 +230,16 @@ impl<'b> Lines<'b> {
             may: None,
             pending: None,
             spans: Vec::new(),
+            within: Vec::new(),
             space: None,
             broken: None,
             marks: Vec::new(),
             frags: Vec::new(),
+            waits: Vec::new(),
             free: Vec::new(),
             base: None,
             last: None,
+            ends: None,
             lines: 0,
             over: false,
         };
@@ -233,9 +251,39 @@ impl<'b> Lines<'b> {
     }
 
     pub fn is_begun(&self) -> bool {
-        self.row
-            .iter()
-            .any(|p| matches!(p, Put::Word { .. } | Put::Whole { .. }))
+        self.row.iter().any(Put::is_there)
+    }
+
+    /// Whether lines may not end where they are full, in what is open here.
+    fn holds(&self) -> bool {
+        let look = self.within.last().map_or(&self.look, |b| &b.look);
+        look.spaces.holds()
+    }
+
+    /// Where the next line begins when what comes next has no room on this one: after the
+    /// last space, or before what was opened since the last word.
+    fn turns_at(&self) -> usize {
+        let goes = |p: &Put<'_>| matches!(p, Put::Space(_) | Put::Open(..));
+        let from = self.row.iter().rposition(|p| !goes(p)).map_or(0, |n| n + 1);
+        let space = |p: &Put<'_>| matches!(p, Put::Space(_));
+        let space = self.row[from..].iter().rposition(space);
+        space.map_or(from, |n| from + n + 1)
+    }
+
+    /// The break that came last ends the line, now that something comes after it which
+    /// is no more than the end of what it stands in.
+    pub fn ended(&mut self) -> Option<&'b Bx> {
+        self.ends.take()
+    }
+
+    /// Whether spaces are written for their own sake here.
+    pub fn keeps(&self, b: &Bx) -> bool {
+        b.look.spaces.kept()
+    }
+
+    /// At a break the line is over, but what is open there may still be closed on it.
+    pub fn end_at(&mut self, b: &'b Bx) {
+        self.ends = Some(b);
     }
 
     pub fn used(&self) -> i32 {
@@ -267,8 +315,8 @@ impl<'b> Lines<'b> {
 
     /// Whether what was put on the line last is room between words.
     fn is_spaced(&self) -> bool {
-        let passes = |p: &&Put<'_>| !matches!(p, Put::Open(..) | Put::Close(_) | Put::Free(_));
-        matches!(self.row.iter().rev().find(passes), Some(Put::Space(_)))
+        let stays = |p: &&Put<'_>| p.is_there() || matches!(p, Put::Space(_));
+        matches!(self.row.iter().rev().find(stays), Some(Put::Space(_)))
     }
 
     /// Room that waits for a word stands where it was written: before what now begins or
@@ -278,7 +326,7 @@ impl<'b> Lines<'b> {
             return;
         }
         if let Some(space) = self.pending.take().filter(|_| !self.is_spaced()) {
-            if !self.look.spaces.holds() {
+            if !self.holds() {
                 self.may = Some(self.row.len());
             }
             self.push(Put::Space(space));
@@ -329,7 +377,7 @@ impl<'b> Lines<'b> {
         }
         self.finish(self.look.across == Across::Even);
         let high = self.look.line_parts();
-        self.edges = next(self.y, high);
+        self.edges = next(self.y, high).0;
         for mut put in rest {
             // The space at the turn is in neither line.
             if !self.is_begun() {
@@ -352,6 +400,19 @@ impl<'b> Lines<'b> {
     }
 
     pub fn word(&mut self, b: &'b Bx, word: &Word, next: Next<'_>) {
+        if word.text.is_empty() {
+            // Nothing but a place where the line may end.
+            if word.may && self.is_begun() {
+                self.may = Some(self.row.len());
+            }
+            self.push(Put::Word {
+                b,
+                text: String::new(),
+                wide: 0,
+                soft: false,
+            });
+            return;
+        }
         let kept = b.look.spaces.kept();
         let holds = b.look.spaces.holds();
         let mut spaces = word.spaces;
@@ -386,8 +447,7 @@ impl<'b> Lines<'b> {
             if may {
                 // The space, if it stands by itself, stays behind; what was opened after
                 // the last word goes along.
-                let goes = |p: &Put<'_>| matches!(p, Put::Space(_) | Put::Open(..));
-                let from = self.row.iter().rposition(|p| !goes(p)).map_or(0, |n| n + 1);
+                let from = self.turns_at();
                 self.turn(Some(from), next);
                 spaces = 0;
             } else if let Some(at) = self.may.take().filter(|&at| at > 0) {
@@ -395,17 +455,7 @@ impl<'b> Lines<'b> {
             }
         }
         let gap = if spaces > 0 { gap } else { 0 };
-        // What floats may leave too little room: further down there is more.
-        let mut tries = 0;
-        while !self.is_begun()
-            && word.wide > self.room()
-            && self.room() < parts(self.wide)
-            && tries < 400
-        {
-            self.y += 8 * PARTS;
-            self.edges = next(self.y, b.look.line_parts());
-            tries += 1;
-        }
+        self.go_down(word.wide, b.look.line_parts(), next);
         if may && self.is_begun() && !matches!(self.row.last(), Some(Put::Space(_))) {
             self.may = Some(self.row.len());
         }
@@ -469,29 +519,38 @@ impl<'b> Lines<'b> {
         }
     }
 
+    /// What floats may leave too little room for the first on a line: further down there is
+    /// more.
+    fn go_down(&mut self, wide: i32, high: i32, next: Next<'_>) {
+        while !self.is_begun() && wide > self.room() && self.room() < parts(self.wide) {
+            let further = next(self.y, high).1;
+            if further <= self.y || further == i32::MAX {
+                return;
+            }
+            self.y = further;
+            self.edges = next(self.y, high).0;
+        }
+    }
+
     /// A box that stands in the line as if it were a word.
     pub fn whole(&mut self, frag: Frag<'b>, margin: [i32; 4], next: Next<'_>) {
-        let holds = self.look.spaces.holds();
+        let holds = self.holds();
         let spaced = self.is_spaced();
         if let Some(space) = self.pending.take().filter(|_| self.is_begun() && !spaced) {
             self.push(Put::Space(space));
         }
         let wide = parts(frag.w + margin[1] + margin[3]);
-        if self.used + wide > self.room() && self.is_begun() && !holds {
-            let goes = |p: &Put<'_>| matches!(p, Put::Space(_) | Put::Open(..));
-            let from = self.row.iter().rposition(|p| !goes(p)).map_or(0, |n| n + 1);
-            self.turn(Some(from), next);
+        if self.used.saturating_add(wide) > self.room() && self.is_begun() {
+            // Where it may not itself begin a line, what it is part of may.
+            let from = match holds {
+                true => self.may.take().filter(|&at| at > 0),
+                false => Some(self.turns_at()),
+            };
+            if from.is_some() {
+                self.turn(from, next);
+            }
         }
-        let mut tries = 0;
-        while !self.is_begun()
-            && wide > self.room()
-            && self.room() < parts(self.wide)
-            && tries < 400
-        {
-            self.y += 8 * PARTS;
-            self.edges = next(self.y, frag.h);
-            tries += 1;
-        }
+        self.go_down(wide, frag.h, next);
         if self.is_begun() && !holds {
             self.may = Some(self.row.len());
         }
@@ -512,12 +571,20 @@ impl<'b> Lines<'b> {
 
     pub fn open(&mut self, b: &'b Bx, w: i32) {
         self.put_space();
+        // A line may end at both sides of a box that stands in it.
+        let there = |p: &&Put<'_>| p.is_there();
+        let last = self.row.iter().rev().find(there);
+        if !self.holds() && matches!(last, Some(Put::Whole { .. })) {
+            self.may = Some(self.row.len());
+        }
+        self.within.push(b);
         let side = edges(&b.look, w)[3] + b.look.margin[3].part(w);
         self.push(Put::Open(b, side));
     }
 
     pub fn close(&mut self, b: &'b Bx, w: i32) {
         self.put_space();
+        self.within.pop();
         let side = edges(&b.look, w)[1] + b.look.margin[1].part(w);
         self.push(Put::Close(side));
     }
@@ -529,9 +596,9 @@ impl<'b> Lines<'b> {
 
     /// The line is over: by a break of `look`, or because there is no more.
     pub fn end(&mut self, broken: Option<&Look>) {
-        let empty = !self.is_begun();
+        let from = self.y;
         self.finish(false);
-        if let Some(look) = broken.filter(|_| empty) {
+        if let Some(look) = broken.filter(|_| self.y == from) {
             self.y += look.line_parts();
         }
         self.pending = None;
@@ -542,7 +609,7 @@ impl<'b> Lines<'b> {
     fn finish(&mut self, full: bool) {
         // Space at the end is not seen, and moves nothing.
         let mut end = self.row.len();
-        while end > 0 && !matches!(self.row[end - 1], Put::Word { .. } | Put::Whole { .. }) {
+        while end > 0 && !self.row[end - 1].is_there() {
             if matches!(self.row[end - 1], Put::Space(_)) {
                 self.row.remove(end - 1);
             }
@@ -553,7 +620,7 @@ impl<'b> Lines<'b> {
         if self.look.leftward || row.iter().any(lefts) {
             row = turned(row, self.look.leftward);
         }
-        let used: i32 = row.iter().map(Put::wide).sum();
+        let used = row.iter().map(Put::wide).fold(0, i32::saturating_add);
         (self.used, self.may) = (0, None);
         if self.look.clamp.is_some_and(|most| self.lines >= most) {
             for put in &row {
@@ -568,17 +635,8 @@ impl<'b> Lines<'b> {
             return;
         }
         let first = self.marks.len();
-        let (mut up, mut down) = (0, 0);
-        let mut seen = false;
-        let middle = |look: &Look| in_parts(look.middle());
         // In the old days a line with nothing but pictures was no higher than they are.
         let words = row.iter().any(|p| matches!(p, Put::Word { .. }));
-        let least = |look: &Look| match look.old && !words {
-            true => (0, 0),
-            false => halves(look),
-        };
-        // What stands at the top or the bottom of the line only makes it high enough.
-        let mut tall = 0;
         // A part with edges of its own is there, also with nothing in it.
         let edged = |b: &Bx| {
             let own = &b.look;
@@ -587,57 +645,46 @@ impl<'b> Lines<'b> {
                 .iter()
                 .any(|&n| own.border[n] > 0 || some(&own.padding[n]) || some(&own.margin[n]))
         };
-        if row.iter().any(|p| matches!(p, Put::Open(b, _) if edged(b))) {
-            seen = true;
-            (up, down) = least(&self.look);
+        let seen = row.iter().any(|p| match p {
+            Put::Word { .. } | Put::Whole { .. } => true,
+            Put::Open(b, _) => edged(b),
+            _ => false,
+        });
+        let look = self.look.clone();
+        let mut heights = Heights::new(&look, seen, words);
+        for (b, ..) in &self.spans {
+            heights.open(&b.look);
         }
-        for put in &row {
-            let (over, under) = match put {
-                Put::Word { b, .. } => {
-                    let (over, under) = halves(&b.look);
-                    (over + b.look.raised * PARTS, under - b.look.raised * PARTS)
-                }
-                Put::Whole { frag, margin } => {
-                    let whole = frag.h + margin[0] + margin[2];
-                    if hangs(frag) != Hang::Line && hangs(frag) != Hang::Middle {
-                        tall = tall.max(whole);
-                        if !core::mem::replace(&mut seen, true) {
-                            (up, down) = least(&self.look);
-                        }
-                        continue;
-                    }
-                    let over = whole_over(frag, margin, middle(&self.look));
-                    (over, whole - over)
-                }
-                _ => continue,
-            };
-            if !core::mem::replace(&mut seen, true) {
-                (up, down) = least(&self.look);
-            }
-            up = up.max(over);
-            down = down.max(under);
-        }
-        // What is open over the line is as high as its letters, also where it has none.
-        if seen {
-            let opened = row.iter().filter_map(|put| match put {
-                Put::Open(b, _) => Some(*b),
-                _ => None,
-            });
-            for b in opened.chain(self.spans.iter().map(|s| s.0)) {
-                let (over, under) = least(&b.look);
-                up = up.max(over + b.look.raised * PARTS);
-                down = down.max(under - b.look.raised * PARTS);
+        for put in row.iter().filter(|_| seen) {
+            match put {
+                Put::Word { b, .. } => heights.hold(halves(&b.look)),
+                Put::Whole { frag, margin } => heights.whole(frag, margin),
+                Put::Open(b, _) => heights.open(&b.look),
+                Put::Close(_) => heights.close(),
+                _ => {}
             }
         }
-        down = down.max(tall - up);
+        let (up, down) = heights.end();
+        // In the same order as before, and how far over the line each stands.
+        let mut level = 0;
+        let mut deep: Vec<usize> = Vec::from([0]);
+        let mut next_level = 1;
+        for _ in &self.spans {
+            deep.push(next_level);
+            level = next_level;
+            next_level += 1;
+        }
         let base = self.y + if seen { up } else { halves(&self.look).0 };
         if seen {
             self.base = self.base.or(Some(base));
             self.last = Some(base);
         }
-        let left = (self.room() - used).max(0);
+        let spare = self.room() - used;
+        let left = spare.max(0);
         let mut x = parts(self.edges.0)
             + match self.look.across {
+                // What does not have room goes out over the side the line ends at.
+                _ if self.look.leftward && spare < 0 => spare,
                 Across::Start | Across::Even if self.look.leftward => left,
                 Across::Start | Across::Left | Across::Even => 0,
                 Across::Middle => left / 2,
@@ -697,7 +744,7 @@ impl<'b> Lines<'b> {
                     } else {
                         words.push(Mark::Words {
                             x: from + b.look.drift.0 * PARTS,
-                            base: base - b.look.raised * PARTS + b.look.drift.1 * PARTS,
+                            base: base - heights.rise(level) + b.look.drift.1 * PARTS,
                             text,
                             wide,
                             look: b.look.clone(),
@@ -713,7 +760,7 @@ impl<'b> Lines<'b> {
                     let look = within.map_or(&self.look, |b| &b.look);
                     words.push(Mark::Words {
                         x: from + look.drift.0 * PARTS,
-                        base: base - look.raised * PARTS + look.drift.1 * PARTS,
+                        base: base - heights.rise(level) + look.drift.1 * PARTS,
                         text: String::from(" "),
                         wide,
                         look: look.clone(),
@@ -722,14 +769,16 @@ impl<'b> Lines<'b> {
                 }
                 Put::Whole { mut frag, margin } => {
                     run = None;
-                    let over = whole_over(&frag, &margin, middle(&self.look));
                     frag.x = from + margin[3];
                     let whole = frag.h + margin[0] + margin[2];
                     frag.y = margin[0]
                         + match hangs(&frag) {
                             Hang::Top => self.y,
                             Hang::Bottom => self.y + up + down - whole,
-                            _ => base - over,
+                            _ => {
+                                let over = whole_over(&frag, &margin, heights.look(level));
+                                base - heights.rise(level) - over
+                            }
                         };
                     if let Some(look) = &frag.look {
                         frag.x += look.drift.0 * PARTS;
@@ -745,23 +794,29 @@ impl<'b> Lines<'b> {
                     if let Some(at) = b.at {
                         words.push(Mark::Name(at, self.y));
                     }
+                    deep.push(next_level);
+                    level = next_level;
+                    next_level += 1;
                 }
                 Put::Close(_) => {
                     run = None;
                     if let Some((b, from, begun)) = self.spans.pop() {
                         let to = to - b.look.margin[1].part(self.wide);
+                        let base = base - heights.rise(level);
                         back(b, (from, to), (begun, true), base, self.wide, &mut backs);
                     }
+                    deep.pop();
+                    level = deep.last().copied().unwrap_or(0);
                 }
             }
             x = x.saturating_add(own);
         }
-        for &(b, from, begun) in &self.spans {
+        for (&(b, from, begun), &level) in self.spans.iter().zip(deep.iter().skip(1)) {
             back(
                 b,
                 (from, x / FINER),
                 (begun, false),
-                base,
+                base - heights.rise(level),
                 self.wide,
                 &mut backs,
             );
@@ -769,7 +824,7 @@ impl<'b> Lines<'b> {
         self.marks.append(&mut backs);
         self.marks.append(&mut words);
         if seen {
-            self.y += up + down;
+            self.y = (self.y + up + down).min(super::flow::FURTHEST);
             self.lines += 1;
         }
         let dots = self.look.dotted || (self.look.dots && self.look.cut);
@@ -812,12 +867,15 @@ fn hangs(frag: &Frag<'_>) -> Hang {
     frag.look.as_ref().map_or(Hang::Line, |l| l.hang)
 }
 
-/// How much of a box in a line is over the line the words stand on.
-fn whole_over(frag: &Frag<'_>, margin: &[i32; 4], middle: i32) -> i32 {
+/// How much of a box in a line of `around` is over the line the words there stand on.
+fn whole_over(frag: &Frag<'_>, margin: &[i32; 4], around: &Look) -> i32 {
     let whole = frag.h + margin[0] + margin[2];
     let look = frag.look.as_deref();
-    if hangs(frag) == Hang::Middle {
-        return whole / 2 + middle;
+    match hangs(frag) {
+        Hang::Middle => return whole / 2 + in_parts(around.middle()),
+        Hang::WordsTop => return letters(around).0,
+        Hang::WordsBottom => return whole - letters(around).1,
+        _ => {}
     }
     let over = match (
         frag.last.or(frag.base),
@@ -826,7 +884,145 @@ fn whole_over(frag: &Frag<'_>, margin: &[i32; 4], middle: i32) -> i32 {
         (Some(base), false) => margin[0] + base,
         _ => whole,
     };
-    over + look.map_or(0, |l| l.raised * PARTS)
+    over + look.map_or(0, |l| in_parts(l.lift))
+}
+
+/// How high a line is, by the parts of it that are in each other: every one of them
+/// stands by the one around it.
+struct Heights<'l> {
+    all: Vec<Part<'l>>,
+    /// Those that are open, the innermost last.
+    open: Vec<usize>,
+    /// What only stands at the top of the line or at its bottom.
+    ends: (i32, i32),
+    /// The line is as high as its words, also where it has none.
+    words: bool,
+    seen: bool,
+}
+
+struct Part<'l> {
+    look: &'l Look,
+    /// How far over and under its own line it goes, with all that is in it.
+    up: i32,
+    down: i32,
+    /// How far over the line around it that is.
+    rise: i32,
+    around: usize,
+}
+
+impl<'l> Heights<'l> {
+    fn new(look: &'l Look, seen: bool, words: bool) -> Self {
+        let mut own = Heights {
+            all: Vec::new(),
+            open: Vec::new(),
+            ends: (0, 0),
+            words,
+            seen,
+        };
+        own.open(look);
+        own
+    }
+
+    fn open(&mut self, look: &'l Look) {
+        let (up, down) = match self.seen && (self.words || !look.old) {
+            true => halves(look),
+            false => (0, 0),
+        };
+        let around = self.open.last().copied().unwrap_or(0);
+        self.open.push(self.all.len());
+        let rise = 0;
+        self.all.push(Part {
+            look,
+            up,
+            down,
+            rise,
+            around,
+        });
+    }
+
+    fn hold(&mut self, (up, down): (i32, i32)) {
+        if let Some(own) = self.open.last().and_then(|&n| self.all.get_mut(n)) {
+            (own.up, own.down) = (own.up.max(up), own.down.max(down));
+        }
+    }
+
+    fn whole(&mut self, frag: &Frag<'_>, margin: &[i32; 4]) {
+        let whole = frag.h + margin[0] + margin[2];
+        match hangs(frag) {
+            Hang::Top => self.ends.0 = self.ends.0.max(whole),
+            Hang::Bottom => self.ends.1 = self.ends.1.max(whole),
+            _ => {
+                let around = self.open.last().map_or(0, |&n| n);
+                let over = whole_over(frag, margin, self.all[around].look);
+                self.hold((over, whole - over));
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        if self.open.len() < 2 {
+            return;
+        }
+        let Some(at) = self.open.pop() else { return };
+        let Part {
+            look,
+            up,
+            down,
+            around,
+            ..
+        } = self.all[at];
+        let by = self.all[around].look;
+        let rise = match look.hang {
+            Hang::Top => {
+                self.ends.0 = self.ends.0.max(up + down);
+                return;
+            }
+            Hang::Bottom => {
+                self.ends.1 = self.ends.1.max(up + down);
+                return;
+            }
+            Hang::Middle => in_parts(by.middle()) - (up - down) / 2,
+            Hang::WordsTop => letters(by).0 - up,
+            Hang::WordsBottom => down - letters(by).1,
+            Hang::Line => in_parts(look.lift),
+        };
+        self.all[at].rise = rise;
+        self.hold((up + rise, down - rise));
+    }
+
+    /// The whole line is over: how far it goes over its base line, and under it.
+    fn end(&mut self) -> (i32, i32) {
+        while self.open.len() > 1 {
+            self.close();
+        }
+        let (mut up, mut down) = (self.all[0].up, self.all[0].down);
+        let more = |tall: i32| (tall - up - down).max(0);
+        // What stands at an end makes it higher at the other.
+        if self.ends.1 > self.ends.0 {
+            up += more(self.ends.1);
+        } else {
+            down += more(self.ends.0);
+        }
+        for n in 1..self.all.len() {
+            let own = &self.all[n];
+            let rise = match own.look.hang {
+                Hang::Top => up - own.up,
+                Hang::Bottom => own.down - down,
+                _ => own.rise + self.all[own.around].rise,
+            };
+            self.all[n].rise = rise;
+        }
+        (up, down)
+    }
+
+    /// How far over the base line of the whole line the part `n` of it stands.
+    fn rise(&self, n: usize) -> i32 {
+        self.all.get(n).map_or(0, |p| p.rise)
+    }
+
+    fn look(&self, n: usize) -> &'l Look {
+        self.all[n.min(self.all.len() - 1)].look
+    }
 }
 
 /// Padding and lines together.
@@ -850,7 +1046,7 @@ fn back(
     let look = &b.look;
     let (over, under) = letters(look);
     let edges = edges(look, w);
-    let y = base - look.raised * PARTS - over - edges[0];
+    let y = base - over - edges[0];
     if let Some(at) = b.at {
         out.push(Mark::Place {
             at,
