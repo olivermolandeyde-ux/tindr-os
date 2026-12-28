@@ -167,6 +167,12 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 |---|---|---|---|
 | `assets/fonts/inter/Inter-*.otf` | Inter 4.0 (https://github.com/rsms/inter), regular and semibold, the letters ZELQA uses, scaled to 1000 units, no hinting; made by `assets/fonts/inter/build.py`; `OFL.txt` sits next to them | SIL Open Font License 1.1 | text in the windows of apps (asked for by the owner, 2026-12-23) |
 
+## Noto Color Emoji
+
+| Path | What | License | Use |
+|---|---|---|---|
+| `assets/fonts/noto-color-emoji/NotoColorEmoji.ttf` | Noto Color Emoji by Google, from the npm package `@fontsource/noto-color-emoji` 6.0.1. Unpacked and with only the tables ZELQA reads, contents unchanged; made by `build.py` beside it (`fonttools` and `brotli` on the host). `OFL.txt` sits next to it | SIL Open Font License 1.1 | faces, flags and other coloured signs on web pages |
+
 ## Honning- og kromtegningen
 
 | Path | What | License | Use |

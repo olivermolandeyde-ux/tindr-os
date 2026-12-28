@@ -15,6 +15,7 @@ pub mod look;
 pub mod out;
 pub mod pictures;
 pub mod sheet;
+pub mod signs;
 pub mod style;
 mod table;
 pub mod value;

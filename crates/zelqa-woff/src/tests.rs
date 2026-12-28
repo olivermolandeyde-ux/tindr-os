@@ -190,3 +190,79 @@ fn no_broken_font_stops_the_reading() {
         let _ = brotli::unpack(&bytes, 100_000);
     }
 }
+
+const SIGNS: &[u8] = include_bytes!("../../../assets/fonts/noto-color-emoji/NotoColorEmoji.ttf");
+
+#[test]
+fn signs_with_colours_are_found_joined_and_drawn() {
+    let font = crate::Signs::read(SIGNS).expect("a font");
+    let of = |c: char| font.glyph(c).expect("it has it");
+    // Two letters are a flag, and the flag is not either of them.
+    let (n, o) = (of('\u{1f1f3}'), of('\u{1f1f4}'));
+    let (more, norway) = font.join(n, &[o, o]).expect("a flag");
+    assert!(more == 1 && norway != n && norway != o);
+    assert_eq!(font.join(o, &[]), None);
+    assert_eq!(font.glyph('å'), None);
+    // Red, white and blue, and nothing where the flag is not.
+    let sign = font.draw(norway, 64.0, (80, 75), 59.0).expect("drawn");
+    let at = |x: i32, y: i32| {
+        let [a, r, g, b] = sign.px[(y * 80 + x) as usize].to_be_bytes();
+        (a > 200, r > 150, g > 150, b > 90)
+    };
+    let all: Vec<_> = (0..75).flat_map(|y| (0..80).map(move |x| (x, y))).collect();
+    let count = |want| all.iter().filter(|(x, y)| at(*x, *y) == want).count();
+    let (red, white, blue) = (
+        count((true, true, false, false)),
+        count((true, true, true, true)),
+        count((true, false, false, true)),
+    );
+    assert!(
+        red > 1500 && white > 300 && blue > 300,
+        "{red} {white} {blue}"
+    );
+    assert_eq!(sign.px[0], 0);
+    // A face is as large as its letters, also when they are.
+    let face = |size: i32| {
+        let sign = font.draw(
+            of('😀'),
+            size as f32,
+            (size * 5 / 4, size * 5 / 4),
+            size as f32,
+        );
+        let sign = sign.expect("drawn");
+        sign.px.iter().filter(|p| *p >> 24 > 128).count() as i32
+    };
+    let (small, large) = (face(20), face(200));
+    assert!((95..105).contains(&(large / small)), "{small} {large}");
+}
+
+#[test]
+fn a_broken_font_of_signs_comes_to_an_end() {
+    let mut state = 77u32;
+    let mut next = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) as usize
+    };
+    for size in [0, 11, 200, 5000, SIGNS.len() / 2] {
+        if let Ok(font) = crate::Signs::read(&SIGNS[..size]) {
+            font.draw(100, 20.0, (20, 20), 16.0);
+        }
+    }
+    // Bytes changed where the paints and the outlines are.
+    let mut file = SIGNS.to_vec();
+    for round in 0..60 {
+        for _ in 0..400 {
+            let at = next() % file.len();
+            file[at] = next() as u8;
+        }
+        let Ok(font) = crate::Signs::read(&file) else {
+            file = SIGNS.to_vec();
+            continue;
+        };
+        for c in ['😀', '🚀', '\u{1f1f3}', '🔥'] {
+            let glyph = font.glyph(c).unwrap_or(round);
+            font.join(glyph, &[round, 5000]);
+            font.draw(glyph, 16.0, (20, 20), 14.0);
+        }
+    }
+}

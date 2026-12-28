@@ -234,6 +234,7 @@ fn inks_go_over_into_each_other_and_layers_lie_over_each_other() {
     let ink = Ink::Out {
         middle: (0.0, 0.0),
         far: 5.0,
+        inner: ((0.0, 0.0), 0.0),
         stops,
         to: Matrix::default(),
     };

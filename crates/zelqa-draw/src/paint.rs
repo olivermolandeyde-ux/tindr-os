@@ -37,10 +37,11 @@ pub enum Ink {
         stops: Vec<Stop>,
         to: Matrix,
     },
-    /// Out from a middle.
+    /// Out from a middle to a ring, or from another ring to that.
     Out {
         middle: Spot,
         far: f32,
+        inner: (Spot, f32),
         stops: Vec<Stop>,
         to: Matrix,
     },
@@ -85,19 +86,43 @@ impl Ink {
             Ink::Out {
                 middle,
                 far,
+                inner,
                 stops,
                 to,
             } => {
-                let (x, y) = to.at((x, y));
-                let (dx, dy) = (x - middle.0, y - middle.1);
-                let at = match *far > 0.0 {
-                    true => sqrt(dx * dx + dy * dy) / far,
-                    false => 1.0,
-                };
-                between(stops, at)
+                let spot = to.at((x, y));
+                match ring(*inner, (*middle, *far), spot) {
+                    Some(at) => between(stops, at),
+                    None => [0; 4],
+                }
             }
         }
     }
+}
+
+/// How far from one ring (0) to another (1) the one between them is that goes through a
+/// place: the last such. None goes through what the two never reach.
+fn ring(((x0, y0), r0): (Spot, f32), ((x1, y1), r1): (Spot, f32), (x, y): Spot) -> Option<f32> {
+    let (dx, dy, dr) = (x1 - x0, y1 - y0, r1 - r0);
+    let (px, py) = (x - x0, y - y0);
+    // |p - t d| = r0 + t dr
+    let a = dx * dx + dy * dy - dr * dr;
+    let b = px * dx + py * dy + r0 * dr;
+    let c = px * px + py * py - r0 * r0;
+    let fits = |t: f32| (r0 + t * dr >= 0.0).then_some(t);
+    if a.abs() < 1e-6 {
+        if b.abs() < 1e-6 {
+            return Some(1.0);
+        }
+        return fits(c / (2.0 * b));
+    }
+    let under = b * b - a * c;
+    if under < 0.0 {
+        return None;
+    }
+    let root = sqrt(under);
+    let (one, two) = ((b + root) / a, (b - root) / a);
+    fits(one.max(two)).or_else(|| fits(one.min(two)))
 }
 
 /// A side of an outline, downwards, and which way it went.

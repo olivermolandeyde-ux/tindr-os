@@ -834,6 +834,7 @@ fn inked(
                 true => Paint::Out {
                     middle: (g.at[0], g.at[1]),
                     far: g.at[2],
+                    inner: ((g.at[0], g.at[1]), 0.0),
                     stops,
                     to,
                 },

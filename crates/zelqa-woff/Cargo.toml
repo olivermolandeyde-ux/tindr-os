@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 zelqa-font = { path = "../zelqa-font" }
+zelqa-draw = { path = "../zelqa-draw" }
 zelqa-png = { path = "../zelqa-png" }
 
 [lints]

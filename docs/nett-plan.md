@@ -44,7 +44,8 @@ som slås sammen (`fi`) tegnes hver for seg, og `::first-line`, små versaler, `
 `border-image`, `light-dark()` og `filter`. En side som er bredere enn vinduet, kan ikke
 rulles sidelengs, og overskriften i en `fieldset` står under rammen, ikke på den. Tykkelse og avstand på understreking,
 `text-wrap: balance`, tekst fra høyre mot venstre (`direction: rtl`) og et firkantet merke
-inne i linja virker ikke, og en fargeovergang i tekst begynner på nytt på hver linje. `groove` og `ridge` tegnes flate. Tegnene ▲ ▼ ▾ ↗ mangler i mange sideskrifter og i våre egne. Våre egne skrifter mangler ✓, ♥, ★ og
-bildetegn (emoji).
+inne i linja virker ikke, og en fargeovergang i tekst begynner på nytt på hver linje. `groove` og `ridge` tegnes flate. Tegnene ▲ ▼ ▾ ↗ mangler i mange sideskrifter og i våre egne. Våre egne skrifter mangler
+japansk, kinesisk, koreansk, arabisk, hebraisk, thai og indiske skrifter. Emoji mangler i
+skrivefelt og utenfor nettsider.
 
 Wi-Fi: se `docs/wifi-plan.md`.

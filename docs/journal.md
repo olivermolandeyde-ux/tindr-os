@@ -3247,3 +3247,9 @@ Alle 268 kjøringer i QEMU besto på versjonen før denne natta (c5814a5).
 
 **Kjente svakheter:** en side som i seg selv er bredere enn vinduet, kan ikke rulles sidelengs.
 Det finnes ikke sidelengs hjul. Innhold som stikker ut til venstre eller over, nås ikke.
+
+**Emoji.** Sider viser nå fargede tegn: ansikter, hudfarger, familier, flagg og taster. Hvert
+tegn er en liten tegning i lag (COLR), som vi leser og tegner selv, så de er skarpe i alle
+størrelser. Skriften er Noto Color Emoji (åpen lisens). Linjer kan nå brytes mellom tegn i
+språk uten mellomrom. Nettets prøver: 14 bedre, ingen verre.
+Mangler: emoji i skrivefelt, nedtrekkslister, titler og andre apper.

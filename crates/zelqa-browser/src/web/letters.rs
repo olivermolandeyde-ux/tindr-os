@@ -148,6 +148,8 @@ pub struct Fonts {
     held: RefCell<BTreeMap<Name, State>>,
     wanted: RefCell<Vec<Name>>,
     made: RefCell<BTreeMap<(String, u16, bool), Option<Lettering>>>,
+    /// The signs with colours of their own, as they are drawn.
+    pub signs: super::signs::Held,
 }
 
 impl Fonts {

@@ -225,7 +225,7 @@ pub fn pieces(off: (f32, f32)) -> usize {
 }
 
 /// A contour with bends as one of straight pieces.
-fn flat(points: &[((f32, f32), bool)]) -> Option<Contour> {
+pub(crate) fn flat(points: &[((f32, f32), bool)]) -> Option<Contour> {
     if points.len() < 2 {
         return None;
     }
@@ -306,7 +306,7 @@ fn shapes(tables: &Tables, count: usize) -> Result<Vec<Shape>, Broken> {
     Ok(out)
 }
 
-fn shape(data: &[u8]) -> Result<Shape, Broken> {
+pub(crate) fn shape(data: &[u8]) -> Result<Shape, Broken> {
     let mut from = Stream::new(data);
     let contours = from.i16()?;
     from.take(8)?;

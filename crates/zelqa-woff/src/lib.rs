@@ -7,6 +7,7 @@ extern crate alloc;
 
 pub mod brotli;
 mod cff;
+mod colour;
 mod face;
 mod font;
 mod glide;
@@ -16,6 +17,7 @@ mod swaps;
 mod tests;
 mod unwrap;
 
+pub use colour::{Sign, Signs};
 pub use face::Face;
 pub use font::Font;
 

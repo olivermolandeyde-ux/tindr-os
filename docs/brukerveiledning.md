@@ -58,7 +58,7 @@ sifre på e-post, logger inn med den og velger et nytt passord. Kommer ikke kode
 - Ved adressen står en **lås** når forbindelsen er kryptert, ellers **Ikke sikker**.
 - Nettleseren viser sidene med sine egne farger, spalter, kort og tabeller. Den viser
   bilder (PNG, JPEG og SVG), fyller ut skjemaer og kjører skript. Den viser ikke video og har
-  ikke faner, og emoji mangler.
+  ikke faner. Emoji vises på nettsider, men ikke ennå i felt du skriver i eller i andre apper.
 - Noen deler av en side ruller for seg, som menyer og kodebokser. Hold pekeren over delen og
   bruk hjulet, eller dra i det grå feltet i kanten.
 

@@ -19,6 +19,7 @@ use super::look::{
 };
 use super::pictures::{Pictures, said_wide, source};
 use super::sheet::{Beside, Holding, Sheets, declarations};
+use super::signs;
 use super::value::{Ink, Len};
 use crate::layout::{Fine, font_style};
 use zelqa_draw::Outline;
@@ -1163,6 +1164,24 @@ pub fn wide(text: &str, look: &Look) -> i32 {
     if text.is_empty() || look.vanishes() {
         return 0;
     }
+    if text.contains(signs::is_sign) {
+        let each = text.split_inclusive(signs::is_sign);
+        return each
+            .map(|part| {
+                let words = part.trim_end_matches(signs::is_sign);
+                let size = match look.fine() {
+                    0 => look.size() * 256,
+                    fine => fine,
+                };
+                let sign = if words.len() < part.len() {
+                    signs::wide(size)
+                } else {
+                    0
+                };
+                wide(words, look) + sign
+            })
+            .sum();
+    }
     let style = font_style(look.size(), look.bold, look.tracking());
     // The room after the last letter counts too: another word follows it.
     let after = i64::from(style.tracking) * i64::from(style.size) * i64::from(FP) / 1000;
@@ -1210,6 +1229,11 @@ fn words(text: &str, look: &Rc<Look>, link: Option<usize>) -> Bx {
             &written
         }
     };
+    let has = |c: char| {
+        look.own.as_ref().is_some_and(|own| own.has_glyph(c)) || face_of(look).stack().has_glyph(c)
+    };
+    let with_signs = signs::mapped(text, &has);
+    let text = with_signs.as_deref().unwrap_or(text);
     let kept = look.spaces.kept();
     if !matches!(look.spaces, Spaces::Kept | Spaces::Pre | Spaces::Lines) || !text.contains('\n') {
         let (words, after) = split(text, look, kept);
@@ -1244,6 +1268,105 @@ fn drawable(c: char, look: &Look) -> Option<char> {
         }
         _ => Some(c),
     }
+}
+
+/// Whether a line may be broken at each side of a letter.
+fn stands_alone(c: char) -> bool {
+    signs::is_sign(c)
+        || matches!(c as u32, 0x2e80..=0x2fff | 0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff
+            | 0xf900..=0xfaff | 0x2_0000..=0x3_ffff)
+}
+
+/// What a line is not begun with.
+fn ends(c: char) -> bool {
+    matches!(
+        c,
+        ')' | ']'
+            | '}'
+            | '.'
+            | ','
+            | ':'
+            | ';'
+            | '!'
+            | '?'
+            | '%'
+            | '\''
+            | '"'
+            | '”'
+            | '’'
+            | '»'
+            | '…'
+    ) || matches!(
+        c,
+        '、' | '。'
+            | '，'
+            | '．'
+            | '：'
+            | '；'
+            | '！'
+            | '？'
+            | '）'
+            | '」'
+            | '』'
+            | '】'
+            | '〉'
+            | '》'
+            | '〕'
+            | '］'
+            | '｝'
+    ) || matches!(
+        c,
+        '々' | '゛'
+            | '゜'
+            | 'ゝ'
+            | 'ゞ'
+            | '・'
+            | 'ー'
+            | 'ぁ'
+            | 'ぃ'
+            | 'ぅ'
+            | 'ぇ'
+            | 'ぉ'
+            | 'っ'
+            | 'ゃ'
+            | 'ゅ'
+            | 'ょ'
+            | 'ゎ'
+            | 'ァ'
+            | 'ィ'
+            | 'ゥ'
+            | 'ェ'
+            | 'ォ'
+            | 'ッ'
+            | 'ャ'
+            | 'ュ'
+            | 'ョ'
+            | 'ヮ'
+            | 'ヵ'
+            | 'ヶ'
+    )
+}
+
+/// What a line is not ended with.
+fn opens(c: char) -> bool {
+    matches!(
+        c,
+        '(' | '['
+            | '{'
+            | '"'
+            | '“'
+            | '‘'
+            | '«'
+            | '（'
+            | '「'
+            | '『'
+            | '【'
+            | '〈'
+            | '《'
+            | '〔'
+            | '［'
+            | '｛'
+    )
 }
 
 fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
@@ -1286,7 +1409,10 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         }
         // After a stroke between letters a new line may begin.
         let stroke = matches!(before, '-' | '–' | '—') && c.is_alphanumeric() && letters > 1;
-        if stroke {
+        // So it may at each side of a sign, and between those of the languages that write
+        // without spaces, but not before what ends a sentence or after what opens one.
+        let alone = (stands_alone(c) || stands_alone(before)) && !ends(c) && !opens(before);
+        if stroke || (alone && letters > 0) {
             push(&mut word, &mut spaces, &mut may, false, false);
             may = true;
             letters = 0;

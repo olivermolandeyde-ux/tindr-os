@@ -4760,3 +4760,71 @@ fn lines_among_blocks_end_in_dots_and_code_is_not_broken() {
     };
     assert!(high("pre") < high("pre-wrap"));
 }
+
+#[test]
+fn signs_with_colours_stand_in_the_words_as_one_each() {
+    use super::signs::{is_sign, mapped};
+    let none = |_: char| false;
+    let count = |text: &str| {
+        let all = mapped(text, &none).unwrap_or_default();
+        all.chars().filter(|c| is_sign(*c)).count()
+    };
+    // Faces, a hand with a shade, a family, flags, a key, and a heart that is said to be one.
+    for (text, want) in [
+        ("a😀b", 1),
+        ("👋🏽", 1),
+        ("👨\u{200d}👩\u{200d}👧\u{200d}👦", 1),
+        ("🇳🇴🇸🇪", 2),
+        ("1\u{fe0f}\u{20e3} 1", 1),
+        ("❤\u{fe0f}", 1),
+        ("🏳\u{fe0f}\u{200d}🌈!", 1),
+        ("æøå 1#*", 0),
+        ("❤\u{fe0e}", 0),
+    ] {
+        assert_eq!(count(text), want, "{text}");
+    }
+    assert_eq!(mapped("a 😀 b", &none).map(|t| t.chars().count()), Some(5));
+    // One a font has is a letter, unless it is a sign by itself or is said to be.
+    let has = |_: char| true;
+    assert_eq!(mapped("❤ ☀", &has), None);
+    assert!(mapped("⭐", &has).is_some());
+    // A letter no language uses, written by the page, is not taken for one.
+    assert!(
+        !mapped("\u{100005}😀", &none)
+            .expect("one")
+            .starts_with(is_sign)
+    );
+
+    // On the page: pictures between the words, as wide as they are measured, in the link.
+    let shown = page(
+        "p { margin: 0; font-size: 20px }",
+        "<p>is 🍦 og <a href=x>blå 🫐</a></p>",
+    );
+    let pictures: Vec<PxRect> = (shown.layout.paints.iter())
+        .filter_map(|p| match p {
+            Paint::Picture { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pictures.len(), 2);
+    assert!(
+        pictures
+            .iter()
+            .all(|r| (24..=26).contains(&r.w) && r.h == 23)
+    );
+    let link = shown.layout.interactive.iter().map(|i| i.rect);
+    let link = link.fold(0, |far, r| far.max(r.x + r.w));
+    assert!((link - pictures[1].x - pictures[1].w).abs() <= 1);
+    assert_eq!(super::out::words(&shown.layout).replace(' ', ""), "isogblå");
+    let at = painted(&shown);
+    let r = pictures[1];
+    let (red, _, blue) = at(r.x + r.w / 2, r.y + r.h / 2);
+    assert!(blue > red, "a blueberry is blue");
+    // A line may be broken between them, and letters without spaces, but not before a stop.
+    let css = "p { margin: 0; width: 60px; font-size: 20px }";
+    let lines = |text: &str| page(css, &std::format!("<p>{text}</p>")).layout.height;
+    let one = lines("a");
+    assert!(lines("😀😀😀😀") > one);
+    let words = super::out::words(&page("p { width: 1px }", "<p>日本。語</p>").layout);
+    assert_eq!(words, "日本。語");
+}

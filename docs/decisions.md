@@ -2846,3 +2846,9 @@ Alternativer for tegningen: (a) flytte alt i boksen for hver rulling, (b) tegne 
 eget nullpunkt. Valgt (b): da koster en rulling det samme uansett hvor mye som er i boksen, og
 siden legges ikke ut på nytt. Boksen tegnes som én ting i rekkefølgen, også når noe i den har
 egen `z-index`. Det merkes bare når noe utenfor ligger over boksen.
+
+## 2026-12-28: Emoji er Noto Color Emoji, tegnet av vår egen kode
+Alternativer: (a) ferdige småbilder (10 MB, uskarpe når de blir store), (b) lag av omriss i
+farger (COLR versjon 1, 5 MB), (c) ett-fargede tegn. Valgt (b): skarpt i alle størrelser, og
+sider som har med egne fargeskrifter kan bruke samme kode senere. Sidens egne tegn går foran
+der standarden sier at tegnet er tekst (`❤` uten tillegg), ellers er det emoji.

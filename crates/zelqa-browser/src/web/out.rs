@@ -10,6 +10,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use zelqa_design::Color;
+use zelqa_gfx::FP;
 
 use super::boxes::{Bx, Maker, PLAIN, face_of};
 use super::dom::Dom;
@@ -1421,6 +1422,67 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Words with signs that have colours of their own: those as pictures, and the words
+    /// between them.
+    #[inline(never)]
+    fn with_signs(&mut self, mark: &Mark, inside: &Inside, linked: bool) {
+        let Mark::Words {
+            x,
+            base,
+            text,
+            look,
+            link,
+            wide: all,
+        } = mark
+        else {
+            return;
+        };
+        let mut from = 0;
+        for part in text.split_inclusive(super::signs::is_sign) {
+            let words = part.trim_end_matches(super::signs::is_sign);
+            let (at, sign) = (from, part[words.len()..].chars().next());
+            let room = super::boxes::wide(words, look);
+            from += super::boxes::wide(part, look);
+            let pixel = |v: i32| x + (v + FP / 2).div_euclid(FP);
+            if !words.is_empty() {
+                let own = Mark::Words {
+                    x: pixel(at),
+                    base: *base,
+                    text: words.to_string(),
+                    wide: super::boxes::whole(room),
+                    look: look.clone(),
+                    link: *link,
+                };
+                self.mark(&own, inside, linked);
+            }
+            let Some(sign) = sign.filter(|_| !look.hidden && look.ink.a > 0) else {
+                continue;
+            };
+            let (over, high) = super::signs::stands(look.size());
+            let left = inside.x + pixel(at + room);
+            let wide = inside.x + pixel(from) - left;
+            let rect = PxRect::new(left, inside.y + base - over, wide, high);
+            let seen = cross(rect, inside.cut);
+            if seen.w == 0 || seen.h == 0 || rect.y > LOWEST {
+                continue;
+            }
+            self.low = self.low.max(seen.y + seen.h);
+            if let Some(pix) = self.maker.fonts.signs.get(sign, look.size()) {
+                let which = self.picture_number(pix);
+                let seen = inside.fade * look.faint * f32::from(look.ink.a) / 255.0;
+                let seen = (seen.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                self.push(Paint::Picture { rect, which, seen }, inside);
+            }
+        }
+        if let Some(link) = link.filter(|_| !linked) {
+            let size = look.size() as i32;
+            let high = look.line_height().max(size);
+            let over = (high - size * 6 / 5) / 2 + size;
+            let rect = PxRect::new(inside.x + x, inside.y + base - over, *all, high);
+            self.link(link, rect, inside.cut);
+        }
+    }
+
     fn mark(&mut self, mark: &Mark, inside: &Inside, linked: bool) {
         match mark {
             Mark::Name(at, y) => self.name(*at, inside.y + y),
@@ -1452,6 +1514,10 @@ impl<'a> Painter<'a> {
                 look,
                 link,
             } => {
+                if text.contains(super::signs::is_sign) {
+                    self.with_signs(mark, inside, linked);
+                    return;
+                }
                 let (x, base) = (inside.x + x, inside.y + base);
                 let through = match look.ink.a < 255 && !self.seen_in.is_empty() {
                     true => self.behind_words((x, base)),

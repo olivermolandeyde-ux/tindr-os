@@ -1384,6 +1384,7 @@ version = "0.0.1"
 name = "zelqa-woff"
 version = "0.0.1"
 dependencies = [
+ "zelqa-draw",
  "zelqa-font",
  "zelqa-png",
 ]
