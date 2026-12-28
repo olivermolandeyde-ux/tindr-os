@@ -43,6 +43,9 @@ struct Disk {
     usage: [i64; 4],
     /// What the net holds: an address, and what its server says.
     pages: BTreeMap<String, (u16, String)>,
+    /// What servers want remembered, by address, and what they were told of it.
+    wants: BTreeMap<String, String>,
+    told: Vec<(String, String)>,
     /// Every address asked for, in order.
     fetches: Vec<String>,
     /// What was sent along with a request: its method, address, headers and body.
@@ -76,6 +79,19 @@ impl System for Machine {
         }
         if request.method != "GET" || !request.body.is_empty() {
             disk.sent.push(request.clone());
+        }
+        // As the real one does, when it has an answer.
+        if let (Some(cookies), Some(url)) =
+            (&request.cookies, zelqa_fetch::Url::parse(&request.url))
+        {
+            let now = 1_766_450_000;
+            let said = cookies.header(&url, &request.method, now);
+            disk.told
+                .push((request.url.clone(), said.unwrap_or_default()));
+            if let Some(wants) = disk.wants.get(&request.url) {
+                let headers = [("Set-Cookie".to_string(), wants.clone())];
+                cookies.take(&url, &headers, now);
+            }
         }
         disk.fetches.push(request.url);
         u32::try_from(disk.fetches.len() - 1).ok()
@@ -4648,6 +4664,23 @@ fn nett() -> Bench {
     b
 }
 
+/// The browser closed and started again on the same machine.
+fn started_again(b: Bench) -> Bench {
+    let machine = b.machine.clone();
+    drop(b);
+    let mut app = App::load(NETT, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(880, 620, 1);
+    app.start();
+    let mut b = Bench {
+        app,
+        machine,
+        h: 620,
+        k: 1,
+    };
+    settle(&mut b);
+    b
+}
+
 fn visit(b: &mut Bench, address: &str) {
     let field = b.centre(b.first(Kind::Field));
     b.click_at(field);
@@ -8290,4 +8323,120 @@ fn a_part_of_a_page_is_scrolled_by_the_wheel_the_keys_and_what_is_gone_to() {
         b.key(Key::Tab);
     }
     assert!(gone(&b).0 > 500, "{:?}", gone(&b));
+}
+
+#[test]
+fn a_site_remembers_its_reader_also_when_the_browser_is_started_again() {
+    let mut b = nett();
+    {
+        let mut disk = b.machine.0.borrow_mut();
+        let mut put = |url: &str, body: &str| {
+            disk.pages.insert(url.into(), (200, body.into()));
+        };
+        put(
+            "https://klubb.no/inn",
+            "<p id=p></p><script>localStorage.setItem('farge', 'blå\\nog\\tgrå'); localStorage.vekk = 1; delete localStorage.vekk;\
+             sessionStorage.setItem('kurv', '3'); document.cookie = 'lys=mork; max-age=1000';\
+             fetch('/data').then(r => { p.textContent = `kun:${document.cookie}:${r.headers.get('set-cookie')}`; });</script>",
+        );
+        put("https://klubb.no/data", "ok");
+        put(
+            "https://klubb.no/hjem",
+            "<p id=p></p><a href=https://annen.no/>ut</a><script>p.textContent = [document.cookie, localStorage.getItem('farge') === 'blå\\nog\\tgrå',\
+             localStorage.length, sessionStorage.getItem('kurv')].join('|');</script><img src=https://sporer.no/x.png>",
+        );
+        put(
+            "https://annen.no/",
+            "<p id=p></p><a href=https://klubb.no/hjem>hjem</a><script>p.textContent = `annen:${document.cookie}:${localStorage.length}`;\
+             fetch('https://klubb.no/data', { credentials: 'include' });</script>",
+        );
+        let mut wants = |url: &str, said: &str| {
+            disk.wants.insert(url.into(), said.into());
+        };
+        wants(
+            "https://klubb.no/inn",
+            "okt=hemmelig; HttpOnly; Secure; Max-Age=5000; SameSite=Lax",
+        );
+        wants(
+            "https://klubb.no/data",
+            "streng=1; SameSite=Strict; Max-Age=5000",
+        );
+        wants(
+            "https://sporer.no/x.png",
+            "sporing=1; Max-Age=5000; Secure; SameSite=None",
+        );
+    }
+    let told = |b: &Bench, url: &str| -> Vec<String> {
+        let disk = b.machine.0.borrow();
+        let own = disk.told.iter().filter(|t| t.0 == url);
+        own.map(|t| t.1.clone()).collect()
+    };
+    visit(&mut b, "https://klubb.no/inn");
+    waited(&mut b, 1500);
+    // Scripts see neither what is hidden from them nor the server's own words.
+    let said = page_text(&b);
+    assert!(said.contains("kun:lys=mork; streng=1:null"), "{said}");
+    assert_eq!(
+        told(&b, "https://klubb.no/data"),
+        ["okt=hemmelig; lys=mork"]
+    );
+    visit(&mut b, "https://klubb.no/hjem");
+    waited(&mut b, 200);
+    let said = page_text(&b);
+    assert!(said.contains("lys=mork; streng=1|true|1|3"), "{said}");
+
+    let mut b = started_again(b);
+    b.machine.0.borrow_mut().told.clear();
+    visit(&mut b, "https://klubb.no/hjem");
+    waited(&mut b, 200);
+    let said = page_text(&b);
+    assert!(said.contains("lys=mork; streng=1|true|1|"), "{said}");
+    assert!(
+        !said.contains("|3"),
+        "what is for one sitting ends with it: {said}"
+    );
+    let all = "okt=hemmelig; lys=mork; streng=1";
+    assert_eq!(told(&b, "https://klubb.no/hjem"), [all]);
+    // One who only has a picture on the page is told nothing, however often.
+    assert!(
+        told(&b, "https://sporer.no/x.png")
+            .iter()
+            .all(String::is_empty)
+    );
+
+    // Another site sees nothing of it, may not ask in the reader's name, and one led back
+    // by it is known, but for what is only for the site itself.
+    follow(&mut b, "https://annen.no/");
+    waited(&mut b, 200);
+    assert!(page_text(&b).contains("annen::0"), "{}", page_text(&b));
+    assert_eq!(told(&b, "https://klubb.no/data"), [""]);
+    b.machine.0.borrow_mut().told.clear();
+    follow(&mut b, "https://klubb.no/hjem");
+    waited(&mut b, 200);
+    assert_eq!(
+        told(&b, "https://klubb.no/hjem"),
+        ["okt=hemmelig; lys=mork"]
+    );
+
+    // And all is forgotten when the reader wants it so.
+    let mut b = started_again(b);
+    // It is at the foot of the start page.
+    let (x, y, dy) = (400, 400, 400);
+    b.app.input(Input::Scroll { x, y, dy });
+    b.click("Logg ut av alle nettsider");
+    waited(&mut b, 50);
+    b.find(Kind::Button, "Logget ut overalt");
+    let left = |b: &Bench| {
+        let disk = b.machine.0.borrow();
+        let names = disk.files.iter().filter(|f| !f.1.is_empty());
+        names
+            .filter(|f| f.0.contains("lager-") || f.0.contains("kapsler"))
+            .count()
+    };
+    assert_eq!(left(&b), 0);
+    b.machine.0.borrow_mut().told.clear();
+    visit(&mut b, "https://klubb.no/hjem");
+    waited(&mut b, 200);
+    assert_eq!(told(&b, "https://klubb.no/hjem"), [""]);
+    assert!(page_text(&b).contains("|false|0|"), "{}", page_text(&b));
 }

@@ -10,7 +10,7 @@ use zelqa_js::{Args, Fault, Id, Kind, NONE, Native, Res, Text, Value, Vm};
 
 use crate::hook;
 use crate::nodes::{self, node, node_mut, string_arg};
-use crate::state::{Ask, Wish, page, page_of};
+use crate::state::{Ask, Known, Wish, page, page_of};
 
 /// What the browser says it is.
 const AGENT: &str = "Mozilla/5.0 (ZELQA) ZELQA/1.0 Nett/1.0";
@@ -323,6 +323,40 @@ const ALL: &[(&str, u32, Native)] = &[
         page(vm).address = to;
         Ok(Value::Undef)
     }),
+    ("cookies", 0, |vm, _| {
+        let p = page(vm);
+        let said = p.keeper.as_ref().map(|k| k.cookies(p.now));
+        Ok(said.map_or(Value::Null, |v| Value::Str(Text::from(v))))
+    }),
+    ("takeCookie", 1, |vm, a| {
+        let said = string_arg(vm, a, 0)?;
+        let p = page(vm);
+        if let Some(keeper) = &p.keeper {
+            keeper.take_cookie(&said, p.now);
+        }
+        Ok(Value::Bool(p.keeper.is_some()))
+    }),
+    ("stored", 1, |vm, a| {
+        let lasts = vm.truthy(&vm.arg(a, 0));
+        let all = page(vm).keeper.as_ref().map(|k| k.stored(lasts));
+        let mut flat = Vec::new();
+        for (key, value) in all.unwrap_or_default() {
+            flat.push(vm.text(&key));
+            flat.push(vm.text(&value));
+        }
+        Ok(vm.list(flat))
+    }),
+    ("store", 3, |vm, a| {
+        let lasts = vm.truthy(&vm.arg(a, 0));
+        let key = string_arg(vm, a, 1)?;
+        let value = match vm.arg(a, 2) {
+            Value::Null | Value::Undef => None,
+            _ => Some(string_arg(vm, a, 2)?),
+        };
+        let keeper = page(vm).keeper.clone();
+        let done = keeper.is_none_or(|k| k.store(lasts, &key, value.as_deref()));
+        Ok(Value::Bool(done))
+    }),
     ("ask", 5, |vm, a| {
         let (method, url) = (string_arg(vm, a, 0)?, string_arg(vm, a, 1)?);
         let flat = zelqa_js::items(vm, &vm.arg(a, 2))?;
@@ -334,7 +368,12 @@ const ALL: &[(&str, u32, Native)] = &[
         let headers = pairs.map(|[name, value]| (name.clone(), value.clone()));
         let headers = headers.collect();
         let body = bytes_of(vm, &vm.arg(a, 3));
-        ask(vm, method, url, headers, body).map(|n| Value::Num(f64::from(n)))
+        let known = match string_arg(vm, a, 4)?.as_str() {
+            "omit" => Known::Nowhere,
+            "include" => Known::Site,
+            _ => Known::Here,
+        };
+        ask(vm, method, url, (headers, known), body).map(|n| Value::Num(f64::from(n)))
     }),
     ("toBytes", 1, |vm, a| {
         let text = string_arg(vm, a, 0)?;
@@ -386,7 +425,7 @@ pub fn ask(
     vm: &mut Vm,
     method: String,
     url: String,
-    headers: Vec<(String, String)>,
+    (headers, known): (Vec<(String, String)>, Known),
     body: Vec<u8>,
 ) -> Res<u32> {
     let p = page(vm);
@@ -401,6 +440,7 @@ pub fn ask(
         url,
         headers,
         body,
+        known,
     });
     Ok(number)
 }

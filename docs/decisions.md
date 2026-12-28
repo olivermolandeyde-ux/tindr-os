@@ -2852,3 +2852,10 @@ Alternativer: (a) ferdige småbilder (10 MB, uskarpe når de blir store), (b) la
 farger (COLR versjon 1, 5 MB), (c) ett-fargede tegn. Valgt (b): skarpt i alle størrelser, og
 sider som har med egne fargeskrifter kan bruke samme kode senere. Sidens egne tegn går foran
 der standarden sier at tegnet er tekst (`❤` uten tillegg), ellers er det emoji.
+
+## 2026-12-28: Bare nettstedet du er på, får huske deg
+Alternativer: (a) som de fleste nettlesere, der andre på siden også kan legge igjen kapsler,
+(b) sperre dem helt. Valgt (b): løfte 9 sier ingen sporing. Bilder, skript og annet fra andre
+nettsteder får verken sende eller lagre kapsler. En lenke fra et annet nettsted følges som
+vanlig, men et skjema derfra sendes uten innloggingen din (`SameSite`). Ulempe: noen innebygde
+innlogginger fra tredjepart virker ikke.

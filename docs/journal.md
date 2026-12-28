@@ -3253,3 +3253,12 @@ tegn er en liten tegning i lag (COLR), som vi leser og tegner selv, så de er sk
 størrelser. Skriften er Noto Color Emoji (åpen lisens). Linjer kan nå brytes mellom tegn i
 språk uten mellomrom. Nettets prøver: 14 bedre, ingen verre.
 Mangler: emoji i skrivefelt, nedtrekkslister, titler og andre apper.
+
+**Sider husker deg.** Informasjonskapsler (cookies) sendes og lagres, og `localStorage` ligger
+på disken, så en innlogging varer til Nett åpnes igjen. En egen test logger inn på en prøveside,
+lukker nettleseren, åpner den og er fortsatt kjent. Skript ser ikke kapsler som er skjult for
+dem. Knappen «Logg ut av alle nettsider» nederst på startsiden sletter alt.
+Plantet feil: slippes andre nettsteder til, feiler testen.
+
+**Kjente svakheter:** listen over navn mange deler (`github.io`, `co.uk`) er kort og skrevet for
+hånd. Kapslene ligger ukryptert på disken. Ingen innlogging på et ekte nettsted er prøvd ennå.

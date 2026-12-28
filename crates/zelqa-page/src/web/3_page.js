@@ -191,8 +191,8 @@
     get activeElement() { return N.focused() || this.body; },
     get scrollingElement() { return this.documentElement; },
     get dir() { return this.documentElement.dir; },
-    get cookie() { return [...jar].map(([k, v]) => k ? k + '=' + v : v).join('; '); },
-    set cookie(v) { takeCookie(v); },
+    get cookie() { const kept = N.cookies(); if (kept !== null) return kept; return [...jar].map(([k, v]) => k ? k + '=' + v : v).join('; '); },
+    set cookie(v) { if (!N.takeCookie(String(v))) takeCookie(v); },
     write(...all) {
       const made = N.read(all.join('')), scripts = made.querySelectorAll('script');
       if (current && current.isConnected) current.parentNode.insertBefore(made, current.nextSibling);

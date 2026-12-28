@@ -12,7 +12,7 @@ use zelqa_js::{Fault, Id, NONE, Res, Text, Value, Vm};
 use crate::helpers::{ask, bytes};
 use crate::hook;
 use crate::nodes::{self, ELEMENT, node, node_mut};
-use crate::state::page;
+use crate::state::{Known, page};
 
 /// The most modules of one page.
 const MOST_MODULES: usize = 3000;
@@ -567,7 +567,13 @@ fn reach(vm: &mut Vm, stage: &str) {
 
 fn ask_for(vm: &mut Vm, url: &str) -> Res<u32> {
     let headers = Vec::from([("Accept".to_string(), "*/*".to_string())]);
-    ask(vm, "GET".to_string(), url.to_string(), headers, Vec::new())
+    ask(
+        vm,
+        "GET".to_string(),
+        url.to_string(),
+        (headers, Known::Site),
+        Vec::new(),
+    )
 }
 
 /// Gives a script what it asked the web for.

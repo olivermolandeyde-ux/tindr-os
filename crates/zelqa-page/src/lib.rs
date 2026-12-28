@@ -27,7 +27,7 @@ use zelqa_js::{Fault, Id, NONE, Res, Text, Vm};
 pub use load::Answer;
 use load::Loader;
 use nodes::Node;
-pub use state::{Ask, Measure, Place, Stands, Wish};
+pub use state::{Ask, Keeper, Known, Measure, Place, Stands, Wish};
 use state::{Page, page, page_of};
 
 const WEB: &str = concat!(
@@ -64,9 +64,21 @@ impl Scripts {
     /// Reads the page; `None` when even that cannot be done. `now` is in milliseconds since
     /// 1970, and `window` how wide and high it is.
     pub fn new(markup: &str, address: &str, now: f64, window: (f32, f32)) -> Option<Self> {
+        Self::remembering(markup, address, now, window, None)
+    }
+
+    /// As [`new`](Self::new), with what is remembered from earlier visits.
+    pub fn remembering(
+        markup: &str,
+        address: &str,
+        now: f64,
+        window: (f32, f32),
+        keeper: Option<Rc<dyn Keeper>>,
+    ) -> Option<Self> {
         let mut state = Page::new(now);
         state.window = window;
         state.address = address.to_string();
+        state.keeper = keeper;
         let mut vm = Vm::new(Box::new(state));
         vm.room = MOST_ROOM;
         let mut scripts = match set_up(&mut vm) {

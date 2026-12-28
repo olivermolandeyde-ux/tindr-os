@@ -155,6 +155,11 @@ fn answer_for(request: &str) -> Vec<u8> {
         "/gammel" => body("301 Moved", "Location: /ny/side\r\n", ""),
         "/ny/side" => body("200 OK", "", "flyttet hit"),
         "/sikker" => body("302 Found", "Location: https://kjede.test/\r\n", ""),
+        "/inn" => body(
+            "303 See Other",
+            "Location: https://kjede.test/vert\r\nSet-Cookie: okt=1; Path=/\r\nSet-Cookie: sikker=1; Secure\r\n",
+            "",
+        ),
         "/rundt" => body("302 Found", "Location: /rundt\r\n", ""),
         "/uten" => b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nslutt ved lukking".to_vec(),
         "/vert" => body("200 OK", "", request),
@@ -229,9 +234,18 @@ fn servers() -> (u16, u16) {
 }
 
 fn run(address: &str, root: &'static [u8]) -> Result<Page, Error> {
+    run_knowing(address, root, None)
+}
+
+fn run_knowing(
+    address: &str,
+    root: &'static [u8],
+    cookies: Option<crate::cookies::Cookies>,
+) -> Result<Page, Error> {
     let (plain, secure) = servers();
     let mut host = Host::new(&[(80, plain), (443, secure)]);
-    let mut fetch = Fetch::new(address, "GET", Vec::new(), Vec::new(), anchors(root))?;
+    let fetch = Fetch::new(address, "GET", Vec::new(), Vec::new(), anchors(root))?;
+    let mut fetch = fetch.knowing(cookies);
     let begun = Instant::now();
     loop {
         if let Some(done) = fetch.step(&mut host) {
@@ -269,6 +283,27 @@ fn redirects_are_followed_and_not_for_ever() {
         run("http://kjede.test/rundt", ROOT).unwrap_err(),
         Error::TooManyRedirects
     );
+}
+
+#[test]
+fn what_a_server_wants_remembered_goes_along_where_it_sends_one_on() {
+    use crate::cookies::{Asker, Cookies};
+    let jar = std::rc::Rc::default();
+    let cookies = Cookies {
+        jar,
+        asker: Asker::Reader(None),
+    };
+    let page = run_knowing("http://kjede.test/inn", ROOT, Some(cookies.clone())).unwrap();
+    // The one that is only for safe connections was not said on one.
+    assert!(
+        text(&page).contains("\r\nCookie: okt=1\r\n"),
+        "{}",
+        text(&page)
+    );
+    let page = run_knowing("https://annet.test/", ROOT, Some(cookies));
+    assert!(page.is_err());
+    let page = run("https://kjede.test/vert", ROOT).unwrap();
+    assert!(!text(&page).contains("Cookie"));
 }
 
 #[test]

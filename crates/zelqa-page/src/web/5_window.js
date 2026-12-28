@@ -50,17 +50,28 @@
     };
     return copy(v);
   };
-  // Held as long as the page is, and no longer yet.
+  // What lasts is kept from one visit to the next, and the rest as long as the program runs.
+  const lasting = new WeakMap();
   class Storage {
-    constructor() { Object.defineProperty(this, state, { value: new Map() }); }
+    constructor(lasts) {
+      const all = new Map(), kept = N.stored(lasts);
+      for (let i = 0; i + 1 < kept.length; i += 2) all.set(kept[i], kept[i + 1]);
+      Object.defineProperty(this, state, { value: all });
+      lasting.set(all, !!lasts);
+    }
     getItem(k) { return this[state].get(String(k)) ?? null; }
-    setItem(k, v) { this[state].set(String(k), String(v)); }
-    removeItem(k) { this[state].delete(String(k)); }
-    clear() { this[state].clear(); }
+    setItem(k, v) {
+      const all = this[state];
+      k = String(k); v = String(v);
+      if (!N.store(lasting.get(all), k, v)) throw new DOMException(`Failed to execute 'setItem' on 'Storage': Setting the value of '${k}' exceeded the quota.`, 'QuotaExceededError');
+      all.set(k, v);
+    }
+    removeItem(k) { const all = this[state]; k = String(k); if (all.delete(k)) N.store(lasting.get(all), k, null); }
+    clear() { for (const k of [...this[state].keys()]) this.removeItem(k); }
     key(i) { return [...this[state].keys()][i] ?? null; }
     get length() { return this[state].size; }
   }
-  const store = () => new Proxy(new Storage(), {
+  const store = lasts => new Proxy(new Storage(lasts), {
     get: (t, k) => typeof k === 'symbol' || k in t ? typeof t[k] === 'function' ? t[k].bind(t) : t[k] : t.getItem(k) ?? undefined,
     set: (t, k, v) => (t.setItem(k, v), true), has: (t, k) => k in t || t[state].has(k), deleteProperty: (t, k) => (t.removeItem(k), true),
     ownKeys: t => [...t[state].keys()], getOwnPropertyDescriptor: (t, k) => t[state].has(k) ? { value: t.getItem(k), enumerable: true, configurable: true, writable: true } : undefined,
@@ -258,7 +269,7 @@
     alert: asks('alert'), confirm: asks('confirm'), prompt: asks('prompt'), print() { }, focus() { }, blur() { }, close() { }, stop() { }, moveTo() { }, resizeTo() { },
     open(to) { if (to) N.go(new URL(to, document.baseURI).href, false); return null; }, reportError: report,
     postMessage(v) { v = structuredClone(v); setTimeout(() => G.dispatchEvent(new MessageEvent('message', { data: v, origin: location.origin, source: G }))); },
-    createImageBitmap: () => Promise.reject(new DOMException('No pictures can be drawn on yet.', 'NotSupportedError')), localStorage: store(), sessionStorage: store(),
+    createImageBitmap: () => Promise.reject(new DOMException('No pictures can be drawn on yet.', 'NotSupportedError')), localStorage: store(true), sessionStorage: store(false),
     Image: making('img', (el, w, h) => { if (w !== undefined) el.width = w; if (h !== undefined) el.height = h; }), Audio: making('audio', (el, src) => { if (src) el.src = src; }),
     Option: making('option', (el, text = '', value, def) => { el.textContent = text; if (value !== undefined) el.value = value; if (def) el.defaultSelected = true; }),
     DOMException, EventTarget, Node, CharacterData, Text, Comment, NodeList, HTMLCollection, HTMLFormControlsCollection: HTMLCollection, HTMLOptionsCollection: HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet,

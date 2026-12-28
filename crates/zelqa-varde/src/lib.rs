@@ -18,6 +18,7 @@ pub mod canvas;
 mod edit;
 mod host;
 mod image;
+mod keep;
 mod layout;
 mod material;
 mod math;

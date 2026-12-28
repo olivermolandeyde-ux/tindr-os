@@ -347,6 +347,12 @@ impl App {
     }
 
     fn tell_text(&mut self, id: i32, what: i32, text: &str) -> bool {
+        if what == event::LINK {
+            // Where one comes from decides what goes along to where one is led.
+            let node = self.host.tree.find(id).map(|i| &self.host.tree.nodes[i]);
+            let from = node.map(|n| n.address.clone()).unwrap_or_default();
+            self.host.led = Some((text.to_string(), from));
+        }
         let Some(callback) = self.callback(id, what) else {
             return false;
         };

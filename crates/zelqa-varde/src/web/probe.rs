@@ -26,7 +26,7 @@ pub type Fetched = Option<(u16, Vec<(String, String)>, Vec<u8>)>;
 impl Probe {
     pub fn new(content: &str, address: &str, size: (i32, i32)) -> Self {
         let now = 1_798_000_000_000.0;
-        let page = Page::live(content, address, now);
+        let page = Page::live(content, address, now, None);
         page.wide.set(size.0);
         page.view.set(size.1);
         page.probed.set(true);
@@ -125,6 +125,7 @@ fn file(fetch: &mut dyn FnMut(&Ask) -> Fetched, url: String) -> Option<Vec<u8>> 
         url,
         headers: Vec::new(),
         body: Vec::new(),
+        known: zelqa_page::Known::Nowhere,
     };
     fetch(&ask).filter(|a| a.0 == 200).map(|a| a.2)
 }

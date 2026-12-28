@@ -63,6 +63,7 @@ fn run() {
         url: url.into(),
         headers: Vec::new(),
         body: Vec::new(),
+        known: zelqa_page::Known::Nowhere,
     };
     let markup = match args.get(1).filter(|f| !f.is_empty()) {
         Some(file) => std::fs::read_to_string(file).unwrap_or_default(),

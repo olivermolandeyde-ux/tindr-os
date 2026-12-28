@@ -253,6 +253,7 @@ fn ask_the_service(display: u64) -> ! {
         url: url.into(),
         headers: alloc::vec![("Content-Type".into(), "application/json".into())],
         body: body.as_bytes().to_vec(),
+        cookies: None,
     });
     let answer = number.and_then(|number| {
         loop {

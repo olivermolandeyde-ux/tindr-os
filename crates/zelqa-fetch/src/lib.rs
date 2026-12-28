@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+pub mod cookies;
 mod url;
 
 use alloc::boxed::Box;
@@ -169,6 +170,7 @@ pub struct Fetch {
     headers: Vec<(String, String)>,
     body: Vec<u8>,
     anchors: &'static [Anchor<'static>],
+    cookies: Option<cookies::Cookies>,
     stage: Stage,
     hops: u32,
     deadline: u64,
@@ -200,11 +202,20 @@ impl Fetch {
             headers,
             body,
             anchors,
+            cookies: None,
             stage: Stage::Start,
             hops: 0,
             deadline: 0,
             last: 0,
         })
+    }
+
+    /// The same fetch, told and remembering what sites have had remembered, also of the
+    /// servers that only send it on.
+    #[must_use]
+    pub fn knowing(mut self, cookies: Option<cookies::Cookies>) -> Self {
+        self.cookies = cookies;
+        self
     }
 
     /// Does what can be done now. `None` while the answer is still on its way.
@@ -352,12 +363,17 @@ impl Fetch {
     }
 
     fn talk(&mut self, machine: &mut dyn Machine, fd: u64) -> Result<Talk, Error> {
+        let known = self.cookies.as_ref();
+        let known = known.and_then(|c| c.header(&self.url, &self.method, machine.time()));
         let mut headers: Vec<(&str, &str)> = self
             .headers
             .iter()
             .map(|(a, b)| (a.as_str(), b.as_str()))
             .collect();
         let has = |name: &str| self.headers.iter().any(|h| h.0.eq_ignore_ascii_case(name));
+        if let Some(known) = known.as_deref().filter(|_| !has("cookie")) {
+            headers.push(("Cookie", known));
+        }
         // Pages are asked for as they are: there is nothing here to unpack them with.
         if !has("accept-encoding") {
             headers.push(("Accept-Encoding", "identity"));
@@ -409,6 +425,9 @@ impl Fetch {
         machine: &mut dyn Machine,
         response: Response,
     ) -> Result<Progress, Error> {
+        if let Some(cookies) = &self.cookies {
+            cookies.take(&self.url, &response.headers, machine.time());
+        }
         let to = response
             .headers
             .iter()
@@ -506,5 +525,7 @@ fn pump(talk: &mut Talk, machine: &mut dyn Machine) -> Result<Option<Response>, 
     Ok(None)
 }
 
+#[cfg(test)]
+mod cookies_tests;
 #[cfg(test)]
 mod tests;

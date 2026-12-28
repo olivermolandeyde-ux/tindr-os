@@ -23,7 +23,7 @@ use zelqa_browser::web::sheet::{Beside, Sheets};
 use zelqa_browser::web::style::{Styled, Which, looked_at, styled};
 use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
 use zelqa_gfx::TextFace;
-use zelqa_page::{Answer, Ask, Scripts, Stands, Wish};
+use zelqa_page::{Answer, Ask, Keeper, Scripts, Stands, Wish};
 
 pub mod probe;
 
@@ -304,7 +304,12 @@ impl Page {
 
     /// As [`new`](Self::new), with the page's scripts run: `now` is in milliseconds since
     /// 1970. One without any is as it would be.
-    pub(crate) fn live(content: &str, address: &str, now: f64) -> Self {
+    pub(crate) fn live(
+        content: &str,
+        address: &str,
+        now: f64,
+        keeper: Option<Rc<dyn Keeper>>,
+    ) -> Self {
         let has = |tag: &str| {
             let mut left = content;
             while let Some(at) = left.find('<') {
@@ -322,7 +327,9 @@ impl Page {
         if !address.starts_with("http") || !has("script") {
             return Self::new(content, address);
         }
-        let Some(mut scripts) = Scripts::new(content, address, now, (1000.0, 700.0)) else {
+        let Some(mut scripts) =
+            Scripts::remembering(content, address, now, (1000.0, 700.0), keeper)
+        else {
             return Self::new(content, address);
         };
         let mut page = Self::new("", address);
@@ -909,6 +916,10 @@ impl Page {
             Rc::new(sheets)
         });
         made.clone()
+    }
+
+    pub(crate) fn address(&self) -> &str {
+        &self.address
     }
 
     pub(crate) fn is(&self, content: &str, address: &str) -> bool {

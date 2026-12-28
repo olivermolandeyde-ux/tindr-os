@@ -4,6 +4,7 @@
 
 use crate::canvas::Picture;
 use crate::image;
+use crate::keep::Kept;
 use crate::shell::Shell;
 use crate::tree::prop;
 use crate::tree::{Kind, Tree};
@@ -14,7 +15,10 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use varde_wasm::{Host, Memory, Trap, Value};
+use zelqa_fetch::Url;
+use zelqa_fetch::cookies::{Asker, Cookies, With};
 use zelqa_page::Answer as WebCame;
+use zelqa_page::Known;
 
 /// The answer of a host function that can fail, as the contract numbers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +47,8 @@ pub struct WebRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// What goes along of what sites have had remembered, and where new such goes.
+    pub cookies: Option<Cookies>,
 }
 
 /// What came back, after any redirects.
@@ -300,6 +306,10 @@ pub(crate) struct HostState {
     pub(crate) renewed: bool,
     pub(crate) renew_at: i64,
     clock_from: core::cell::Cell<Option<f64>>,
+    /// What sites have remembered here.
+    kept: Kept,
+    /// Where a page has just led its reader, and which page that was.
+    pub(crate) led: Option<(String, String)>,
 }
 
 impl core::fmt::Debug for HostState {
@@ -357,6 +367,7 @@ fn web_request(text: &str) -> Option<WebRequest> {
         url: url.into(),
         headers,
         body: body.as_bytes().to_vec(),
+        cookies: None,
     })
 }
 
@@ -405,6 +416,8 @@ impl HostState {
             renewed: false,
             renew_at: 0,
             clock_from: core::cell::Cell::new(None),
+            kept: Kept::new(home),
+            led: None,
         };
         for right in uses {
             let handle = match right {
@@ -458,6 +471,7 @@ impl HostState {
             if let Some((_, Handle::File(path))) = handle {
                 let path = path.clone();
                 let _ = self.system.write(&path, b"");
+                self.kept.touched(&path, self.system.as_mut());
             }
         }
         self.emptied.retain(|&e| e != number);
@@ -587,15 +601,18 @@ impl HostState {
                 at += 1;
             }
         }
-        for (page, _) in &self.styling {
+        let styling: Vec<_> = self.styling.iter().map(|s| s.0.clone()).collect();
+        for page in &styling {
             while self.sheets.len() < MAX_SHEETS
                 && let Some((which, url)) = page.wants()
             {
+                let cookies = self.known(page, Known::Site);
                 let request = WebRequest {
                     method: "GET".into(),
                     url,
                     headers: vec![("Accept".into(), "text/css,*/*;q=0.1".into())],
                     body: Vec::new(),
+                    cookies,
                 };
                 match self.system.fetch(request) {
                     Some(number) => {
@@ -617,11 +634,13 @@ impl HostState {
             while self.sheets.len() < MAX_SHEETS
                 && let Some((name, url)) = page.wants_font()
             {
+                let cookies = self.known(page, Known::Site);
                 let request = WebRequest {
                     method: "GET".into(),
                     url,
                     headers: vec![("Accept".into(), "font/woff2,font/*;q=0.9,*/*;q=0.1".into())],
                     body: Vec::new(),
+                    cookies,
                 };
                 match self.system.fetch(request) {
                     Some(number) => {
@@ -639,11 +658,13 @@ impl HostState {
             while self.sheets.len() < MAX_SHEETS
                 && let Some(ask) = page.wants_answer()
             {
+                let cookies = self.known(page, ask.known);
                 let request = WebRequest {
                     method: ask.method,
                     url: ask.url,
                     headers: ask.headers,
                     body: ask.body,
+                    cookies,
                 };
                 match self.system.fetch(request) {
                     Some(number) => {
@@ -668,11 +689,13 @@ impl HostState {
                     self.put_on(page.clone(), came, &shown);
                     continue;
                 };
+                let cookies = self.known(page, Known::Site);
                 let request = WebRequest {
                     method: "GET".into(),
                     url,
                     headers: vec![("Accept".into(), "image/png,image/jpeg,*/*;q=0.1".into())],
                     body: Vec::new(),
+                    cookies,
                 };
                 match self.system.fetch(request) {
                     Some(number) => {
@@ -698,7 +721,10 @@ impl HostState {
                     let answer = came.ok().filter(|a| a.status != 0).map(|a| WebCame {
                         status: a.status,
                         url: a.url,
-                        headers: a.headers,
+                        // What the server wants remembered is not for scripts to see.
+                        headers: (a.headers.into_iter())
+                            .filter(|h| !h.0.eq_ignore_ascii_case("set-cookie"))
+                            .collect(),
                         body: a.body,
                     });
                     let now = self.now_ms();
@@ -793,8 +819,27 @@ impl HostState {
         }
     }
 
+    /// What goes along when a page brings in a part of itself.
+    fn known(&mut self, page: &crate::web::Page, how: Known) -> Option<Cookies> {
+        let from = Url::parse(page.address())?;
+        let how = match how {
+            Known::Nowhere => With::None,
+            Known::Here => With::Own,
+            Known::Site => With::Site,
+        };
+        let system = self.system.as_mut();
+        Some(self.kept.cookies(Asker::Page(from, how), system))
+    }
+
+    /// What goes along when the reader goes to a page, led there by another or not.
+    fn led_by(&mut self, from: Option<Url>) -> Option<Cookies> {
+        let system = self.system.as_mut();
+        Some(self.kept.cookies(Asker::Reader(from), system))
+    }
+
     /// Answers the operations whose fetches have ended.
     fn hear_from_the_web(&mut self) {
+        self.kept.save(self.system.as_mut());
         self.style_pages();
         self.run_scripts();
         let mut at = 0;
@@ -819,11 +864,13 @@ impl HostState {
                         && answer.status == 200
                         && answer.header("content-type").contains("html")
                         && let Some(url) = crate::web::sends_on(&text, &answer.url)
+                        && let cookies = self.led_by(Url::parse(&answer.url))
                         && let Some(next) = self.system.fetch(WebRequest {
                             method: "GET".into(),
                             url,
                             headers: Vec::new(),
                             body: Vec::new(),
+                            cookies,
                         })
                     {
                         self.fetching.insert(at, (op, next, sent_on + 1));
@@ -902,6 +949,10 @@ impl HostState {
         let Some(request) = request else {
             return self.answer(Err(Status::BadArgument));
         };
+        // Only a page that leads to it is told of: what the reader writes comes from none.
+        let led = self.led.take().filter(|l| l.0 == request.url);
+        let cookies = self.led_by(led.and_then(|l| Url::parse(&l.1)));
+        let request = WebRequest { cookies, ..request };
         let number = match self.fetching.len() < MAX_FETCHES {
             true => self.system.fetch(request),
             false => None,
@@ -1038,7 +1089,9 @@ impl HostState {
             let page = match before.filter(|p| p.is(&node.text, &node.address)) {
                 Some(page) => page,
                 None => {
-                    let page = Rc::new(crate::web::Page::live(&node.text, &node.address, now));
+                    let keeper = self.kept.keeper(&node.address, self.system.as_mut());
+                    let page = crate::web::Page::live(&node.text, &node.address, now, keeper);
+                    let page = Rc::new(page);
                     self.new_pages.push((node.id, page.title()));
                     if page.is_waiting() {
                         let until = self.system.monotonic_ns() + STYLE_NS;
@@ -1193,6 +1246,7 @@ impl HostState {
             }
             _ => {
                 let gone = self.system.remove(&path).map(|()| 0);
+                self.kept.touched(&path, self.system.as_mut());
                 self.answer(gone)
             }
         }
@@ -1381,6 +1435,7 @@ impl HostState {
                     data[from..end].copy_from_slice(&new);
                     self.system.write(path, &data)
                 });
+                self.kept.touched(path, self.system.as_mut());
                 // Written or not, what is on the machine now is what the file holds.
                 self.emptied.retain(|&e| e != handle);
                 self.answer(written.map(|()| new.len() as i64))
@@ -1436,6 +1491,7 @@ impl Host for HostState {
                     url,
                     headers: Vec::new(),
                     body: Vec::new(),
+                    cookies: None,
                 }))
             }
             ("net_send", Handle::Net) => {

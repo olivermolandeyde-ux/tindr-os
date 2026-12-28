@@ -604,7 +604,7 @@
   }
   hide(Response.prototype, Body);
   const asked = new Map();
-  const ask = (method, to, headers, body, done) => { const id = N.ask(method, to, [...headers].flat(), body || new Uint8Array(0)); asked.set(id, done); return id; };
+  const ask = (method, to, headers, body, done, known = 'same-origin') => { const id = N.ask(method, to, [...headers].flat(), body || new Uint8Array(0), known); asked.set(id, done); return id; };
   H.answer = (id, status, to, headers, body) => {
     const done = asked.get(id), all = [];
     asked.delete(id);
@@ -628,7 +628,7 @@
     const id = ask(r.method, r.url, r.headers, r[state].body, (status, to, headers, body) => {
       if (!status) return failed();
       yes(Object.assign(new Response(/^(204|205|304)$/.test(status) ? null : body, { status, headers }), { url: to, type: 'basic', redirected: to !== r.url }));
-    });
+    }, r.credentials);
     s.addEventListener('abort', () => { if (asked.delete(id)) no(s.reason); });
   });
   class XMLHttpRequestEventTarget extends EventTarget { }
@@ -666,7 +666,7 @@
       if (type && !this.#headers.has('content-type')) this.#headers.set('content-type', type);
       this.#tell('loadstart');
       if (own) setTimeout(() => this.#end(200, to, ...own));
-      else this.#id = ask(method, to, this.#headers, b, (...got) => this.#end(...got));
+      else this.#id = ask(method, to, this.#headers, b, (...got) => this.#end(...got), this.withCredentials ? 'include' : 'same-origin');
     }
     abort() {
       if (!this.#id || !asked.delete(this.#id)) return;

@@ -21,6 +21,29 @@ pub struct Ask {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    pub known: Known,
+}
+
+/// Where the server that is asked may be told who asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Known {
+    Nowhere,
+    /// Where the page itself is from.
+    #[default]
+    Here,
+    /// On all of the page's site.
+    Site,
+}
+
+/// What is remembered for a page from one visit to the next.
+pub trait Keeper {
+    /// The cookies its scripts may see at `now`, in milliseconds since 1970.
+    fn cookies(&self, now: f64) -> String;
+    fn take_cookie(&self, said: &str, now: f64);
+    /// What scripts have stored: what `lasts`, or what ends with the program.
+    fn stored(&self, lasts: bool) -> Vec<(String, String)>;
+    /// Stores something, or takes it away; whether there was room.
+    fn store(&self, lasts: bool, key: &str, value: Option<&str>) -> bool;
 }
 
 /// Where a box stands on the page, in CSS pixels.
@@ -109,6 +132,7 @@ pub struct Page {
     pub said: VecDeque<(String, String)>,
     /// Lays out a page, or a part of one, at once: where all in it stands.
     pub measure: Option<Rc<dyn Measure>>,
+    pub keeper: Option<Rc<dyn Keeper>>,
     /// Where all stood when the page was laid out for a script that asked, for which
     /// version, and how often that has been done since the app did it.
     pub full: BTreeMap<Id, Place>,
@@ -184,6 +208,7 @@ impl Page {
             wishes: Vec::new(),
             said: VecDeque::new(),
             measure: None,
+            keeper: None,
             full: BTreeMap::new(),
             full_at: 0,
             fulls: 0,

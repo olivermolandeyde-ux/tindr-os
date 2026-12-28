@@ -101,7 +101,8 @@ impl Web {
             request.body,
             roots,
         )
-        .ok()?;
+        .ok()?
+        .knowing(request.cookies);
         self.last += 1;
         self.under_way.push((self.last, fetch));
         Some(self.last)

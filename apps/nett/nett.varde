@@ -105,6 +105,11 @@ fn knappenavn(navn: String, tom: Bool) -> String {
     return navn
 }
 
+fn glemknapp(glemt: Bool) -> String {
+    if glemt { return "Logget ut overalt" }
+    return "Logg ut av alle nettsider"
+}
+
 /// How many pages visited are remembered.
 const HUSKET = 8
 
@@ -123,6 +128,8 @@ app Nettleser {
     @tilstand var henter = false
     /// Shortcuts are being taken away: pressing one removes it.
     @tilstand var rydder = false
+    /// Sites have just been made to forget who is reading.
+    @tilstand var glemt = false
     @tilstand var merker: [Merke] = []
     @tilstand var sist: [Merke] = []
 
@@ -198,6 +205,12 @@ app Nettleser {
         await lagre("merker", skrevet(merker))
     }
 
+    /// Has all sites forget who is reading. The system empties the rest when this file is.
+    async fn glem() {
+        await lagre("kapsler", "")
+        glemt = true
+    }
+
     async fn tøm() {
         sist = []
         await lagre("sist", "")
@@ -205,6 +218,7 @@ app Nettleser {
 
     async fn start() {
         rydder = false
+        glemt = false
         her = ""
         adresse = ""
         tittel = ""
@@ -395,6 +409,7 @@ app Nettleser {
                             if !merker.erTom {
                                 Knapp(ryddeknapp(rydder)) { rydder = !rydder }.stil(.dempet)
                             }
+                            Knapp(glemknapp(glemt)) { await glem() }.stil(.dempet)
                             Tekst(søkemerknad(merker)).stil(.dempet)
                         }
                     }
