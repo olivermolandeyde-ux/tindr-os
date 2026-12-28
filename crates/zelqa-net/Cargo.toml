@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "zelqa-net"
-description = "Defensive TCP/IP stack: Ethernet, ARP, IPv4/IPv6, UDP, TCP, DHCP, DNS, HTTP and TLS 1.3 (no_std)."
+description = "Defensive TCP/IP stack: Ethernet, ARP, IPv4/IPv6, UDP, TCP, DHCP, DNS, HTTP and TLS (no_std)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -22,7 +22,7 @@ aes-gcm = { version = "0.10", default-features = false, features = ["alloc", "ae
 
 [dev-dependencies]
 # Host-only loopback server for the TLS interop test (D107).
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [lints]
 workspace = true

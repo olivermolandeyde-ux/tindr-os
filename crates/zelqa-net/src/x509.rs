@@ -114,7 +114,7 @@ pub(crate) enum SigAlg {
     RsaSha256,
     RsaSha384,
     RsaSha512,
-    /// RSA with PSS, which TLS 1.3 uses in the handshake.
+    /// RSA with PSS, which TLS uses in the handshake.
     PssSha256,
     PssSha384,
     PssSha512,

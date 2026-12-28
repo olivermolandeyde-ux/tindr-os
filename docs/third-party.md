@@ -47,7 +47,7 @@ Varde's `secrets/` directory was never cloned or read.
 
 ## Reviewed cryptography linked into `crates/zelqa-net` (D107), `crates/zelqa-package` (M14) and `crates/zelqa-update` (M15)
 
-Used by the M13 TLS 1.3 client (`crates/zelqa-net/src/tls.rs`) and the `net-tls` test program, and
+Used by the TLS client (1.3 and 1.2) (`crates/zelqa-net/src/tls.rs`) and the `net-tls` test program, and
 by the M14 package format for SHA-256 and Ed25519 signature verification
 (`crates/zelqa-package`, D108). `crates/zelqa-wpa` (Wi-Fi, WPA2) uses `pbkdf2`, `hmac`, `sha1`,
 `aes` and `aes-kw`. No cryptography is implemented by ZELQA itself. Versions are

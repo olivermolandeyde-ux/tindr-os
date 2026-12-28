@@ -3331,3 +3331,19 @@ som adresse, og lister (`<select>`) i en ramme går til neste valg når de trykk
 innlogginger trenger det. 651 av 813 deltester i de offisielle prøvene består. Resten er mest i
 hvilken rekkefølge feil meldes. Rettet samtidig: en lytter som ble lagt til mens en hendelse ble
 meldt, hørte den samme hendelsen.
+
+## 2026-12-28 (natt til 29.) – Nett: faner, stopp, raskere henting og TLS 1.2
+**Faner.** Ctrl+T, Ctrl+W og Ctrl+PgUp/PgDn, eller pluss og kryss. Raden vises først når det er
+to faner. Åtte sider man har gått fra, blir liggende hele i minnet med skript, felt og rulling, så
+faner og «tilbake» er øyeblikkelige. Lenker med `target=_blank` og `window.open` etter et trykk
+gir en ny fane. **Stopp** (knapp og Esc) mens en side hentes, og man kan be om noe annet uten å
+vente. **«Logg ut av alle nettsider»** spør først. Lista av valg på en side er lys som siden.
+Det man skriver på startsiden, går rett i søkefeltet.
+**Henting:** forbindelser brukes om igjen (før: en ny kryptert forbindelse for hver fil), navn
+huskes i ett minutt, og svar kan være pakket med gzip, deflate og Brotli. Svar kan være 24 MB
+(før 8), og 48 MB utpakket. **TLS 1.2** for tjenere uten 1.3, prøvd mot rustls og for hånd mot
+OpenSSL 3.0. Nye nøkler midt i en 1.3-forbindelse (KeyUpdate) følges nå; før brøt den.
+**Lagring:** det nettsteder lagrer, prøves på nytt når disken er full; før gikk det tapt.
+Nettsteder som har vært lengst borte, må vike først.
+**Svakheter:** den lagrede delen er høyst 1 MB for hvert nettsted og 1,5 MB til sammen, fordi
+hele hjemmemappa er 4 MB. Faner i bakgrunnen står stille til de vises.

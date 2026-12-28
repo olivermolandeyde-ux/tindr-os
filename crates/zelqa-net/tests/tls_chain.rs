@@ -60,7 +60,7 @@ fn talk(server: Server, host: &str, root: &'static [u8], now: u64) -> Result<Vec
         .map(|&c| CertificateDer::from(c.to_vec()));
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server.key.to_vec()));
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_protocol_versions(&[&rustls::version::TLS13])
+        .with_protocol_versions(&[server.suite.version()])
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.collect(), key)
@@ -128,6 +128,34 @@ fn a_chain_to_a_known_root_is_believed() {
     // Elliptic curves, a name that matches a wildcard, and the other cipher.
     let answer = talk(ec(), "www.kjede.test", der!("ec-root"), NOW);
     assert_eq!(answer.as_deref(), Ok(b"pong".as_slice()));
+}
+
+#[test]
+fn a_server_with_nothing_newer_than_1_2_is_talked_to() {
+    let rsa_suites = [
+        cipher_suite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+        cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    ];
+    for suite in rsa_suites {
+        let server = Server { suite, ..rsa() };
+        let answer = talk(server, "kjede.test", der!("rsa-root"), NOW);
+        assert_eq!(answer.as_deref(), Ok(b"pong".as_slice()), "{suite:?}");
+        // It is believed no more easily.
+        let server = Server { suite, ..rsa() };
+        let answer = talk(server, "annet.test", der!("rsa-root"), NOW);
+        assert_eq!(answer.unwrap_err(), TlsError::HostnameMismatch);
+        let server = Server { suite, ..rsa() };
+        let answer = talk(server, "kjede.test", der!("ec-root"), NOW);
+        assert_eq!(answer.unwrap_err(), TlsError::UnknownIssuer);
+    }
+    for suite in [
+        cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+        cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    ] {
+        let server = Server { suite, ..ec() };
+        let answer = talk(server, "www.kjede.test", der!("ec-root"), NOW);
+        assert_eq!(answer.as_deref(), Ok(b"pong".as_slice()), "{suite:?}");
+    }
 }
 
 #[test]

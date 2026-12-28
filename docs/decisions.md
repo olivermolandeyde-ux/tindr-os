@@ -2884,3 +2884,24 @@ Alternativer: (a) la rammer fra samme nettsted lese i hverandre, som standarden 
 meldinger mellom sider. Valgt (b) nå: hver side har sin egen skriptmotor med eget minne, og en
 feil i en ramme kan aldri nå siden rundt. Ulempe: noen eldre sider som skriver i sine egne
 rammer, virker ikke. Tas opp igjen hvis vanlige nettsteder trenger det.
+
+## 2026-12-28: Nett snakker også TLS 1.2, men bare den trygge delen
+Alternativer: (a) bare 1.3, (b) alt av 1.2, (c) 1.2 med nye nøkler for hver forbindelse (ECDHE) og
+AES-128-GCM eller ChaCha20. Valgt (c): målet er alle nettsider, og en del tjenere har ikke 1.3.
+De gamle måtene (RSA-nøkkelbytte, CBC, SHA-1) er utelatt, for de er knekt eller skjøre. En tjener
+som har 1.3 og blir lurt til å si noe annet, oppdages.
+Endrede prøver: `tls_client_hello_layout` krever nå de fire nye metodene og begge versjoner, og
+`tls_malformed_records_are_rejected` bruker 3.0 som ukjent versjon, for 1.0 på den aller første
+pakken er lov i RFC 5246.
+
+## 2026-12-28: Sider man går fra, sover hele
+Alternativer: (a) hente på nytt ved «tilbake», (b) huske bare teksten, (c) holde de åtte siste
+sidene hele. Valgt (c), med høyst 48 MB bilder til sammen. Prøven
+`a_page_that_does_not_come_is_said_and_takes_nothing_from_the_history` går nå så langt tilbake at
+siden må hentes, og `what_a_form_posts_never_goes_with_an_address_one_types` venter at skjemaet
+sendes én gang, siden man ikke lenger må vente på en treg side først.
+
+## 2026-12-28: Hva nettsteder får lagre på disken
+Hjemmemappa er 4 MB og deles med brukerens egne filer. Hvert nettsted får høyst 1 MB på disken
+og alle til sammen 1,5 MB; de som ikke har skrevet på lengst, går først. I minnet er grensen 5 MB
+som i andre nettlesere.

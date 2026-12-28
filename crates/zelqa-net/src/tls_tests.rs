@@ -53,7 +53,7 @@ fn tls_client_hello_layout() {
     let mut pos = 35 + sid_len;
     let suites_len = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
     pos += 2;
-    assert_eq!(suites_len, 4);
+    assert_eq!(suites_len, 12);
     assert_eq!(
         u16::from_be_bytes([body[pos], body[pos + 1]]),
         tls::CIPHER_CHACHA20_POLY1305_SHA256
@@ -62,6 +62,12 @@ fn tls_client_hello_layout() {
         u16::from_be_bytes([body[pos + 2], body[pos + 3]]),
         tls::CIPHER_AES_128_GCM_SHA256
     );
+    // Then those of 1.2, all with keys agreed anew and records sealed as one.
+    let older: Vec<u16> = (4..suites_len)
+        .step_by(2)
+        .map(|n| u16::from_be_bytes([body[pos + n], body[pos + n + 1]]))
+        .collect();
+    assert_eq!(older, [0xcca9, 0xcca8, 0xc02b, 0xc02f]);
     pos += suites_len;
     assert_eq!(body[pos], 1);
     assert_eq!(body[pos + 1], 0);
@@ -73,8 +79,9 @@ fn tls_client_hello_layout() {
     // SNI carries the server name.
     let sni = ext(exts, 0x0000).unwrap();
     assert_eq!(sni, b"\x00\x0d\x00\x00\x0azelqa.test");
-    // TLS 1.3 only.
-    assert_eq!(ext(exts, 0x002b).unwrap(), &[0x02, 0x03, 0x04]);
+    // TLS 1.3 first, and 1.2, with the whole handshake bound to its secret.
+    assert_eq!(ext(exts, 0x002b).unwrap(), &[0x04, 0x03, 0x04, 0x03, 0x03]);
+    assert_eq!(ext(exts, 0x0017).unwrap(), &[] as &[u8]);
     // x25519 and secp256r1, with a key share in each.
     assert_eq!(
         ext(exts, 0x000a).unwrap(),
@@ -157,9 +164,13 @@ fn tls_malformed_records_are_rejected() {
     let mut c = new_client("zelqa.test", b"e1").unwrap();
     let _ = c.take_out();
     assert_eq!(
-        c.feed(&[0x16, 0x03, 0x01, 0x00, 0x01, 0x00]).unwrap_err(),
+        c.feed(&[0x16, 0x03, 0x00, 0x00, 0x01, 0x00]).unwrap_err(),
         TlsError::BadRecord
     );
+    // Some servers say 1.0 on their first record, as RFC 5246 lets them; nothing more
+    // follows from it, and never after that.
+    let mut c = new_client("zelqa.test", b"e1").unwrap();
+    assert_eq!(c.feed(&[0x16, 0x03, 0x01, 0x00, 0x01, 0x00]), Ok(()));
     // Truncated record waits for more bytes without an error.
     let mut c = new_client("zelqa.test", b"e2").unwrap();
     let _ = c.take_out();

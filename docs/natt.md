@@ -242,3 +242,10 @@ kommandokøen, så vi kan snakke tilbake.
   høyere enn referansen fra 20. desember (43 MB mot 31 MB; grensen er 150 MB). Se
   `docs/decisions.md`: skal referansen heves, eller skal minnet ned først?
 - **Minne:** det kjørende systemet brukte 93–95 MB; stresstesten feiler nå ved 150 MB.
+
+# Natt til 29. desember
+
+- Nett: faner, stoppknapp, spørsmål før utlogging, øyeblikkelig tilbake.
+- Raskere henting: forbindelser brukes om igjen, og sider hentes pakket.
+- TLS 1.2 for eldre tjenere.
+- Det nettsteder lagrer, går ikke tapt når disken er full.

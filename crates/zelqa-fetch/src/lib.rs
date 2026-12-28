@@ -100,9 +100,11 @@ impl Error {
     pub fn said(&self) -> String {
         // The number tells what the server would not have.
         match self {
-            Error::Tls(TlsError::PeerAlert(70)) => "tjeneren har ikke TLS 1.3, som er det ZELQA \
-                                                    kan (varsel 70)"
-                .to_string(),
+            Error::Tls(TlsError::PeerAlert(70)) => {
+                "tjeneren har ikke TLS 1.2 eller nyere, og er ikke \
+                                                    trygg å snakke med (varsel 70)"
+                    .to_string()
+            }
             Error::Tls(TlsError::PeerAlert(n)) => {
                 alloc::format!("tjeneren avslo den sikre forbindelsen (TLS, varsel {n})")
             }

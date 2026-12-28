@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TLS 1.3 client protocol logic (RFC 8446).
+//! TLS client protocol logic: 1.3 (RFC 8446), and 1.2 for servers with nothing newer
+//! (in `older`).
 //!
 //! Sans-I/O client: the caller feeds received TCP bytes and sends the bytes the
 //! client queues. The handshake uses X25519 key exchange, HKDF-SHA256, the
@@ -23,6 +24,8 @@ use hmac::{Hmac, Mac};
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
+
+mod older;
 
 pub use crate::x509::{Anchor, anchor_of};
 use crate::x509::{PublicKey, SigAlg, parse_certificate, verify_chain, verify_signature};
@@ -416,6 +419,16 @@ fn decrypt_record(ks: &mut KeySet, payload: &[u8]) -> Result<(u8, Vec<u8>), TlsE
     Ok((inner_type, plain[..end - 1].to_vec()))
 }
 
+/// The message that says the keys are changed (RFC 8446, 4.6.3).
+const KEY_UPDATE: u8 = 0x18;
+
+/// The secret after `secret` (RFC 8446, 7.2).
+fn next_secret(secret: &[u8; 32]) -> Result<[u8; 32], TlsError> {
+    let mut out = [0u8; 32];
+    expand_label(secret, b"traffic upd", b"", &mut out)?;
+    Ok(out)
+}
+
 fn handshake_message(typ: u8, body: &[u8]) -> Vec<u8> {
     let len = body.len();
     let mut out = Vec::with_capacity(4 + len);
@@ -469,6 +482,8 @@ enum HsExpect {
 enum Stage {
     ServerHello,
     Encrypted(HsExpect),
+    /// The server has 1.2.
+    Older,
     Done,
 }
 
@@ -498,9 +513,15 @@ pub struct Client {
     client_hs: Option<KeySet>,
     server_app: Option<KeySet>,
     client_app: Option<KeySet>,
+    /// What the two above were made from, and the next ones will be.
+    client_secret: [u8; 32],
+    server_secret: [u8; 32],
     server_finished_key: [u8; 32],
     client_finished_key: [u8; 32],
     leaf_key: Option<PublicKey>,
+    /// Of a server with 1.2, and the group its key was in.
+    older: Option<older::Older>,
+    group: u16,
 }
 
 impl core::fmt::Debug for Client {
@@ -587,9 +608,13 @@ impl Client {
             client_hs: None,
             server_app: None,
             client_app: None,
+            client_secret: [0u8; 32],
+            server_secret: [0u8; 32],
             server_finished_key: [0u8; 32],
             client_finished_key: [0u8; 32],
             leaf_key: None,
+            older: None,
+            group: 0,
         };
         client.queue_client_hello()?;
         Ok(client)
@@ -643,7 +668,10 @@ impl Client {
         let mut out = Vec::new();
         for chunk in data.chunks(MAX_RECORD_PLAINTEXT) {
             let ks = self.client_app.as_mut().ok_or(TlsError::Incomplete)?;
-            let record = encrypt_record(ks, 0x17, chunk)?;
+            let record = match self.older {
+                Some(_) => older::seal(ks, 0x17, chunk)?,
+                None => encrypt_record(ks, 0x17, chunk)?,
+            };
             out.extend_from_slice(&record);
         }
         Ok(out)
@@ -655,7 +683,10 @@ impl Client {
             return Err(TlsError::Closed);
         }
         let ks = self.client_app.as_mut().ok_or(TlsError::Incomplete)?;
-        let record = encrypt_record(ks, 0x15, &[1, 0])?;
+        let record = match self.older {
+            Some(_) => older::seal(ks, 0x15, &[1, 0])?,
+            None => encrypt_record(ks, 0x15, &[1, 0])?,
+        };
         self.out.extend_from_slice(&record);
         self.closed = true;
         Ok(())
@@ -668,9 +699,12 @@ impl Client {
         body.extend_from_slice(&self.client_random);
         body.push(self.session_id.len() as u8);
         body.extend_from_slice(&self.session_id);
-        push_u16(&mut body, 4); // cipher suites length (two 2-byte suites)
+        push_u16(&mut body, 2 * (2 + older::SUITES.len()) as u16);
         push_u16(&mut body, CIPHER_CHACHA20_POLY1305_SHA256);
         push_u16(&mut body, CIPHER_AES_128_GCM_SHA256);
+        for suite in older::SUITES {
+            push_u16(&mut body, suite);
+        }
         body.push(1); // compression methods length
         body.push(0);
 
@@ -683,8 +717,9 @@ impl Client {
         push_u16(&mut sni, host.len() as u16);
         sni.extend_from_slice(host);
         push_extension(&mut ext, 0x0000, &sni);
-        // supported_versions: TLS 1.3 only
-        push_extension(&mut ext, 0x002b, &[0x02, 0x03, 0x04]);
+        // supported_versions: TLS 1.3, and 1.2 where there is no other
+        push_extension(&mut ext, 0x002b, &[0x04, 0x03, 0x04, 0x03, 0x03]);
+        older::push_extensions(&mut ext);
         // supported_groups: x25519, secp256r1
         push_extension(&mut ext, 0x000a, &[0x00, 0x04, 0x00, 0x1d, 0x00, 0x17]);
         // signature_algorithms
@@ -737,7 +772,9 @@ impl Client {
             let typ = self.inbuf[0];
             let version = u16::from_be_bytes([self.inbuf[1], self.inbuf[2]]);
             let len = u16::from_be_bytes([self.inbuf[3], self.inbuf[4]]) as usize;
-            if version != 0x0303 {
+            // Before anything is agreed, some say they speak an older one than they do.
+            let early = self.stage == Stage::ServerHello && version == 0x0301;
+            if version != 0x0303 && !early {
                 return Err(TlsError::BadRecord);
             }
             if len > MAX_RECORD_CIPHERTEXT {
@@ -753,6 +790,9 @@ impl Client {
     }
 
     fn process_record(&mut self, typ: u8, payload: &[u8]) -> Result<(), TlsError> {
+        if self.older.is_some() {
+            return self.older_record(typ, payload);
+        }
         match typ {
             // ChangeCipherSpec (middlebox compatibility): must be a single 0x01.
             0x14 => {
@@ -773,7 +813,7 @@ impl Client {
                 }
                 self.hs_buf.extend_from_slice(payload);
                 self.drain_handshake()?;
-                if self.stage != Stage::ServerHello && !self.hs_buf.is_empty() {
+                if matches!(self.stage, Stage::Encrypted(_)) && !self.hs_buf.is_empty() {
                     return Err(TlsError::BadHandshake);
                 }
                 Ok(())
@@ -792,22 +832,17 @@ impl Client {
                     decrypt_record(ks, payload)?
                 };
                 match inner_type {
-                    0x16 => {
-                        match self.stage {
-                            Stage::Done => {
-                                // Post-handshake message (NewSessionTicket): accepted and ignored.
-                                Ok(())
+                    0x16 => match self.stage {
+                        Stage::Done => self.after_handshake(&content),
+                        Stage::Encrypted(_) => {
+                            if self.hs_buf.len() + content.len() > MAX_HANDSHAKE_BYTES {
+                                return Err(TlsError::TooLarge);
                             }
-                            Stage::Encrypted(_) => {
-                                if self.hs_buf.len() + content.len() > MAX_HANDSHAKE_BYTES {
-                                    return Err(TlsError::TooLarge);
-                                }
-                                self.hs_buf.extend_from_slice(&content);
-                                self.drain_handshake()
-                            }
-                            Stage::ServerHello => Err(TlsError::BadRecord),
+                            self.hs_buf.extend_from_slice(&content);
+                            self.drain_handshake()
                         }
-                    }
+                        Stage::ServerHello | Stage::Older => Err(TlsError::BadRecord),
+                    },
                     0x17 => {
                         if self.stage != Stage::Done {
                             return Err(TlsError::BadRecord);
@@ -865,6 +900,7 @@ impl Client {
                     }
                     self.handle_server_hello(body, &raw)?;
                 }
+                Stage::Older => self.older_message(typ, body, &raw)?,
                 Stage::Encrypted(expect) => match expect {
                     HsExpect::EncryptedExtensions => {
                         if typ != 0x08 {
@@ -935,12 +971,25 @@ impl Client {
         if r.u16()? != 0x0303 {
             return Err(TlsError::BadHandshake);
         }
-        r.bytes(32)?; // server random
+        let random = r.bytes(32)?;
+        let random: [u8; 32] = random.try_into().map_err(|_| TlsError::BadHandshake)?;
         let sid = r.vec8()?;
+        let suite = r.u16()?;
+        if older::SUITES.contains(&suite) {
+            if r.u8()? != 0 {
+                return Err(TlsError::BadHandshake);
+            }
+            // They may all be left out.
+            let extensions = if r.done() { &[][..] } else { r.vec16()? };
+            if !r.done() {
+                return Err(TlsError::BadHandshake);
+            }
+            return self.begin_older(&random, suite, extensions, raw);
+        }
         if sid != self.session_id {
             return Err(TlsError::BadHandshake);
         }
-        let suite = match r.u16()? {
+        let suite = match suite {
             CIPHER_CHACHA20_POLY1305_SHA256 => Suite::ChaCha20,
             CIPHER_AES_128_GCM_SHA256 => Suite::Aes128,
             _ => return Err(TlsError::Unsupported),
@@ -1054,20 +1103,63 @@ impl Client {
             }
             chain.push(cert);
         }
+        self.trust_chain(&chain)?;
+        self.transcript.update(raw);
+        Ok(())
+    }
+
+    /// Takes the server's key from its certificates, when those can be believed.
+    fn trust_chain(&mut self, chain: &[&[u8]]) -> Result<(), TlsError> {
+        if chain.len() > MAX_CHAIN || chain.iter().any(|c| c.is_empty()) {
+            return Err(TlsError::BadCertificate);
+        }
         let key = match &self.trust {
             Trust::Root { subject, spki } => {
                 let anchor = Anchor { subject, spki };
-                verify_chain(&chain, core::iter::once(anchor), &self.server_name, None)?
+                verify_chain(chain, core::iter::once(anchor), &self.server_name, None)?
             }
             Trust::Anchors(anchors, now) => verify_chain(
-                &chain,
+                chain,
                 anchors.iter().copied(),
                 &self.server_name,
                 Some(*now),
             )?,
         };
         self.leaf_key = Some(key);
-        self.transcript.update(raw);
+        Ok(())
+    }
+
+    /// What a server says when all is agreed: tickets for another time, which are not
+    /// used, and that it goes on with new keys.
+    fn after_handshake(&mut self, content: &[u8]) -> Result<(), TlsError> {
+        self.hs_buf.extend_from_slice(content);
+        while let [typ, a, b, c, ..] = self.hs_buf[..] {
+            let len = usize::from(a) << 16 | usize::from(b) << 8 | usize::from(c);
+            if len > MAX_HANDSHAKE_BYTES {
+                return Err(TlsError::TooLarge);
+            }
+            if self.hs_buf.len() < 4 + len {
+                break;
+            }
+            let message: Vec<u8> = self.hs_buf.drain(..4 + len).collect();
+            if typ != KEY_UPDATE {
+                continue;
+            }
+            // The keys change between two records, and not inside one.
+            let wants = match message[4..] {
+                [wants @ (0 | 1)] if self.hs_buf.is_empty() => wants == 1,
+                _ => return Err(TlsError::BadHandshake),
+            };
+            self.server_secret = next_secret(&self.server_secret)?;
+            self.server_app = Some(KeySet::from_secret(self.suite, &self.server_secret)?);
+            if wants {
+                let ks = self.client_app.as_mut().ok_or(TlsError::Incomplete)?;
+                let said = encrypt_record(ks, 0x16, &handshake_message(KEY_UPDATE, &[0]))?;
+                self.out.extend_from_slice(&said);
+                self.client_secret = next_secret(&self.client_secret)?;
+                self.client_app = Some(KeySet::from_secret(self.suite, &self.client_secret)?);
+            }
+        }
         Ok(())
     }
 
@@ -1135,6 +1227,7 @@ impl Client {
         let server_secret = derive_secret(&master, b"s ap traffic", &hash_after_server)?;
         self.client_app = Some(KeySet::from_secret(self.suite, &client_secret)?);
         self.server_app = Some(KeySet::from_secret(self.suite, &server_secret)?);
+        (self.client_secret, self.server_secret) = (client_secret, server_secret);
         self.handshake_done = true;
         Ok(())
     }

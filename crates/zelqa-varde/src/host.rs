@@ -1276,7 +1276,8 @@ impl HostState {
                     .iter()
                     .position(|p| p.is(&node.text, &node.address))?;
                 // One gone to anew is made anew.
-                Some(asleep.remove(at)).filter(|_| self.waking)
+                let page = asleep.remove(at);
+                self.waking.then_some(page)
             };
             let page = match page {
                 Some(page) => page,
