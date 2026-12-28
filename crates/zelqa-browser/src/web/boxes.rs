@@ -15,7 +15,8 @@ use super::drawing;
 use super::fields::{self, Control, Fields};
 use super::letters::{Fonts, Lettering};
 use super::look::{
-    Counts, Display, Letters, LineHeight, Look, Piece, Sign, Spaces, Window, family, looked,
+    Counts, Display, EVEN, Hang, INTER, Letters, LineHeight, Look, Piece, SERIF, Sign, Spaces,
+    Window, family, looked,
 };
 use super::pictures::{Pictures, said_wide, source, waits};
 use super::sheet::{Beside, Decl, Holding, Sheets, valid_declarations};
@@ -146,7 +147,7 @@ head, script, style, meta, link, title, template, noembed, noframes, param, sour
 datalist, area, base, dialog:not([open]) { display: none }
 body { margin: 8px }
 li { display: list-item } slot { display: contents }
-table { display: table; border-spacing: 2px; box-sizing: border-box } thead, tbody, tfoot { display: table-row-group }
+table { display: table; border-spacing: 2px; box-sizing: border-box } thead { display: table-header-group } tbody { display: table-row-group } tfoot { display: table-footer-group }
 caption { display: table-caption; text-align: center }
 tr { display: table-row } td, th { display: table-cell; padding: 1px; vertical-align: middle }
 td[valign=top], th[valign=top] { vertical-align: top } td[valign=bottom], th[valign=bottom] { vertical-align: bottom }
@@ -187,14 +188,15 @@ dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-
 [popover]:not(:popover-open) { display: none }
 dialog:modal { position: fixed; top: 0; bottom: 0; overflow: auto; max-width: calc(100% - 6px - 2em);
   max-height: calc(100% - 6px - 2em); z-index: 2147483647; box-shadow: 0 0 0 4000px rgba(0, 0, 0, .1) }
-button { display: inline-block; box-sizing: border-box; padding: 1px 6px; border: 1px solid #767676; border-radius: 3px;
+button { display: inline-block; box-sizing: border-box; padding: 1px 6px; border: 2px outset #767676; border-radius: 3px;
   background: #efefef; color: #000; text-align: center; font-size: 13.333px; line-height: normal }
 summary::before { content: ''; display: inline-block; margin-right: 7px;
   border: 4px solid transparent; border-left: 7px solid; border-right-width: 0 }
 details[open] > summary::before { margin-right: 6px; border: 4px solid transparent; border-top: 7px solid;
   border-bottom-width: 0 }
 [hidden] { display: none }
-input, textarea, select { display: inline-block; border: 1px solid #767676; border-radius: 3px;
+input { border: 2px inset #767676 } textarea, select { border: 1px solid #767676 }
+input, textarea, select { display: inline-block; border-radius: 3px;
   background: #fff; color: #000; font-size: 13.333px; font-weight: normal; text-align: start; text-indent: 0;
   line-height: normal; padding: 1px 2px; overflow: hidden; white-space: nowrap }
 textarea { padding: 2px; white-space: pre-wrap; font-family: monospace }
@@ -306,6 +308,19 @@ impl Maker<'_> {
         }
         if !self.sheets.faces.is_empty() {
             look.own = self.lettering(&look);
+        }
+        let own = look.own.as_ref().and_then(Lettering::tall);
+        look.tall = own.unwrap_or(match look.family {
+            Family::Serif => SERIF,
+            Family::Mono => EVEN,
+            _ => INTER,
+        });
+        if look.hang == Hang::Middle && look.display == Display::Inline {
+            // Its middle is at that of the small letters around it.
+            let (over, under, _) = look.tall();
+            let high = look.line_height();
+            let middle = over + (high - over - under).div_euclid(2) - high / 2;
+            look.raised = parent.raised + super::value::round(parent.px * 0.27) - middle;
         }
         (self.shared(look), more)
     }
@@ -733,7 +748,7 @@ impl Maker<'_> {
                 };
                 if own.width.is_auto() {
                     let letters = match kind {
-                        Control::Line(_) => Some(said("size", 20.0) * 0.675),
+                        Control::Line(_) => Some(said("size", 20.0) * 0.634),
                         // With the room a bar to scroll it by takes.
                         Control::Area => Some(said("cols", 20.0) * 0.6 + 15.0 / px.max(1.0)),
                         _ => None,

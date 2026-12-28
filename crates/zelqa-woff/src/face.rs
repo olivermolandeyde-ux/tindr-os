@@ -46,6 +46,10 @@ impl Face {
         Ok(Face::new(Rc::new(Font::read(file)?), weight, false))
     }
 
+    pub fn tall(&self) -> Option<[f32; 3]> {
+        self.font.tall()
+    }
+
     fn glyph(&self, c: char) -> Option<u16> {
         let own = self.font.glyph(c)?;
         Some(self.swaps.get(&own).copied().unwrap_or(own))

@@ -64,6 +64,27 @@ pub struct Font {
     pairs: Pairs,
     glide: Option<Glide>,
     swaps: Vec<u8>,
+    /// How far its lines go over and under the one the letters stand on, and the room
+    /// between them, in its units.
+    tall: [i16; 3],
+}
+
+/// What the font says of its lines: where it has a flag for it, that of `OS/2`.
+fn tall(tables: &Tables) -> [i16; 3] {
+    let three = |table: Data<'_>, at: usize| {
+        let one = |n: usize| table.u16(at + 2 * n).ok().map(|v| v as i16);
+        Some([one(0)?, one(1)?.saturating_neg(), one(2)?.max(0)])
+    };
+    let own = tables.need(b"OS/2").ok();
+    let typed = own.and_then(|t| three(t, 68));
+    let flagged = tables.need(b"OS/2").and_then(|t| t.u16(62));
+    let plain = tables.need(b"hhea").ok().and_then(|t| three(t, 4));
+    match (typed, plain) {
+        (Some(typed), _) if flagged.is_ok_and(|f| f & 1 << 7 != 0) => typed,
+        (_, Some(plain)) if plain[0] != 0 || plain[1] != 0 => plain,
+        (Some(typed), _) => typed,
+        _ => [0; 3],
+    }
 }
 
 impl Font {
@@ -95,7 +116,15 @@ impl Font {
             pairs: Pairs::read(tables.get(b"GPOS"), tables.get(b"kern")),
             glide,
             swaps: tables.get(b"GSUB").map_or(Vec::new(), <[u8]>::to_vec),
+            tall: tall(&tables),
         })
+    }
+
+    /// How far a line of its letters goes over and under where they stand, and the room it
+    /// wants to the next, as parts of their size. `None` when it does not say.
+    pub fn tall(&self) -> Option<[f32; 3]> {
+        let all = self.tall.map(|v| f32::from(v) / f32::from(self.units));
+        (all[0] + all[1] > 0.1 && all[0] < 4.0 && all[1] < 4.0).then_some(all)
     }
 
     pub fn units(&self) -> u16 {

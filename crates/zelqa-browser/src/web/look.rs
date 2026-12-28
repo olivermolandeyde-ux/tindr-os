@@ -207,6 +207,11 @@ pub enum LineHeight {
     Px(f32),
 }
 
+/// How far the lines of the system's fonts go over and under, and the room between them.
+pub(super) const INTER: [f32; 3] = [0.969, 0.241, 0.0];
+pub(super) const SERIF: [f32; 3] = [1.036, 0.335, 0.0];
+pub(super) const EVEN: [f32; 3] = [1.02, 0.3, 0.0];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sign {
     None,
@@ -438,6 +443,8 @@ pub struct Look {
     pub content: Option<Vec<Piece>>,
     pub counts: Vec<(Counts, String, i32)>,
     pub names: Rc<Names>,
+    /// Of its letters: see [`tall`](Look::tall).
+    pub tall: [f32; 3],
     /// What the page has said of names themselves.
     pub registered: Rc<super::sheet::Registered>,
 }
@@ -575,6 +582,7 @@ impl Look {
             content: None,
             counts: Vec::new(),
             names: Rc::new(Names::new()),
+            tall: INTER,
             registered: Rc::default(),
         }
     }
@@ -637,6 +645,7 @@ impl Look {
             word_shades: self.word_shades.clone(),
             indent: self.indent.clone(),
             names: self.names.clone(),
+            tall: self.tall,
             registered: self.registered.clone(),
             ..Look::first()
         }
@@ -655,6 +664,14 @@ impl Look {
     /// boxes on a line should be gone.
     pub fn vanishes(&self) -> bool {
         self.px < 0.5
+    }
+
+    /// How far a line of its letters goes over and under where they stand, in whole pixels
+    /// each, and the room it wants to the next.
+    pub fn tall(&self) -> (i32, i32, i32) {
+        let [over, under, between] = self.tall;
+        let px = self.px.min(1000.0);
+        (round(px * over), round(px * under), round(px * between))
     }
 
     /// The size to the 256th of a pixel, or 0 where it is a whole number of them.
@@ -676,7 +693,10 @@ impl Look {
     /// The same, before it is made whole pixels.
     pub fn line_exact(&self) -> f32 {
         let high = match self.line {
-            LineHeight::Normal => self.px * 1.21,
+            LineHeight::Normal => {
+                let (over, under, between) = self.tall();
+                (over + under + between) as f32
+            }
             LineHeight::Times(n) => self.px * n,
             LineHeight::Px(px) => px,
         };
@@ -1799,7 +1819,7 @@ fn unquoted(text: &str) -> String {
         } else {
             chars.next_if_eq(&' ');
             // Signs of a font that only the page has would be empty boxes.
-            let sign = char::from_u32(code).filter(|c| !('\u{e000}'..='\u{f8ff}').contains(c));
+            let sign = char::from_u32(code);
             out.extend(sign);
         }
     }
@@ -2300,8 +2320,8 @@ fn set(
                 _ => Hang::Line,
             };
             look.raised = match value {
-                "super" | "text-top" => parent.raised + round(parent.px / 3.0),
-                "sub" => parent.raised - round(parent.px / 6.0),
+                "super" => parent.raised + round(parent.px / 3.0) + 1,
+                "sub" => parent.raised - round(parent.px / 5.0) - 1,
                 _ => match len(value) {
                     Some(l) if !l.is_auto() => parent.raised + l.of(look.line_height()),
                     _ => parent.raised,

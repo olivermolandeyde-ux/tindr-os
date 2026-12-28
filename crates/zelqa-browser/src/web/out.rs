@@ -386,11 +386,19 @@ impl<'a> Painter<'a> {
         if seen.w == 0 || seen.h == 0 {
             return;
         }
+        // The edge a field has by itself is drawn thinner than the room it takes.
+        const PLAIN: [Ink; 2] = [
+            Ink::rgba(0x76, 0x76, 0x76, 255),
+            Ink::rgba(0xc9, 0xc9, 0xc9, 255),
+        ];
+        let is_plain = look.control
+            && look.border == [2; 4]
+            && PLAIN.iter().any(|p| look.border_ink == [*p; 4]);
         let mut paint = Paint::Box {
             rect,
             round,
             fill: ink(look.paper),
-            border: look.border,
+            border: if is_plain { [1; 4] } else { look.border },
             lines: look.border_ink.map(ink),
             strokes: look.strokes,
         };
@@ -947,9 +955,6 @@ impl<'a> Painter<'a> {
     /// The words that lead somewhere, or that name a field.
     fn link(&mut self, at: usize, rect: PxRect, cut: PxRect) {
         let el = self.dom.nodes[at].el;
-        if el.key != 0 {
-            self.layout.places.push((el.key, rect));
-        }
         let action = if el.tag == "label" {
             let named = match self.named {
                 Some((label, named)) if label == at => named,

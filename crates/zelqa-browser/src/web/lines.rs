@@ -16,7 +16,7 @@ use super::ways::{self, Way};
 
 /// How far the letters go over and under their line, and half the room around them.
 fn letters(look: &Look) -> (i32, i32) {
-    let (over, under) = (round(look.px * 0.969), round(look.px * 0.241));
+    let (over, under, _) = look.tall();
     (over, under)
 }
 
@@ -252,6 +252,24 @@ impl<'b> Lines<'b> {
         parts(self.edges.1 - self.edges.0)
     }
 
+    /// Whether what was put on the line last is room between words.
+    fn is_spaced(&self) -> bool {
+        let passes = |p: &&Put<'_>| !matches!(p, Put::Open(..) | Put::Close(_));
+        matches!(self.row.iter().rev().find(passes), Some(Put::Space(_)))
+    }
+
+    /// Room that waits for a word stands where it was written: before what now begins or
+    /// ends. Of more in a row only the first is seen.
+    fn put_space(&mut self) {
+        if self.look.spaces.holds() || !self.is_begun() {
+            return;
+        }
+        if let Some(space) = self.pending.take().filter(|_| !self.is_spaced()) {
+            self.may = Some(self.row.len());
+            self.push(Put::Space(space));
+        }
+    }
+
     pub fn space(&mut self, after: bool, look: &Look) {
         if after {
             if look.spaces.kept() {
@@ -328,8 +346,7 @@ impl<'b> Lines<'b> {
         // A space after words of another kind stands by itself.
         let same =
             matches!(self.row.last(), Some(Put::Word { b: last, .. }) if core::ptr::eq(*last, b));
-        let passes = |p: &&Put<'_>| !matches!(p, Put::Open(..) | Put::Close(_));
-        let spaced = matches!(self.row.iter().rev().find(passes), Some(Put::Space(_)));
+        let spaced = self.is_spaced();
         if spaced && !same && !kept {
             spaces = 0;
         } else if (after || (spaces > 0 && !same && !kept)) && self.is_begun() {
@@ -352,11 +369,11 @@ impl<'b> Lines<'b> {
         let stroke = if word.soft { wide("-", &look) } else { 0 };
         if self.used + gap + word.wide + stroke > self.room() && self.is_begun() {
             if may {
-                // The space, if it stands by itself, stays behind.
-                if matches!(self.row.last(), Some(Put::Space(_))) {
-                    self.row.pop();
-                }
-                self.turn(None, next);
+                // The space, if it stands by itself, stays behind; what was opened after
+                // the last word goes along.
+                let goes = |p: &Put<'_>| matches!(p, Put::Space(_) | Put::Open(..));
+                let from = self.row.iter().rposition(|p| !goes(p)).map_or(0, |n| n + 1);
+                self.turn(Some(from), next);
                 spaces = 0;
             } else if let Some(at) = self.may.take().filter(|&at| at > 0) {
                 self.turn(Some(at), next);
@@ -440,12 +457,15 @@ impl<'b> Lines<'b> {
     /// A box that stands in the line as if it were a word.
     pub fn whole(&mut self, frag: Frag<'b>, margin: [i32; 4], next: Next<'_>) {
         let holds = self.look.spaces.holds();
-        if let Some(space) = self.pending.take().filter(|_| self.is_begun()) {
+        let spaced = self.is_spaced();
+        if let Some(space) = self.pending.take().filter(|_| self.is_begun() && !spaced) {
             self.push(Put::Space(space));
         }
         let wide = parts(frag.w + margin[1] + margin[3]);
         if self.used + wide > self.room() && self.is_begun() && !holds {
-            self.turn(None, next);
+            let goes = |p: &Put<'_>| matches!(p, Put::Space(_) | Put::Open(..));
+            let from = self.row.iter().rposition(|p| !goes(p)).map_or(0, |n| n + 1);
+            self.turn(Some(from), next);
         }
         let mut tries = 0;
         while !self.is_begun()
@@ -468,18 +488,28 @@ impl<'b> Lines<'b> {
     }
 
     pub fn open(&mut self, b: &'b Bx, w: i32) {
-        if self.pending.is_some() && self.is_begun() && !self.look.spaces.holds() {
-            let space = self.pending.take().unwrap_or(0);
-            self.may = Some(self.row.len());
-            self.push(Put::Space(space));
-        }
+        self.put_space();
         let side = edges(&b.look, w)[3] + b.look.margin[3].of(w);
         self.push(Put::Open(b, side));
     }
 
     pub fn close(&mut self, b: &'b Bx, w: i32) {
+        self.put_space();
         let side = edges(&b.look, w)[1] + b.look.margin[1].of(w);
         self.push(Put::Close(side));
+    }
+
+    /// The break at `at` is where the line has come to, with no width.
+    pub fn stand(&mut self, at: usize, look: &Look) {
+        let (over, under) = letters(look);
+        let y = self.y + (look.line_height() - over - under).div_euclid(2);
+        self.marks.push(Mark::Place {
+            at,
+            x: self.next_x(),
+            y,
+            w: 0,
+            h: over + under,
+        });
     }
 
     /// The line is over: by a break of `look`, or because there is no more.
@@ -548,6 +578,18 @@ impl<'b> Lines<'b> {
             }
             up = up.max(over);
             down = down.max(under);
+        }
+        // What is open over the line is as high as its letters, also where it has none.
+        if seen {
+            let opened = row.iter().filter_map(|put| match put {
+                Put::Open(b, _) => Some(*b),
+                _ => None,
+            });
+            for b in opened.chain(self.spans.iter().map(|s| s.0)) {
+                let (over, under) = halves(&b.look);
+                up = up.max(over + b.look.raised);
+                down = down.max(under - b.look.raised);
+            }
         }
         down = down.max(tall - up);
         let base = self.y + up;
@@ -766,7 +808,7 @@ fn back(
     let look = &b.look;
     let (over, under) = letters(look);
     let edges = edges(look, w);
-    let y = base - over - edges[0];
+    let y = base - look.raised - over - edges[0];
     if let Some(at) = b.at {
         out.push(Mark::Place {
             at,

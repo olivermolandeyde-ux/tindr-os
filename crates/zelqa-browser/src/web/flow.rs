@@ -723,7 +723,20 @@ impl Flow {
             && name.y == corner.1
         {
             name.y = 0;
-            frag.above.0 = (name.h - look.border[0]).max(0) / 2;
+            // It takes the room of that line, and does not come after it.
+            let (high, lift) = (name.h, look.border[0].min(name.h));
+            frag.above.0 = (high - look.border[0]).max(0) / 2;
+            frag.inwards(0, -lift);
+            let is_name = |k: &&mut Frag<'_>| {
+                let look = k.look.as_ref();
+                look.is_some_and(|l| l.framed == Framed::Name && l.float.is_none())
+            };
+            if let Some(name) = frag.kids.iter_mut().find(is_name) {
+                name.y = 0;
+            }
+            if said_h.is_none() {
+                frag.h = (frag.h - lift).max(least_h.unwrap_or(0));
+            }
         }
         let open_below = opens(look, 2, room.wide) && said_h.is_none() && least_h.unwrap_or(0) == 0;
         let under = side(&look.margin, 2, room.wide);
@@ -1043,6 +1056,9 @@ impl Flow {
                 lines.space(*after, &kid.look);
             }
             Kind::Break => {
+                if let Some(at) = kid.at {
+                    lines.stand(at, &kid.look);
+                }
                 lines.end(Some(&kid.look));
                 lines.y = lines.y.max(floats.cleared(kid.look.clear) - at.1);
                 lines.set_edges(edge(floats, lines.y, 1));

@@ -29,9 +29,9 @@ impl Tables {
 }
 
 /// The tables that anything here reads.
-const USED: [&[u8; 4]; 14] = [
+const USED: [&[u8; 4]; 15] = [
     b"head", b"hhea", b"hmtx", b"maxp", b"cmap", b"glyf", b"loca", b"CFF ", b"GPOS", b"GSUB",
-    b"kern", b"fvar", b"avar", b"gvar",
+    b"kern", b"fvar", b"avar", b"gvar", b"OS/2",
 ];
 
 pub fn tables(file: &[u8]) -> Result<Tables, Broken> {

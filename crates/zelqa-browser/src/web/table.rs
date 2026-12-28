@@ -377,6 +377,23 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     let mut spanning: Vec<(i32, i32, usize)> = Vec::new();
     for (n, row) in rows.iter().enumerate() {
         spanning.retain(|c| c.2 >= n);
+        // A part of the table is where all its rows are.
+        let part = row.group.filter(|g| g.at.is_some());
+        let same = |r: &Row<'_>| match (r.group, part) {
+            (Some(a), Some(b)) => core::ptr::eq(a, b),
+            _ => false,
+        };
+        if let Some(part) = part.filter(|_| n == 0 || !same(&rows[n - 1])) {
+            let last = rows.iter().rposition(same).unwrap_or(n);
+            kids.push(Frag {
+                x: edge,
+                y: tops[n],
+                w: (x - between - edge).max(0),
+                h: tops[last] + highs[last] - tops[n],
+                at: part.at,
+                ..Frag::default()
+            });
+        }
         for b in [row.group, row.row].into_iter().flatten() {
             let mut look = b.look.clone();
             // The ground of a row goes on under its cells that reach further down, and

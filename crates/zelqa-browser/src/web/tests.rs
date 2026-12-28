@@ -336,6 +336,40 @@ fn what_is_not_css_is_passed_over_and_the_rule_with_it_when_it_is_in_a_selector(
 }
 
 #[test]
+fn lines_are_as_high_as_in_other_browsers() {
+    let high = |css: &str, html: &str| page(css, html).layout.height;
+    // What goes over and under the letters is whole pixels each: 16 and 4.
+    assert_eq!(high("", "x"), 20);
+    // An empty part of a line is as high as its letters, but makes no line by itself.
+    assert_eq!(high("i { font-size: 32px }", "x<i></i>"), 39);
+    assert_eq!(high("i { font-size: 32px }", "<i></i>"), 1, "a page has a height");
+    // And so is one that goes on from the line before.
+    let css = "body { width: 40px } i { line-height: 50px } u { line-height: 10px }";
+    assert_eq!(high(css, "<i>aaaa <u>bbbb</u></i>"), 100);
+    // The room between words is where it is written first, and there is only one.
+    let shown = page("", "<b>a </b> <i> b</i>");
+    let all = words(&shown.layout);
+    assert!(all.contains("a b") && !all.contains("a  b"), "{all:?}");
+    // The name of a box takes the room of its upper line.
+    let css = "fieldset { margin: 0; padding: 0; border: 2px solid } legend, p { height: 10px; margin: 0 }";
+    assert_eq!(
+        high(css, "<fieldset><legend></legend><p></p></fieldset>"),
+        22
+    );
+}
+
+#[test]
+fn icons_that_only_a_font_of_the_page_has_are_written() {
+    let css = "i::before { content: '\\f59c' }";
+    let shown = page(css, "<i></i>");
+    let found = shown.layout.paints.iter().any(|p| match p {
+        Paint::Text { text, .. } => text.contains('\u{f59c}'),
+        _ => false,
+    });
+    assert!(found);
+}
+
+#[test]
 fn numbers_are_reckoned_and_colours_made_from_others() {
     let p = "<p>x</p>";
     let is = |css: &str, want: &str| {
@@ -2762,14 +2796,14 @@ fn pictures_are_as_large_as_they_are_unless_the_page_says_otherwise() {
     assert_eq!(of("", "<img src=a.png width=80>"), [(0, 0, 80, 40)]);
     assert_eq!(
         of("img { height: 10px }", "<img src=a.png>"),
-        [(0, 5, 20, 10)]
+        [(0, 6, 20, 10)]
     );
     assert_eq!(
         of("", "<img src=a.png width=10 height=30>"),
         [(0, 0, 10, 30)]
     );
     let css = "div { width: 20px } img { max-width: 100%; height: auto }";
-    assert_eq!(of(css, "<div><img src=a.png></div>"), [(0, 5, 20, 10)]);
+    assert_eq!(of(css, "<div><img src=a.png></div>"), [(0, 6, 20, 10)]);
     let css = "img { border: 2px solid; padding: 3px }";
     assert_eq!(of(css, "<img src=a.png>"), [(5, 5, 40, 20)]);
     // Side by side in a line, and a block of its own when the page says.
@@ -2836,11 +2870,11 @@ fn pictures_are_stretched_and_seen_through_on_the_paper() {
         |_| None,
     );
     let at = |x: u32, y: u32| px[(y * w + x) as usize] & 0x00ff_ffff;
-    assert_eq!(at(5, 5), 0xff0000);
-    let through = at(35, 5);
+    assert_eq!(at(5, 7), 0xff0000);
+    let through = at(35, 7);
     let (r, b) = (through >> 16 & 255, through & 255);
     assert!((125..=129).contains(&r) && b > 250, "{through:06x}");
-    assert_eq!((at(45, 5), at(5, 15)), (0xffffff, 0xffffff));
+    assert_eq!((at(45, 7), at(5, 17)), (0xffffff, 0xffffff));
 }
 
 #[test]
@@ -2989,7 +3023,7 @@ fn a_picture_made_larger_is_smooth() {
     two.px = vec![0xff00_0000, 0xffff_ffff];
     pictures.take("a.png", Some(two));
     let shown = pictured("", "<img src=a.png width=40 height=10>", &pictures);
-    let (w, h) = (40u32, 10u32);
+    let (w, h) = (40u32, 20u32);
     let mut px = vec![0u32; (w * h) as usize];
     let mut canvas = zelqa_gfx::Canvas::new(&mut px, w, h).expect("a canvas");
     let palette = zelqa_design::Appearance::Light.palette();
@@ -3004,7 +3038,7 @@ fn a_picture_made_larger_is_smooth() {
         whole,
         |_| None,
     );
-    let greys: Vec<u32> = (0..w).map(|x| px[(5 * w + x) as usize] & 255).collect();
+    let greys: Vec<u32> = (0..w).map(|x| px[(10 * w + x) as usize] & 255).collect();
     assert!(greys.windows(2).all(|p| p[0] <= p[1]), "{greys:?}");
     assert_eq!((greys[0], greys[39]), (0, 255));
     assert!(
@@ -3692,7 +3726,7 @@ fn fields_are_boxes_of_their_size_which_the_page_may_style() {
     let body = "<input name=a><br><input name=b style='width:80px;height:30px;background:#0000fe;border:0'>";
     let (shown, px) = typed(body, |_, _| {});
     let rects: Vec<PxRect> = shown.layout.interactive.iter().map(|i| i.rect).collect();
-    assert_eq!((rects[0].w, rects[0].h), (186, 20));
+    assert_eq!((rects[0].w, rects[0].h), (177, 22));
     assert_eq!((rects[1].w, rects[1].h), (84, 32));
     assert!(count(&px, 0x0000fe) > 2200);
 }
@@ -3993,7 +4027,7 @@ fn fields_of_no_size_fill_their_cells_in_a_grid() {
                 <input name=a><input name=b><input name=c style='width:40px'></div>";
     let (shown, _) = typed(body, |_, _| {});
     let wide: Vec<i32> = shown.layout.interactive.iter().map(|i| i.rect.w).collect();
-    assert_eq!(wide, [90, 90, 46]);
+    assert_eq!(wide, [90, 90, 48]);
 }
 
 #[test]

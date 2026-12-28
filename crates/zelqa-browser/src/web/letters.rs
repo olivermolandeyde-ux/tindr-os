@@ -432,6 +432,16 @@ impl Lettering {
         Some(face)
     }
 
+    /// How high its lines are, by the font that is for the space, whether it has one or
+    /// not: see [`Font::tall`](zelqa_woff::Font::tall).
+    pub fn tall(&self) -> Option<[f32; 3]> {
+        if self.0.world.is_some() {
+            return None;
+        }
+        let mut for_space = self.0.parts.iter().filter(|p| p.rule.covers(' '));
+        for_space.find_map(|p| self.0.fonts.get(&p.rule.name())?.tall())
+    }
+
     fn face(&self, c: char) -> Option<Rc<Face>> {
         if let Some(world) = &self.0.world {
             return self.far_face(world, c);
