@@ -425,7 +425,8 @@
 
   const dashed = name => name === 'cssFloat' ? 'float' : name.startsWith('--') ? name
     : name.replace(/[A-Z]/g, c => '-' + c.toLowerCase()).replace(/^(webkit|moz|ms)-/, '-$1-');
-  const readStyle = text => {
+  // `free` is for what stands in a rule that has other names than those of properties.
+  const readStyle = (text, free = false) => {
     const all = new Map();
     let from = 0, deep = 0, quote = '';
     const take = part => {
@@ -438,6 +439,7 @@
         value = value.replace(/\s*!\s*important$/i, '');
       }
       if (value) {
+        if (!free && !N.isCss(name, value)) return;
         all.delete(name);
         all.set(name, [value, hard]);
       }
@@ -467,7 +469,7 @@
     const s = d[state], text = s.get();
     if (text !== s.text || !s.all) {
       s.text = text;
-      s.all = readStyle(text);
+      s.all = readStyle(text, s.free);
     }
     return s.all;
   };
@@ -484,8 +486,8 @@
     has(t, k) { return k in t || typeof k === 'string' && /^[a-z-]+$/i.test(k); },
   };
   class CSSStyleDeclaration {
-    constructor(get, set) {
-      Object.defineProperty(this, state, { value: { get, set, text: null, all: null } });
+    constructor(get, set, free = false) {
+      Object.defineProperty(this, state, { value: { get, set, free, text: null, all: null } });
       return new Proxy(this, styleProxy);
     }
     get cssText() { return writeStyle(styles(this)); }
@@ -493,19 +495,35 @@
     get length() { return styles(this).size; }
     get parentRule() { return null; }
     item(i) { return [...styles(this).keys()][i] ?? ''; }
-    getPropertyValue(name) { const v = styles(this).get(name.startsWith('--') ? name : name.toLowerCase()); return v ? v[0] : ''; }
+    getPropertyValue(name) {
+      name = String(name);
+      const all = styles(this), plain = name.startsWith('--') ? name : name.toLowerCase(), v = all.get(plain);
+      if (v || name.startsWith('--') || !all.size) return v ? v[0] : '';
+      const own = H.logicalName(plain), mine = H.partsOf(plain);
+      if (own !== plain && all.has(own)) return all.get(own)[0];
+      // Said by a shorter name, the last one that does.
+      let said = '';
+      for (const [k, [value]] of all) if (H.logicalName(k) === own) said = value; else if (k !== plain && H.partsOf(k)?.includes(own)) said = H.partOf(k, value, own);
+      if (said || !mine) return said;
+      const each = mine.map(k => this.getPropertyValue(k));
+      return each.includes('') || !/^(margin|padding|inset|overflow|gap|scroll|place|border-(width|style|color|radius))/.test(plain) ? '' : H.shortest(each);
+    }
     getPropertyPriority(name) { const v = styles(this).get(name); return v ? v[1] : ''; }
     setProperty(name, value, hard = '') {
       const all = styles(this);
       name = name.startsWith('--') ? name : name.toLowerCase();
       value = value === null || value === undefined ? '' : String(value).trim();
       const had = all.get(name);
+      const covered = H.partsOf(name);
       if (!value) {
-        if (!had) return;
-        all.delete(name);
+        const gone = covered ? covered.filter(k => all.delete(k)).length : 0;
+        if (!all.delete(name) && !gone) return;
       } else {
         if (had && had[0] === value && had[1] === (hard || '')) return;
-        all.set(name, [value, hard || '']);
+        if (hard && !/^important$/i.test(hard) || !this[state].free && !N.isCss(name, value)) return;
+        // What a shorter name says comes after what was said of its parts.
+        if (covered) { for (const k of covered) all.delete(k); all.delete(name); }
+        all.set(name, [value, hard ? 'important' : '']);
       }
       const s = this[state];
       s.text = writeStyle(all);

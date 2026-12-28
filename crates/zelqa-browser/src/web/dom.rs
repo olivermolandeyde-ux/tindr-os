@@ -57,6 +57,10 @@ pub struct Dom<'a> {
     /// chosen, and what shows its placeholder. Unset, the page's own words count.
     pub(super) ticked: Option<BTreeSet<usize>>,
     pub(super) unwritten: BTreeSet<usize>,
+    /// The fields nothing is written in.
+    pub(super) empty: BTreeSet<usize>,
+    /// The name of the place in the page that was gone to.
+    pub(super) target: alloc::string::String,
     /// The element that has the keyboard.
     pub(super) focused: Option<usize>,
     /// The innermost element the pointer is over.
@@ -72,6 +76,8 @@ impl<'a> Dom<'a> {
             winners: OnceCell::new(),
             ticked: None,
             unwritten: BTreeSet::new(),
+            empty: BTreeSet::new(),
+            target: alloc::string::String::new(),
             focused: None,
             hovered: None,
         };

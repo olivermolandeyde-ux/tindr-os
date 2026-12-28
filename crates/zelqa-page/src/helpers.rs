@@ -227,6 +227,20 @@ const ALL: &[(&str, u32, Native)] = &[
         let to = vm.to_num(&to)?;
         wish(vm, Wish::Scroll(to.clamp(0.0, 1e7) as i32))
     }),
+    ("isCss", 2, |vm, a| {
+        let (name, value) = (string_arg(vm, a, 0)?, string_arg(vm, a, 1)?);
+        use zelqa_browser::web::grammar::{is_known, is_valid};
+        Ok(Value::Bool(is_known(&name) && is_valid(&name, &value)))
+    }),
+    ("hasCss", 2, |vm, a| {
+        let (name, value) = (string_arg(vm, a, 0)?, string_arg(vm, a, 1)?);
+        let has = zelqa_browser::web::grammar::is_supported(&name, &value);
+        Ok(Value::Bool(has))
+    }),
+    ("asksCss", 1, |vm, a| {
+        let asked = string_arg(vm, a, 0)?;
+        Ok(Value::Bool(zelqa_browser::web::grammar::holds(&asked)))
+    }),
     ("media", 1, |vm, a| {
         let asked = string_arg(vm, a, 0)?;
         let (w, h) = page(vm).window;

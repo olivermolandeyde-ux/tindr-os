@@ -1067,8 +1067,7 @@ pub fn looked_at(
     if dom.nodes.is_empty() {
         return Vec::new();
     }
-    let mut plain = Sheets::default();
-    plain.add(PLAIN);
+    let plain = Sheets::of_browser(PLAIN);
     let holding = sheets.holding(wide as f32, high as f32);
     let (pictures, mut fields, widths) = (Pictures::default(), Fields::default(), BTreeMap::new());
     fields.moves = moves.clone();
@@ -1099,9 +1098,10 @@ pub fn looked_at(
         level: Cell::new(0),
         parts: Vec::new(),
     };
-    maker.window.rem = maker.look(top, &Look::first(), None).px.max(1.0);
+    let around = Look::of_page(&sheets.registered);
+    maker.window.rem = maker.look(top, &around, None).px.max(1.0);
     let first = Styled {
-        look: Rc::new(Look::first()),
+        look: Rc::new(around),
         said: BTreeMap::new(),
     };
     if which == Which::All {

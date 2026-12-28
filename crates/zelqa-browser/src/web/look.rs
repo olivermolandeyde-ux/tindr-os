@@ -438,6 +438,8 @@ pub struct Look {
     pub content: Option<Vec<Piece>>,
     pub counts: Vec<(Counts, String, i32)>,
     pub names: Rc<Names>,
+    /// What the page has said of names themselves.
+    pub registered: Rc<super::sheet::Registered>,
 }
 
 impl Look {
@@ -573,10 +575,22 @@ impl Look {
             content: None,
             counts: Vec::new(),
             names: Rc::new(Names::new()),
+            registered: Rc::default(),
         }
     }
 
     /// What a child begins with: only what is handed down.
+    /// What the outermost element of a page begins from.
+    pub fn of_page(registered: &Rc<super::sheet::Registered>) -> Self {
+        let first = registered.iter();
+        let first = first.filter_map(|r| Some((r.0.clone(), r.1.first.clone()?)));
+        Look {
+            names: Rc::new(first.collect()),
+            registered: registered.clone(),
+            ..Look::first()
+        }
+    }
+
     pub fn child(&self) -> Self {
         Look {
             px: self.px,
@@ -623,6 +637,7 @@ impl Look {
             word_shades: self.word_shades.clone(),
             indent: self.indent.clone(),
             names: self.names.clone(),
+            registered: self.registered.clone(),
             ..Look::first()
         }
     }
@@ -717,6 +732,24 @@ pub fn looked(
             .chain(said.iter().copied().flatten())
             .chain(own)
     };
+    // Some names begin anew in each element.
+    let registered = look.registered.clone();
+    let stale = |names: &Names| {
+        let own = registered.iter().filter(|r| !r.1.inherits);
+        own.filter(|r| names.get(r.0) != r.1.first.as_ref())
+            .map(|r| (r.0.clone(), r.1.first.clone()))
+            .collect::<Vec<_>>()
+    };
+    let stale = stale(&look.names);
+    if !stale.is_empty() {
+        let names = Rc::make_mut(&mut look.names);
+        for (name, first) in stale {
+            match first {
+                Some(first) => names.insert(name, first),
+                None => names.remove(&name),
+            };
+        }
+    }
     // Names first: whatever uses them may stand before them.
     if all().any(|d| d.name.starts_with("--")) {
         let mut names = (*look.names).clone();
@@ -724,7 +757,10 @@ pub fn looked(
             for d in all().filter(|d| d.important == heavy && d.name.starts_with("--")) {
                 // `initial` is to be as if nobody had said it.
                 if d.value.trim().eq_ignore_ascii_case("initial") {
-                    names.remove(&d.name);
+                    match registered.get(&d.name).and_then(|r| r.first.clone()) {
+                        Some(first) => names.insert(d.name.clone(), first),
+                        None => names.remove(&d.name),
+                    };
                 } else if names.len() < 4096 || names.contains_key(&d.name) {
                     names.insert(d.name.clone(), d.value.clone());
                 }
@@ -1034,6 +1070,21 @@ fn say(look: &mut Look, decl: &Decl, parent: &Look, window: &Window, turn: usize
         high: window.high,
         held: window.held,
     };
+    // What can be reckoned out is.
+    if lower.contains('(')
+        && let Some(mut done) = super::value::reckoned(value, &units)
+    {
+        // What came out too small for the property is as small as it can be.
+        if done.starts_with('-')
+            && !done.contains(' ')
+            && !super::grammar::is_valid(&decl.name, &done)
+        {
+            let bare = done.ends_with(|c: char| c.is_ascii_digit());
+            done = String::from(if bare { "0" } else { "0px" });
+        }
+        let lower = done.to_ascii_lowercase();
+        return set(look, &decl.name, &done, &lower, &units, parent, turn);
+    }
     set(look, &decl.name, value, &lower, &units, parent, turn);
 }
 

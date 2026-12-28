@@ -256,17 +256,19 @@ fn selectors_find_what_they_say_and_nothing_else() {
     assert_eq!(seven, Some(0xfe));
 }
 
+/// The colour of the first words on the page.
+fn color(css: &str, body: &str) -> String {
+    let shown = page(css, body);
+    let found = shown.layout.paints.iter().find_map(|p| match p {
+        Paint::Text { color, text, .. } if !text.trim().is_empty() => Some(*color),
+        _ => None,
+    });
+    let c = found.expect("words");
+    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+}
+
 #[test]
 fn what_counts_most_wins() {
-    let color = |css: &str, body: &str| {
-        let shown = page(css, body);
-        let found = shown.layout.paints.iter().find_map(|p| match p {
-            Paint::Text { color, .. } => Some(*color),
-            _ => None,
-        });
-        let c = found.expect("words");
-        format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
-    };
     let p = "<p class=c id=i>x</p>";
     assert_eq!(color("p { color: #111 } p { color: #222 }", p), "#222222");
     assert_eq!(color(".c { color: #111 } p { color: #222 }", p), "#111111");
@@ -306,6 +308,117 @@ fn what_counts_most_wins() {
         color("@supports (display: grid) { p { color: #111 } }", p),
         "#111111"
     );
+}
+
+#[test]
+fn what_is_not_css_is_passed_over_and_the_rule_with_it_when_it_is_in_a_selector() {
+    let p = "<p>x</p>";
+    // The last one that is valid counts.
+    let css = "p { color: #111; color: rgb(1, 2); color: 12px; color: }";
+    assert_eq!(color(css, p), "#111111");
+    // A selector that nobody knows takes the whole rule.
+    let css = "p { color: #111 } p, p:-moz-only-here { color: #222 } p, p::finnes { color: #333 }";
+    assert_eq!(color(css, p), "#111111");
+    // But not in `:is()`, and not where it is one of a browser's own.
+    let css = "p { color: #111 } :is(p, p:finnes) { color: #222 }";
+    assert_eq!(color(css, p), "#222222");
+    let css = "p { color: #111 } p, p::-webkit-scrollbar { color: #222 }";
+    assert_eq!(color(css, p), "#222222");
+    // Asked what can be done, the page is told the truth.
+    let css = "p { color: #111 } @supports (anchor-name: --a) { p { color: #222 } }\
+               @supports not (display: boks) { p { color: #333 } }";
+    assert_eq!(color(css, p), "#333333");
+}
+
+#[test]
+fn numbers_are_reckoned_and_colours_made_from_others() {
+    let p = "<p>x</p>";
+    let is = |css: &str, want: &str| {
+        assert_eq!(color(&format!("p {{ color: {css} }}"), p), want, "{css}");
+    };
+    is("rgb(calc(255 / 5) 0 max(10, 20))", "#330014");
+    is("light-dark(#123456, red)", "#123456");
+    is("hwb(120 0% 50%)", "#008000");
+    is("rgb(from #102030 b g r)", "#302010");
+    is("hsl(from #ff0000 h s calc(l / 2))", "#800000");
+    is("color-mix(in srgb, #000, #fff 25%)", "#404040");
+    // By the numbers of Chromium.
+    is("color-mix(in oklab, red, blue)", "#8c53a2");
+    is("oklch(from #3366cc calc(l + 0.1) c h)", "#5085ee");
+    is("lab(from #3366cc l a b)", "#3366cc");
+    let wide = |value: &str| {
+        let css = format!("div {{ height: 10px; background: #0000fe; width: {value} }}");
+        one(&page(&css, "<div></div>"), BLUE).2
+    };
+    assert_eq!(wide("round(up, 33px, 10px)"), 40);
+    assert_eq!(wide("calc(100px * sin(30deg))"), 50);
+    assert_eq!(wide("calc(1px * sqrt(400) + mod(7px, 5px))"), 22);
+    assert_eq!(wide("calc(10px * (90px / 30px))"), 30);
+    assert_eq!(wide("calc(1px * pow(2, 5))"), 32);
+    assert_eq!(wide("hypot(30px, 40px)"), 50);
+    assert_eq!(wide("abs(-12px)"), 12);
+}
+
+#[test]
+fn names_may_be_registered() {
+    let css = "@property --a { syntax: '<color>'; inherits: false; initial-value: #111 }\
+               @property --b { syntax: '*'; inherits: true; initial-value: #222 }\
+               div { --a: #333; --b: #444 }";
+    let inside = "<div><p>x</p></div>";
+    assert_eq!(
+        color(&format!("{css} p {{ color: var(--a) }}"), inside),
+        "#111111"
+    );
+    assert_eq!(
+        color(&format!("{css} p {{ color: var(--b) }}"), inside),
+        "#444444"
+    );
+    assert_eq!(
+        color(&format!("{css} p {{ color: var(--b) }}"), "<p>x</p>"),
+        "#222222"
+    );
+    let again = format!("{css} p {{ --b: initial; color: var(--b) }}");
+    assert_eq!(color(&again, inside), "#222222");
+}
+
+#[test]
+fn selectors_ask_what_stands_beside_and_what_fields_are() {
+    let green = |selector: &str, html: &str| {
+        let css = format!("p {{ color: #111 }} {selector} {{ color: #080 }}");
+        color(&css, html) == "#008800"
+    };
+    // `:has()` minds how what it asks for stands to the element.
+    let nested = "<p><b><i>x</i></b></p>";
+    assert!(green("p:has(> b)", nested) && green("p:has(i)", nested));
+    assert!(!green("p:has(> i)", nested) && green("p:has(> b > i)", nested));
+    let beside = "<p>x</p><h1></h1><h2><i></i></h2>";
+    assert!(green("p:has(+ h1)", beside) && !green("p:has(+ h2)", beside));
+    assert!(green("p:has(~ h2)", beside) && green("p:has(~ h2 i)", beside));
+    assert!(!green("p:has(h1)", beside));
+    let many = "<div><b class=a></b><b></b><p class=a>x</p></div>";
+    assert!(green("p:nth-child(2 of .a)", many) && !green("p:nth-child(3 of .a)", many));
+    assert!(green("p:nth-last-child(1 of .a)", many));
+    // What a field is and what is in it.
+    let after = |field: &str| format!("{field}<p>x</p>");
+    assert!(green("input:required + p", &after("<input required>")));
+    assert!(green("input:optional + p", &after("<input>")));
+    assert!(green("input:invalid + p", &after("<input required>")));
+    assert!(green(
+        "input:valid + p",
+        &after("<input type=checkbox required checked>")
+    ));
+    assert!(green("input:read-only + p", &after("<input readonly>")));
+    assert!(green("input:enabled + p", &after("<input>")));
+    let off = "<fieldset disabled><input><p>x</p></fieldset>";
+    assert!(!green("input:enabled + p", off));
+    assert!(green(
+        "form:invalid p",
+        "<form><input required><p>x</p></form>"
+    ));
+    assert!(green("p:lang(nb)", "<div lang=nb-NO><p>x</p></div>"));
+    assert!(!green("p:lang(en)", "<div lang=nb-NO><p>x</p></div>"));
+    assert!(green("p:dir(rtl)", "<div dir=rtl><p>x</p></div>"));
+    assert!(green("details:open p", "<details open><p>x</p></details>"));
 }
 
 #[test]
@@ -789,6 +902,16 @@ fn nothing_in_a_sheet_or_a_page_stops_the_reading() {
 fn what_every_page_starts_from_can_be_read() {
     let mut sheets = Sheets::default();
     assert!(sheets.add(PLAIN).is_empty());
+    // It is not looked through each time it is read, so it is here.
+    let blocks = PLAIN.split('{').skip(1).filter_map(|b| b.split_once('}'));
+    let mut seen = 0;
+    for (block, _) in blocks {
+        for (name, value) in super::sheet::declarations_raw(block) {
+            assert!(super::grammar::is_valid(&name, &value), "{name}: {value}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 100);
     let shown = page(
         "",
         "<h1>Stor</h1><p>liten</p><ol start=3><li>tre<li value=9>ni<li>ti</ol>",

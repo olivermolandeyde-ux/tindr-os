@@ -110,6 +110,8 @@ pub struct Fields {
     pub ringed: Option<usize>,
     /// The number of the innermost element the pointer is over; 0 for none.
     pub hovered: u32,
+    /// The name of the place in the page that was gone to last.
+    pub target: String,
     /// What moves by itself on the page, which goes on from one layout to the next.
     pub moves: Rc<super::moves::Moves>,
 }
@@ -125,6 +127,14 @@ pub struct Sending {
 }
 
 impl Fields {
+    /// Those of a page gone to at the place `target` in it.
+    pub fn aimed_at(target: &str) -> Self {
+        Fields {
+            target: target.to_string(),
+            ..Fields::default()
+        }
+    }
+
     /// The page has been put together anew: what was the field at one place is now at the
     /// place `to` gives, or gone.
     pub fn moved(&mut self, to: &dyn Fn(usize) -> Option<usize>) {
@@ -344,6 +354,7 @@ impl Fields {
     pub fn show_in(&self, dom: &mut Dom<'_>) {
         let mut ticked = BTreeSet::new();
         let mut unwritten = BTreeSet::new();
+        let mut empty = BTreeSet::new();
         for at in 0..dom.nodes.len() {
             let el = dom.nodes[at].el;
             match control(el) {
@@ -358,12 +369,18 @@ impl Fields {
                         ticked.extend(all.into_iter().filter(said));
                     } else if let Some(n) = self.choice(dom, at) {
                         ticked.insert(all[n]);
+                        if value_of(dom, all[n]).is_empty() {
+                            empty.insert(at);
+                        }
+                    } else {
+                        empty.insert(at);
                     }
                 }
-                Some(Control::Line(_) | Control::Area)
-                    if el.attr("placeholder").is_some() && self.text(dom, at).is_empty() =>
-                {
-                    unwritten.insert(at);
+                Some(Control::Line(_) | Control::Area) if self.text(dom, at).is_empty() => {
+                    empty.insert(at);
+                    if el.attr("placeholder").is_some() {
+                        unwritten.insert(at);
+                    }
                 }
                 _ => {}
             }
@@ -376,6 +393,8 @@ impl Fields {
         };
         dom.ticked = Some(ticked);
         dom.unwritten = unwritten;
+        dom.empty = empty;
+        dom.target.clone_from(&self.target);
     }
 
     /// Puts all in the form of `at` back to what the page says.

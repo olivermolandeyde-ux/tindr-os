@@ -367,7 +367,9 @@ impl Page {
             sheets: RefCell::new(None),
             fonts: Rc::default(),
             pictures: Pictures::default(),
-            fields: RefCell::default(),
+            fields: RefCell::new(Fields::aimed_at(
+                address.split_once('#').map_or("", |a| a.1),
+            )),
             waits: Cell::new(waits),
             view: Cell::new(700),
             laid: RefCell::new(None),
@@ -847,7 +849,10 @@ impl Page {
         for wish in all {
             match wish {
                 Wish::Go(to, _) => match to.strip_prefix('#') {
-                    Some(_) => out.push(Wished::Place(to)),
+                    Some(_) => {
+                        self.aim_at(&to);
+                        out.push(Wished::Place(to));
+                    }
                     None => out.extend(self.lead(&to).map(Wished::Go)),
                 },
                 Wish::Scroll(to) => out.push(Wished::Scroll(to)),
@@ -1213,6 +1218,18 @@ impl Page {
 
     pub(crate) fn is(&self, content: &str, address: &str) -> bool {
         self.content == content && self.address == address
+    }
+
+    /// The place `name` of the page, with its `#`, is the one gone to now: a sheet may
+    /// speak of it.
+    pub(crate) fn aim_at(&self, name: &str) {
+        let name = name.split_once('#').map_or("", |n| n.1);
+        let mut fields = self.fields.borrow_mut();
+        if fields.target != name {
+            fields.target = name.to_string();
+            drop(fields);
+            *self.laid.borrow_mut() = None;
+        }
     }
 
     /// The `#name` the page's address ends in.

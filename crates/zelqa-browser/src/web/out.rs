@@ -2005,8 +2005,7 @@ fn pass(
     holding: &Holding,
     (widths, boxes): (&BTreeMap<usize, i32>, Option<&mut Boxes>),
 ) -> (Shown, bool) {
-    let mut plain = Sheets::default();
-    plain.add(PLAIN);
+    let plain = Sheets::of_browser(PLAIN);
     let top = dom
         .nodes
         .iter()
@@ -2044,9 +2043,10 @@ fn pass(
             .collect(),
     };
     // The size of the letters of `<html>` is what `rem` counts by.
-    maker.window.rem = maker.look(top, &Look::first(), None).px.max(1.0);
+    let around = Look::of_page(&sheets.registered);
+    maker.window.rem = maker.look(top, &around, None).px.max(1.0);
     let mut made = Vec::new();
-    maker.make(top, &Look::first(), None, &mut made);
+    maker.make(top, &around, None, &mut made);
     let mut layout = Layout {
         width: wide,
         height: 1,

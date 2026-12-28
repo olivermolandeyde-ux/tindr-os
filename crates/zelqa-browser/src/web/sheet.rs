@@ -80,6 +80,16 @@ enum Simple {
     /// `:focus`, or with all inside, `:focus-within`.
     Focus(bool),
     Disabled,
+    /// Every `a`th from `b` of those that fit any of these, counted from the end or not.
+    NthOf(i32, i32, bool, Vec<Selector>),
+    /// What a field is, or what has been put in it.
+    Field(Asks),
+    /// `:lang()`, and `:dir()` with whether it is from right to left.
+    Lang(Vec<String>),
+    Dir(bool),
+    /// `:open` and `:target`.
+    Open,
+    Target,
     /// `:hover`, `:modal` and `:popover-open`.
     Hover,
     Modal,
@@ -88,6 +98,19 @@ enum Simple {
     Scope,
     Always,
     Never,
+}
+
+/// What can be asked of a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    Required,
+    Optional,
+    Written,
+    ReadOnly,
+    Enabled,
+    Valid,
+    Invalid,
+    Unsettled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +159,12 @@ pub struct Sheets {
     /// The fonts the sheets bring along.
     pub faces: Vec<letters::Rule>,
     from: String,
+    /// Names that are handed down or not, and what they are where nobody has said.
+    pub registered: Rc<Registered>,
+    /// It is the browser's own sheet, which is known to be right.
+    own: bool,
+    /// Which declarations were found to be valid.
+    answers: super::grammar::Answers,
     /// The steps of what moves, by name.
     steps: BTreeMap<String, Rc<Vec<super::moves::Step>>>,
     rules: Vec<Rule>,
@@ -153,6 +182,15 @@ pub struct Sheets {
     /// What else is asked of an element where it is asked whether the pointer is over it.
     hovering: Vec<Vec<Simple>>,
 }
+
+/// What `@property` says of a name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Registration {
+    pub inherits: bool,
+    pub first: Option<String>,
+}
+
+pub type Registered = BTreeMap<String, Registration>;
 
 /// What stands in a sheet outside the rules.
 #[derive(Debug, Clone, Default)]
@@ -222,6 +260,16 @@ impl Sheets {
     }
 
     /// Takes in one more sheet, after those before it. Gives the addresses it `@import`s.
+    /// The browser's own, which is read each time a page is laid out.
+    pub fn of_browser(text: &str) -> Self {
+        let mut sheets = Sheets {
+            own: true,
+            ..Sheets::default()
+        };
+        sheets.add(text);
+        sheets
+    }
+
     pub fn add(&mut self, text: &str) -> Vec<String> {
         self.add_from(text, "")
     }
@@ -362,6 +410,22 @@ impl Sheets {
             }
             return;
         }
+        if kind == "property" && rest.starts_with("--") {
+            let all = declarations(body);
+            let said = |name: &str| {
+                let all = all.iter().filter(|d| d.name == name);
+                all.map(|d| d.value.trim()).next_back()
+            };
+            let known = Registration {
+                inherits: said("inherits") != Some("false"),
+                first: said("initial-value").map(String::from),
+            };
+            let names = Rc::make_mut(&mut self.registered);
+            if names.len() < 2000 {
+                names.insert(rest.trim().to_string(), known);
+            }
+            return;
+        }
         let mut inner = place.clone();
         match kind.as_str() {
             "media" | "container" => {
@@ -378,8 +442,7 @@ impl Sheets {
                 self.queries.push(query(&rest[from..]));
             }
             "supports" => {
-                // What is asked for is mostly there, or does no harm where it is not.
-                if rest.to_ascii_lowercase().starts_with("not") {
+                if !super::grammar::holds(rest) {
                     return;
                 }
             }
@@ -391,15 +454,21 @@ impl Sheets {
         self.block(body, &inner, depth + 1, imports);
     }
 
-    fn rule(&mut self, head: &str, decls: Vec<Decl>, place: &Place) {
+    fn rule(&mut self, head: &str, mut decls: Vec<Decl>, place: &Place) {
         if self.rules.len() >= MOST_RULES {
             return;
         }
+        if !self.own {
+            decls.retain(|d| self.answers.is_valid(&d.name, &d.value));
+        }
         // A box that others may measure themselves by has to be measured.
         self.measured |= decls.iter().any(|d| d.name.starts_with("container"));
-        let selectors: Vec<(Selector, Weight)> = split_top(head, ',')
+        // One that cannot be read takes the others with it.
+        let Some(all) = read_selectors(head) else {
+            return;
+        };
+        let selectors: Vec<(Selector, Weight)> = all
             .into_iter()
-            .filter_map(|s| selector(s, 0))
             .map(|s| {
                 let weight = weight(&s);
                 (s, weight)
@@ -693,7 +762,20 @@ fn declaration(text: &str) -> Option<Decl> {
     })
 }
 
-/// The declarations of a `style` attribute.
+/// The names and values in a block, whether they are CSS or not.
+pub fn declarations_raw(text: &str) -> Vec<(String, String)> {
+    let all = split_top(text, ';').into_iter().filter_map(declaration);
+    all.map(|d| (d.name, d.value)).collect()
+}
+
+/// The declarations of a `style` attribute that can be made out.
+pub fn valid_declarations(text: &str) -> Vec<Decl> {
+    let mut all = declarations(text);
+    all.retain(|d| super::grammar::is_valid(&d.name, &d.value));
+    all
+}
+
+/// The declarations of a block.
 pub fn declarations(text: &str) -> Vec<Decl> {
     split_top(text, ';')
         .into_iter()
@@ -981,10 +1063,15 @@ fn compound(text: &str, depth: usize) -> Option<Compound<'_>> {
                     "after" => beside = Some(Beside::After),
                     "first-letter" => beside = Some(Beside::Letter),
                     "marker" => beside = Some(Beside::Marker),
-                    "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder" => {
+                    "placeholder" | "-webkit-input-placeholder" => {
                         beside = Some(Beside::Placeholder);
                     }
-                    _ if double => out.push(Simple::Never),
+                    _ if double => {
+                        if !found.starts_with("-webkit-") && !DRAWN_ELSEWHERE.contains(&&*found) {
+                            return None;
+                        }
+                        out.push(Simple::Never);
+                    }
                     _ => out.push(pseudo(&found, inside, depth)?),
                 }
             }
@@ -1004,6 +1091,78 @@ fn compound(text: &str, depth: usize) -> Option<Compound<'_>> {
     }
     Some((out, beside, rest))
 }
+
+/// Parts of elements that a page may speak of, and that are drawn as they are here.
+const DRAWN_ELSEWHERE: &[&str] = &[
+    "selection",
+    "backdrop",
+    "first-line",
+    "file-selector-button",
+    "details-content",
+    "cue",
+    "cue-region",
+    "part",
+    "slotted",
+    "target-text",
+    "search-text",
+    "spelling-error",
+    "grammar-error",
+    "highlight",
+    "scroll-marker",
+    "scroll-marker-group",
+    "scroll-button",
+    "column",
+    "checkmark",
+    "picker",
+    "picker-icon",
+    "view-transition",
+    "view-transition-group",
+    "view-transition-image-pair",
+    "view-transition-old",
+    "view-transition-new",
+    "view-transition-group-children",
+];
+
+/// What an element can be, that is never so here or not yet known.
+const NOT_SO: &[&str] = &[
+    "active",
+    "visited",
+    "target-within",
+    "target-current",
+    "target-before",
+    "target-after",
+    "fullscreen",
+    "autofill",
+    "user-valid",
+    "user-invalid",
+    "paused",
+    "playing",
+    "muted",
+    "seeking",
+    "stalled",
+    "buffering",
+    "volume-locked",
+    "picture-in-picture",
+    "past",
+    "future",
+    "current",
+    "local-link",
+    "state",
+    "default",
+    "in-range",
+    "out-of-range",
+    "active-view-transition",
+    "active-view-transition-type",
+    "interest-source",
+    "interest-target",
+    "has-slotted",
+    "host-context",
+    "first",
+    "left",
+    "right",
+    "blank",
+    "xr-overlay",
+];
 
 fn attribute(text: &str) -> Option<Simple> {
     let text = text.trim();
@@ -1067,34 +1226,67 @@ fn pseudo(name: &str, inside: Option<&str>, depth: usize) -> Option<Simple> {
             }]))
         }
         "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
-            let (a, b) = every(inside?)?;
-            Simple::Nth(a, b, name.contains("last"), name.contains("type"))
+            let inside = inside?;
+            let last = name.contains("last");
+            let of = inside.to_ascii_lowercase().find(" of ");
+            let of = of.filter(|_| !name.contains("type"));
+            let (a, b) = every(&inside[..of.unwrap_or(inside.len())])?;
+            match of {
+                Some(at) => Simple::NthOf(a, b, last, all_of(&inside[at + 4..], depth)?),
+                None => Simple::Nth(a, b, last, name.contains("type")),
+            }
         }
         "empty" => Simple::Empty,
-        "not" => Simple::Not(many(inside, depth)),
+        "not" => Simple::Not(all_of(inside?, depth)?),
         "is" | "matches" | "-webkit-any" | "-moz-any" => Simple::Any(many(inside, depth), true),
         "where" => Simple::Any(many(inside, depth), false),
-        "has" => Simple::Has(many(inside, depth)),
+        "has" => Simple::Has(all_of(inside?, depth)?),
         "link" | "any-link" => Simple::Link,
         "checked" => Simple::Checked,
         "placeholder-shown" => Simple::Unwritten,
         "focus" | "focus-visible" => Simple::Focus(false),
         "focus-within" => Simple::Focus(true),
         "disabled" => Simple::Disabled,
-        "enabled" | "defined" | "read-write" | "optional" | "valid" => Simple::Always,
+        "enabled" => Simple::Field(Asks::Enabled),
+        "required" => Simple::Field(Asks::Required),
+        "optional" => Simple::Field(Asks::Optional),
+        "read-write" => Simple::Field(Asks::Written),
+        "read-only" => Simple::Field(Asks::ReadOnly),
+        "valid" => Simple::Field(Asks::Valid),
+        "invalid" => Simple::Field(Asks::Invalid),
+        "indeterminate" => Simple::Field(Asks::Unsettled),
+        "defined" => Simple::Always,
+        "open" => Simple::Open,
+        "target" => Simple::Target,
+        "lang" => {
+            let all = split_top(inside?, ',').into_iter();
+            let all = all.map(|l| l.trim().trim_matches(['"', '\'']).to_ascii_lowercase());
+            Simple::Lang(all.filter(|l| !l.is_empty()).collect())
+        }
+        "dir" => match inside?.trim().to_ascii_lowercase().as_str() {
+            "rtl" => Simple::Dir(true),
+            "ltr" => Simple::Dir(false),
+            _ => Simple::Never,
+        },
         // The pointer, the keyboard and the past are not known when a page is laid out.
         "hover" => Simple::Hover,
         "modal" => Simple::Modal,
         "popover-open" => Simple::Popped,
-        "active" | "visited" | "target" | "fullscreen" | "open" | "lang" | "dir" => Simple::Never,
-        _ => Simple::Never,
+        _ if name.starts_with("-webkit-") || NOT_SO.contains(&name) => Simple::Never,
+        _ => return None,
     })
+}
+
+/// A list of which all must be read.
+fn all_of(text: &str, depth: usize) -> Option<Vec<Selector>> {
+    let all = split_top(text, ',');
+    let read = all.into_iter().map(|s| selector(s, depth + 1));
+    read.collect()
 }
 
 /// `2n+1`, `odd`, `-n+3`, `4`.
 fn every(text: &str) -> Option<(i32, i32)> {
     let text: String = text.to_ascii_lowercase();
-    let text = text.split(" of ").next().unwrap_or("");
     let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     match text.as_str() {
         "odd" => return Some((2, 1)),
@@ -1129,6 +1321,10 @@ fn weight(selector: &Selector) -> Weight {
                 Simple::Not(all) | Simple::Any(all, true) | Simple::Has(all) => {
                     all.iter().map(weight).max().unwrap_or_default()
                 }
+                Simple::NthOf(.., all) => {
+                    let most = all.iter().map(weight).max().unwrap_or_default();
+                    (most.0, most.1 + 1, most.2)
+                }
                 _ => (0, 1, 0),
             });
         }
@@ -1141,10 +1337,12 @@ fn weight(selector: &Selector) -> Weight {
 fn asks_of_pointer(simple: &Simple) -> bool {
     match simple {
         Simple::Hover => true,
-        Simple::Not(all) | Simple::Any(all, _) | Simple::Has(all) => all.iter().any(|s| {
-            let mut own = s.parts.iter().flat_map(|p| &p.1);
-            own.any(asks_of_pointer)
-        }),
+        Simple::Not(all) | Simple::Any(all, _) | Simple::Has(all) | Simple::NthOf(.., all) => {
+            all.iter().any(|s| {
+                let mut own = s.parts.iter().flat_map(|p| &p.1);
+                own.any(asks_of_pointer)
+            })
+        }
         _ => false,
     }
 }
@@ -1179,7 +1377,7 @@ fn fits_yet(selector: &Selector, dom: &Dom<'_>, at: usize, taken: &Cell<u32>) ->
     let alone = |simple: &Simple| {
         !matches!(
             simple,
-            Simple::Has(_) | Simple::Not(_) | Simple::Any(..) | Simple::Nth(..)
+            Simple::Has(_) | Simple::Not(_) | Simple::Any(..) | Simple::Nth(..) | Simple::NthOf(..)
         )
     };
     let (_, own) = &selector.parts[0];
@@ -1193,11 +1391,19 @@ fn fits_yet(selector: &Selector, dom: &Dom<'_>, at: usize, taken: &Cell<u32>) ->
 }
 
 fn fits(selector: &Selector, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
-    from_part(selector, 0, dom, at, steps)
+    from_part(selector, 0, dom, at, None, steps)
 }
 
-/// Whether element `at` fits part `n` and the rest of the selector fits around it.
-fn from_part(s: &Selector, n: usize, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
+/// Whether element `at` fits part `n` and the rest of the selector fits around it. Inside
+/// `:has()` the last part must stand to the `anchor` as is said.
+fn from_part(
+    s: &Selector,
+    n: usize,
+    dom: &Dom<'_>,
+    at: usize,
+    anchor: Option<u32>,
+    steps: &mut u32,
+) -> bool {
     *steps += 1;
     if *steps > MOST_STEPS {
         return false;
@@ -1207,20 +1413,20 @@ fn from_part(s: &Selector, n: usize, dom: &Dom<'_>, at: usize, steps: &mut u32) 
         return false;
     }
     if n + 1 == s.parts.len() {
-        return true;
+        return anchor.is_none_or(|anchor| leads(*join, dom, at as u32, anchor));
     }
     let node = &dom.nodes[at];
     match join {
         Join::Child => node
             .parent
-            .is_some_and(|p| from_part(s, n + 1, dom, p, steps)),
+            .is_some_and(|p| from_part(s, n + 1, dom, p, anchor, steps)),
         Join::Next => node
             .before
-            .is_some_and(|b| from_part(s, n + 1, dom, b, steps)),
+            .is_some_and(|b| from_part(s, n + 1, dom, b, anchor, steps)),
         Join::Inside => {
             let mut up = node.parent;
             while let Some(p) = up {
-                if from_part(s, n + 1, dom, p, steps) {
+                if from_part(s, n + 1, dom, p, anchor, steps) {
                     return true;
                 }
                 up = dom.nodes[p].parent;
@@ -1230,7 +1436,7 @@ fn from_part(s: &Selector, n: usize, dom: &Dom<'_>, at: usize, steps: &mut u32) 
         Join::Later => {
             let mut before = node.before;
             while let Some(b) = before {
-                if from_part(s, n + 1, dom, b, steps) {
+                if from_part(s, n + 1, dom, b, anchor, steps) {
                     return true;
                 }
                 before = dom.nodes[b].before;
@@ -1266,10 +1472,6 @@ fn simply(simple: &Simple, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
         }
         Simple::Not(all) => !all.iter().any(|s| fits(s, dom, at, steps)),
         Simple::Any(all, _) => all.iter().any(|s| fits(s, dom, at, steps)),
-        Simple::Has(all) => dom.within(at).any(|inner| {
-            *steps += 1;
-            *steps <= MOST_STEPS && all.iter().any(|s| fits(s, dom, inner, steps))
-        }),
         Simple::Link => el.tag == "a" && el.attr("href").is_some(),
         Simple::Checked => match &dom.ticked {
             Some(ticked) => ticked.contains(&at),
@@ -1287,6 +1489,279 @@ fn simply(simple: &Simple, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
         Simple::Popped => el.attr(POPPED).is_some(),
         Simple::Always => true,
         Simple::Never => false,
+        // What is asked of a page that stands still and of one that moves alike.
+        other => either(other, dom, at as u32, &mut |s, one, anchor| {
+            *steps += 1;
+            *steps <= MOST_STEPS && from_part(s, 0, dom, one as usize, anchor, steps)
+        }),
+    }
+}
+
+impl Live for Dom<'_> {
+    fn tag(&self, at: u32) -> &str {
+        &self.nodes[at as usize].el.tag
+    }
+    fn attr(&self, at: u32, name: &str) -> Option<&str> {
+        self.nodes[at as usize].el.attr(name)
+    }
+    fn parent(&self, at: u32) -> Option<u32> {
+        self.nodes[at as usize].parent.map(|p| p as u32)
+    }
+    fn beside(&self, at: u32, after: bool) -> Option<u32> {
+        let node = &self.nodes[at as usize];
+        if !after {
+            return node.before.map(|b| b as u32);
+        }
+        let next = self.nodes.get(node.end)?;
+        (next.parent == node.parent).then_some(node.end as u32)
+    }
+    fn first(&self, at: u32) -> Option<u32> {
+        let inside = self.within(at as usize);
+        (!inside.is_empty()).then_some(inside.start as u32)
+    }
+    fn is_bare(&self, at: u32) -> bool {
+        self.nodes[at as usize].el.children.is_empty()
+    }
+    fn ticked(&self, at: u32) -> bool {
+        self.ticked
+            .as_ref()
+            .is_some_and(|t| t.contains(&(at as usize)))
+    }
+    fn is_empty(&self, at: u32) -> bool {
+        match &self.ticked {
+            Some(_) => self.empty.contains(&(at as usize)),
+            None => self.attr(at, "value").is_none_or(str::is_empty),
+        }
+    }
+    fn focused(&self) -> Option<u32> {
+        self.focused.map(|f| f as u32)
+    }
+    fn hovered(&self) -> Option<u32> {
+        self.hovered.map(|h| h as u32)
+    }
+    fn over_all(&self, _: u32) -> u8 {
+        0
+    }
+    fn scope(&self) -> Option<u32> {
+        None
+    }
+    fn target(&self) -> &str {
+        &self.target
+    }
+}
+
+/// Whether `at` stands to `anchor` as `join` says.
+fn leads(join: Join, live: &dyn Live, at: u32, anchor: u32) -> bool {
+    let step = |at: u32| match join {
+        Join::Child | Join::Inside => live.parent(at),
+        Join::Next | Join::Later => live.beside(at, false),
+    };
+    let mut next = step(at);
+    while let Some(one) = next {
+        if one == anchor {
+            return true;
+        }
+        if matches!(join, Join::Child | Join::Next) {
+            return false;
+        }
+        next = step(one);
+    }
+    false
+}
+
+/// The element after `at` in a page, inside `top`; past what is in `at` when not `down`.
+fn onward(live: &dyn Live, top: u32, at: u32, down: bool) -> Option<u32> {
+    if down && let Some(first) = live.first(at) {
+        return Some(first);
+    }
+    let mut at = at;
+    while at != top {
+        if let Some(next) = live.beside(at, true) {
+            return Some(next);
+        }
+        at = live.parent(at)?;
+    }
+    None
+}
+
+/// Whether a selector fits an element, with what it must lead to when that is asked.
+type Fits<'a> = &'a mut dyn FnMut(&Selector, u32, Option<u32>) -> bool;
+
+fn either(simple: &Simple, live: &dyn Live, at: u32, fits: Fits<'_>) -> bool {
+    match simple {
+        Simple::Has(all) => all.iter().any(|s| {
+            let beside = matches!(s.parts.last().map(|p| p.0), Some(Join::Next | Join::Later));
+            // What comes after it is looked through, with what is in that.
+            let mut top = if beside {
+                live.beside(at, true)
+            } else {
+                Some(at)
+            };
+            while let Some(one) = top {
+                if beside && fits(s, one, Some(at)) {
+                    return true;
+                }
+                let mut next = live.first(one);
+                while let Some(inner) = next {
+                    if fits(s, inner, Some(at)) {
+                        return true;
+                    }
+                    next = onward(live, one, inner, true);
+                }
+                top = if beside { live.beside(one, true) } else { None };
+            }
+            false
+        }),
+        Simple::NthOf(a, b, last, all) => {
+            if !all.iter().any(|s| fits(s, at, None)) {
+                return false;
+            }
+            let mut place = 1;
+            let mut next = live.beside(at, *last);
+            while let Some(one) = next {
+                place += i32::from(all.iter().any(|s| fits(s, one, None)));
+                next = live.beside(one, *last);
+            }
+            is_nth(place, *a, *b)
+        }
+        Simple::Field(asks) => field_is(*asks, live, at),
+        Simple::Lang(all) => {
+            let mut up = Some(at);
+            let said = loop {
+                let Some(one) = up else {
+                    return false;
+                };
+                match live
+                    .attr(one, "lang")
+                    .or_else(|| live.attr(one, "xml:lang"))
+                {
+                    Some(said) => break said.to_ascii_lowercase(),
+                    None => up = live.parent(one),
+                }
+            };
+            all.iter().any(|want| {
+                let want = want.strip_prefix("*-").unwrap_or(want);
+                want == "*" || compared(&said, Compare::Dash, want, false)
+            })
+        }
+        Simple::Dir(back) => {
+            let mut up = Some(at);
+            while let Some(one) = up {
+                match live
+                    .attr(one, "dir")
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                {
+                    Some("rtl") => return *back,
+                    Some("ltr") => return !*back,
+                    _ => up = live.parent(one),
+                }
+            }
+            !*back
+        }
+        Simple::Open => {
+            matches!(live.tag(at), "details" | "dialog") && live.attr(at, "open").is_some()
+        }
+        Simple::Target => {
+            let name = live.target();
+            !name.is_empty() && live.attr(at, "id") == Some(name)
+        }
+        _ => false,
+    }
+}
+
+fn is_nth(place: i32, a: i32, b: i32) -> bool {
+    let past = place - b;
+    match a {
+        0 => past == 0,
+        _ => past % a == 0 && past / a >= 0,
+    }
+}
+
+fn field_is(asks: Asks, live: &dyn Live, at: u32) -> bool {
+    let tag = live.tag(at).to_ascii_lowercase();
+    let has = |name: &str| live.attr(at, name).is_some();
+    let kind = live.attr(at, "type").unwrap_or("text").to_ascii_lowercase();
+    let is_field = matches!(tag.as_str(), "input" | "select" | "textarea");
+    let is_off = || {
+        let mut up = Some(at);
+        while let Some(one) = up {
+            if live.attr(one, "disabled").is_some()
+                && (one == at || live.tag(one).eq_ignore_ascii_case("fieldset"))
+            {
+                return true;
+            }
+            up = live.parent(one);
+        }
+        false
+    };
+    let pressed = matches!(
+        kind.as_str(),
+        "submit"
+            | "button"
+            | "reset"
+            | "image"
+            | "hidden"
+            | "checkbox"
+            | "radio"
+            | "range"
+            | "color"
+            | "file"
+    );
+    let written = || match tag.as_str() {
+        "textarea" => !has("readonly") && !is_off(),
+        "input" => !pressed && !has("readonly") && !is_off(),
+        _ => {
+            let mut up = Some(at);
+            while let Some(one) = up {
+                match live.attr(one, "contenteditable") {
+                    Some("false") => return false,
+                    Some(_) => return true,
+                    None => up = live.parent(one),
+                }
+            }
+            false
+        }
+    };
+    let wrong = |one: u32| {
+        let has = |name: &str| live.attr(one, name).is_some();
+        let tag = live.tag(one);
+        if !matches!(tag, "input" | "select" | "textarea") || has("disabled") || has("readonly") {
+            return false;
+        }
+        let kind = live.attr(one, "type").unwrap_or("").to_ascii_lowercase();
+        match kind.as_str() {
+            "checkbox" | "radio" => has("required") && !live.ticked(one),
+            "submit" | "button" | "reset" | "image" | "hidden" => false,
+            _ => has("required") && live.is_empty(one),
+        }
+    };
+    let any_wrong = || match tag.as_str() {
+        "form" | "fieldset" => {
+            let mut next = live.first(at);
+            while let Some(one) = next {
+                if wrong(one) {
+                    return true;
+                }
+                next = onward(live, at, one, true);
+            }
+            false
+        }
+        _ => wrong(at),
+    };
+    let checked = is_field || matches!(tag.as_str(), "form" | "fieldset" | "button" | "output");
+    match asks {
+        Asks::Required => is_field && has("required"),
+        Asks::Optional => is_field && !has("required"),
+        Asks::Written => written(),
+        Asks::ReadOnly => !written(),
+        Asks::Enabled => {
+            (is_field || matches!(tag.as_str(), "button" | "option" | "optgroup" | "fieldset"))
+                && !is_off()
+        }
+        Asks::Valid => checked && !any_wrong(),
+        Asks::Invalid => checked && any_wrong(),
+        Asks::Unsettled => tag == "progress" && !has("value"),
     }
 }
 
@@ -1333,6 +1808,14 @@ pub trait Live {
     fn over_all(&self, at: u32) -> u8;
     /// What `:scope` is.
     fn scope(&self) -> Option<u32>;
+    /// Whether nothing is written or chosen in a field.
+    fn is_empty(&self, at: u32) -> bool {
+        self.attr(at, "value").is_none_or(str::is_empty)
+    }
+    /// The name of the place in the page that was gone to.
+    fn target(&self) -> &str {
+        ""
+    }
 }
 
 /// A list of selectors as a script writes it; `None` when some of it cannot be read.
@@ -1345,16 +1828,16 @@ pub fn read_selectors(text: &str) -> Option<Vec<Selector>> {
 /// Whether any of `all` fits the element.
 pub fn live_fits(all: &[Selector], live: &dyn Live, at: u32) -> bool {
     all.iter()
-        .any(|s| s.beside.is_none() && live_part(s, 0, live, at))
+        .any(|s| s.beside.is_none() && live_part(s, 0, live, at, None))
 }
 
-fn live_part(s: &Selector, n: usize, live: &dyn Live, at: u32) -> bool {
+fn live_part(s: &Selector, n: usize, live: &dyn Live, at: u32, anchor: Option<u32>) -> bool {
     let (join, compound) = &s.parts[n];
     if !compound.iter().all(|simple| live_simple(simple, live, at)) {
         return false;
     }
     if n + 1 == s.parts.len() {
-        return true;
+        return anchor.is_none_or(|anchor| leads(*join, live, at, anchor));
     }
     let step = |at: u32| match join {
         Join::Child | Join::Inside => live.parent(at),
@@ -1362,7 +1845,7 @@ fn live_part(s: &Selector, n: usize, live: &dyn Live, at: u32) -> bool {
     };
     let mut next = step(at);
     while let Some(other) = next {
-        if live_part(s, n + 1, live, other) {
+        if live_part(s, n + 1, live, other, anchor) {
             return true;
         }
         if matches!(join, Join::Child | Join::Next) {
@@ -1404,27 +1887,6 @@ fn live_simple(simple: &Simple, live: &dyn Live, at: u32) -> bool {
         }
         Simple::Not(all) => !live_fits(all, live, at),
         Simple::Any(all, _) => live_fits(all, live, at),
-        Simple::Has(all) => {
-            // Down, then on, then up again.
-            let mut next = live.first(at);
-            while let Some(inner) = next {
-                if live_fits(all, live, inner) {
-                    return true;
-                }
-                next = live.first(inner);
-                let mut up = inner;
-                while next.is_none() && up != at {
-                    next = live.beside(up, true);
-                    if next.is_none() {
-                        match live.parent(up) {
-                            Some(p) => up = p,
-                            None => return false,
-                        }
-                    }
-                }
-            }
-            false
-        }
         Simple::Link => live.tag(at) == "a" && live.attr(at, "href").is_some(),
         Simple::Checked => live.ticked(at),
         Simple::Unwritten | Simple::Never => false,
@@ -1453,5 +1915,8 @@ fn live_simple(simple: &Simple, live: &dyn Live, at: u32) -> bool {
             None => live.tag(at) == "html",
         },
         Simple::Always => true,
+        other => either(other, live, at, &mut |s, one, anchor| {
+            s.beside.is_none() && live_part(s, 0, live, one, anchor)
+        }),
     }
 }

@@ -10,6 +10,7 @@ mod drawing;
 pub mod fields;
 pub mod finish;
 pub mod flow;
+pub mod grammar;
 mod grid;
 pub mod letters;
 mod lines;
@@ -17,6 +18,9 @@ pub mod look;
 pub mod moves;
 pub mod out;
 pub mod pictures;
+#[rustfmt::skip]
+mod properties;
+mod reckon;
 pub mod sheet;
 pub mod signs;
 pub mod style;

@@ -96,7 +96,7 @@
   const CSS = {
     escape: s => String(s).replace(/[\0-\x1f\x7f]|^-?\d|^-$|[^\w\-\u0080-\uffff]/g, c => c === '\0' ? '\ufffd'
       : /[\x01-\x1f\x7f]|\d/.test(c) ? (c.length > 1 ? '-' : '') + '\\' + c.charCodeAt(c.length - 1).toString(16) + ' ' : '\\' + c),
-    supports: (a, b) => b !== undefined || /^[\s(]*[\w-]+\s*:/.test(a) || /^selector\(/.test(a),
+    supports: (a, b) => b !== undefined ? N.hasCss(String(a), String(b)) : N.asksCss(String(a)) || N.asksCss('(' + a + ')'),
   };
   class DOMParser { parseFromString(s) { return detached(String(s)); } }
   class XMLSerializer { serializeToString(n) { if (n.nodeType === 9) return n.documentElement?.outerHTML ?? ''; const d = N.make(1, 'div'); d.append(n.cloneNode(true)); return d.innerHTML; } }
@@ -132,6 +132,28 @@
     'border-top': lines('border-top'), 'border-right': lines('border-right'), 'border-bottom': lines('border-bottom'), 'border-left': lines('border-left'),
   };
   const slashed = { 'grid-row': ['grid-row-start', 'grid-row-end'], 'grid-column': ['grid-column-start', 'grid-column-end'], 'grid-area': ['grid-row-start', 'grid-column-start', 'grid-row-end', 'grid-column-end'] };
+  H.partsOf = name => parts[name] || strung[name] || slashed[name] || (name === 'border' ? four.flatMap(s => lines('border-' + s)) : name === 'border-radius' ? corners.map(c => `border-${c}-radius`) : name === 'background' ? 'color image position position-x position-y size repeat attachment origin clip'.split(' ').map(k => 'background-' + k) : null);
+  H.logicalName = name => logical[name] || name;
+  H.shortest = all => shortest(all);
+  // What a short name says of one of its parts: each word goes to the first part that can
+  // say it.
+  H.partOf = (short, value, part) => {
+    if (/\bvar\(/.test(value)) return '';
+    if (/^(inherit|initial|unset|revert|revert-layer)$/i.test(value)) return value;
+    const words = value.match(/(?:[^\s()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))+/g) || [];
+    if (parts[short]) {
+      const at = parts[short].indexOf(part), n = words.length;
+      return parts[short].length === 2 ? words[at] ?? words[0] : words[at] ?? words[at - 2] ?? words[0];
+    }
+    if (short === 'border-radius') return value.includes('/') ? '' : ((at, n) => words[at] ?? words[at - 2] ?? words[0])(corners.findIndex(c => part.includes(c)));
+    if (slashed[short]) { const all = value.split('/').map(v => v.trim()), at = slashed[short].indexOf(part); return all[at] ?? (at >= 2 && all[at - 2] && !/^\d|span/.test(all[at - 2]) ? all[at - 2] : 'auto'); }
+    if (short === 'flex' && /^(none|auto|initial)$/.test(value)) return { none: ['0', '0', 'auto'], auto: ['1', '1', 'auto'], initial: ['0', '1', 'auto'] }[value][strung.flex.indexOf(part)];
+    if (short === 'background' && value.includes(',') && !/^[^,]*\([^()]*\)[^,]*$/.test(value)) return '';
+    const names = short === 'border' ? lines(part.replace(/-(width|style|color)$/, '')) : H.partsOf(short), left = [...names], said = {};
+    for (const word of words) { const at = left.findIndex(k => N.isCss(k, word)); if (at >= 0) said[left.splice(at, 1)[0]] = word; }
+    const first = { 'flex-grow': '1', 'flex-shrink': '1', 'flex-basis': '0%', 'list-style-position': 'outside', 'list-style-type': 'disc', 'text-decoration-style': 'solid', 'background-position': '0% 0%', 'background-repeat': 'repeat', 'background-size': 'auto', 'background-attachment': 'scroll', 'background-color': 'transparent' };
+    return said[part] ?? first[part] ?? (/width$/.test(part) ? 'medium' : /color$/.test(part) ? 'currentcolor' : 'none');
+  };
   const shortest = all => {
     all = all.slice();
     if (all.length === 4 && all[3] === all[1]) { all.pop(); if (all[2] === all[0]) { all.pop(); if (all[1] === all[0]) all.pop(); } }

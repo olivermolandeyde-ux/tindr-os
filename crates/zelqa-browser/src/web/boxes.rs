@@ -18,7 +18,7 @@ use super::look::{
     Counts, Display, Letters, LineHeight, Look, Piece, Sign, Spaces, Window, family, looked,
 };
 use super::pictures::{Pictures, said_wide, source, waits};
-use super::sheet::{Beside, Decl, Holding, Sheets, declarations};
+use super::sheet::{Beside, Decl, Holding, Sheets, valid_declarations};
 use super::value::{Ink, Len, filled};
 use super::{signs, ways};
 use crate::layout::{Fine, font_style};
@@ -268,7 +268,7 @@ impl Maker<'_> {
         said.extend(self.sheets.matching(self.dom, at, self.holding, beside));
         let el = self.dom.nodes[at].el;
         let own = match (beside, el.attr("style")) {
-            (None, Some(style)) => declarations(style),
+            (None, Some(style)) => valid_declarations(style),
             _ => Vec::new(),
         };
         if beside.is_some() && said.is_empty() {
@@ -386,7 +386,7 @@ impl Maker<'_> {
             return;
         }
         if matches!(el.tag.as_str(), "progress" | "meter") && !look.bare {
-            let own = el.attr("style").map(declarations).unwrap_or_default();
+            let own = el.attr("style").map(valid_declarations).unwrap_or_default();
             let said = self.sheets.matching(self.dom, at, self.holding, None);
             let mut said = said.into_iter().flatten().chain(&own);
             if said.any(|d| d.name.starts_with("background") || d.name.starts_with("border")) {

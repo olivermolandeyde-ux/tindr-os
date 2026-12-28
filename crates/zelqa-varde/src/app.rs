@@ -1975,6 +1975,9 @@ impl App {
             }
             None => return,
         };
+        if href.starts_with('#') {
+            page.aim_at(href);
+        }
         if let Some(y) = page.place(href, width) {
             self.scroll_to(id, y * self.size.2);
             self.stale = true;

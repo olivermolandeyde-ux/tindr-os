@@ -3347,3 +3347,20 @@ OpenSSL 3.0. Nye nøkler midt i en 1.3-forbindelse (KeyUpdate) følges nå; før
 Nettsteder som har vært lengst borte, må vike først.
 **Svakheter:** den lagrede delen er høyst 1 MB for hvert nettsted og 1,5 MB til sammen, fordi
 hele hjemmemappa er 4 MB. Faner i bakgrunnen står stille til de vises.
+
+## 2026-12-28 (natt) – CSS: motoren vet nå hva som er gyldig
+**Grammatikk for alle egenskaper** (`web/grammar.rs`, `web/properties.rs`): 400 egenskaper med det de
+kan si, skrevet slik standardene skriver det. En verdi motoren ikke forstår, blir borte, og den
+forrige gyldige gjelder, som i andre nettlesere. Før kunne én ny skrivemåte ta med seg
+reserven siden hadde skrevet. Prøvd mot Chromium med 43 241 ulike linjer fra tjue store CSS-pakker:
+ingen gyldig linje blir kastet. `@supports` og `CSS.supports` svarer nå sant (før alltid ja).
+**Selektorer:** `:has()` ser på plassen (`:has(> x)`, `:has(+ x)`), `:nth-child(2 of .a)`, `:required`,
+`:read-only`, `:valid`, `:enabled`, `:lang()`, `:dir()`, `:open`, `:target`. En ukjent selektor tar med
+seg hele regelen, som standarden sier.
+**Tall og farger:** `round`, `mod`, `abs`, `sin`, `sqrt`, `pow` og resten, `infinity`, vinkler og tider i
+`calc()`, lengde delt på lengde, `@property`, `light-dark()`, `hwb()`, farger laget av andre
+(`rgb(from …)`), og `color-mix` i Oklab. Tailwind 4 bruker mye av dette.
+**`element.style`** tar bare imot gyldige verdier, og svarer på deler av et kort navn
+(`margin` → `marginTop`). De offisielle prøvene: tegnede 1267 av 2410 (før 1229), deltester 2558 av
+5704 (før 2259).
+**Testkjøreren** sletter startbildene etter en grønn prøve; hele settet fylte disken (128 MB hver).

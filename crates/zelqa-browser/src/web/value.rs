@@ -4,9 +4,11 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-use alloc::string::String;
+use alloc::format;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::reckon;
 use super::sheet::split_top;
 
 /// To the nearest whole pixel.
@@ -181,6 +183,7 @@ pub fn length(text: &str, units: &Units) -> Option<Len> {
     match sum(text, units, 0)? {
         Value::Length(len) => Some(len),
         Value::Number(v) => (v == 0.0).then_some(Len::ZERO),
+        Value::Angle(_) | Value::Time(_) => None,
     }
 }
 
@@ -188,6 +191,77 @@ pub fn length(text: &str, units: &Units) -> Option<Len> {
 enum Value {
     Number(f32),
     Length(Len),
+    /// In degrees, and in seconds.
+    Angle(f32),
+    Time(f32),
+}
+
+/// The value with every calculation in it that waits for no size done, so that those who
+/// read it meet plain numbers. `None` when there is none.
+pub(super) fn reckoned(text: &str, units: &Units) -> Option<String> {
+    const SOME: [&str; 24] = [
+        "calc",
+        "min",
+        "max",
+        "clamp",
+        "round",
+        "mod",
+        "rem",
+        "abs",
+        "sign",
+        "sin",
+        "cos",
+        "tan",
+        "asin",
+        "acos",
+        "atan",
+        "atan2",
+        "sqrt",
+        "pow",
+        "exp",
+        "log",
+        "hypot",
+        "-webkit-calc",
+        "-moz-calc",
+        "progress",
+    ];
+    let bytes = text.as_bytes();
+    let mut out = String::new();
+    let (mut told, mut at) = (0, 0);
+    while let Some(open) = text[at..].find('(').map(|n| n + at) {
+        let part = |b: &u8| b.is_ascii_alphanumeric() || *b == b'-';
+        let name = open - bytes[..open].iter().rev().take_while(|b| part(b)).count();
+        at = open + 1;
+        if text[name..open].eq_ignore_ascii_case("url") {
+            at = text[open..].find(')').map_or(text.len(), |n| open + n);
+            continue;
+        }
+        if !SOME
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(&text[name..open]))
+        {
+            continue;
+        }
+        let Some((value, rest)) = single(&text[name..], units, 0) else {
+            continue;
+        };
+        let short = |v: f32, unit: &str| Some(format!("{v}{unit}"));
+        let made = match value {
+            Value::Number(v) => short(v, ""),
+            Value::Angle(v) => short(v, "deg"),
+            Value::Time(v) => short(v, "s"),
+            Value::Length(Len::Sum(px, 0.0)) => short(px, "px"),
+            Value::Length(Len::Sum(0.0, share)) => short(share, "%"),
+            Value::Length(_) => None,
+        };
+        at = text.len() - rest.len();
+        if let Some(made) = made {
+            out.push_str(&text[told..name]);
+            out.push_str(&made);
+            told = at;
+        }
+    }
+    (told > 0).then(|| out + &text[told..])
 }
 
 /// What a sum, a product or a function of lengths comes to.
@@ -205,10 +279,19 @@ fn sum(text: &str, units: &Units, depth: usize) -> Option<Value> {
             (Some(Value::Number(a)), Value::Number(b)) => {
                 Value::Number(if minus { a - b } else { a + b })
             }
+            (Some(Value::Angle(a)), Value::Angle(b)) => {
+                Value::Angle(if minus { a - b } else { a + b })
+            }
+            (Some(Value::Time(a)), Value::Time(b)) => {
+                Value::Time(if minus { a - b } else { a + b })
+            }
+            (Some(Value::Angle(_) | Value::Time(_)), _) | (_, Value::Angle(_) | Value::Time(_)) => {
+                return None;
+            }
             (Some(a), b) => {
                 let len = |v: Value| match v {
                     Value::Length(l) => l,
-                    Value::Number(n) => Len::px(n),
+                    Value::Number(n) | Value::Angle(n) | Value::Time(n) => Len::px(n),
                 };
                 let b = len(b);
                 Value::Length(len(a).plus(if minus { b.times(-1.0) } else { b }))
@@ -241,6 +324,24 @@ fn product<'a>(text: &'a str, units: &Units, depth: usize) -> Option<(Value, &'a
             | (Value::Number(n), Value::Length(l), b'*') => Value::Length(l.times(n)),
             (Value::Number(a), Value::Number(b), _) if b != 0.0 => Value::Number(a / b),
             (Value::Length(l), Value::Number(n), _) if n != 0.0 => Value::Length(l.times(1.0 / n)),
+            (Value::Angle(a), Value::Number(n), b'*')
+            | (Value::Number(n), Value::Angle(a), b'*') => Value::Angle(a * n),
+            (Value::Angle(a), Value::Number(n), _) if n != 0.0 => Value::Angle(a / n),
+            (Value::Time(a), Value::Number(n), b'*') | (Value::Number(n), Value::Time(a), b'*') => {
+                Value::Time(a * n)
+            }
+            (Value::Time(a), Value::Number(n), _) if n != 0.0 => Value::Time(a / n),
+            // How many times one goes in the other.
+            (Value::Angle(a), Value::Angle(b), b'/') | (Value::Time(a), Value::Time(b), b'/')
+                if b != 0.0 =>
+            {
+                Value::Number(a / b)
+            }
+            (Value::Length(a), Value::Length(b), b'/')
+                if !a.is_share() && !b.is_share() && b.exact(0.0) != 0.0 =>
+            {
+                Value::Number(a.exact(0.0) / b.exact(0.0))
+            }
             _ => return None,
         };
     }
@@ -284,11 +385,40 @@ fn single<'a>(text: &'a str, units: &Units, depth: usize) -> Option<(Value, &'a 
             b"in" => px(v * 96.0),
             b"cm" => px(v * 96.0 / 2.54),
             b"mm" => px(v * 9.6 / 2.54),
+            b"q" => px(v * 2.4 / 2.54),
+            b"cap" => px(v * units.em * 0.72),
+            b"ic" => px(v * units.em),
+            b"deg" => Value::Angle(v),
+            b"turn" => Value::Angle(v * 360.0),
+            b"grad" => Value::Angle(v * 0.9),
+            b"rad" => Value::Angle(v * 180.0 / core::f32::consts::PI),
+            b"s" => Value::Time(v),
+            b"ms" => Value::Time(v / 1000.0),
             _ => return None,
         };
         return Some((value, &rest[end..]));
     }
-    // A function, or only parentheses.
+    // A number that goes by a name.
+    let word = text.strip_prefix('-').unwrap_or(text);
+    let end = word
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(word.len());
+    if !word[end..].starts_with('(') {
+        let v = match word[..end].to_ascii_lowercase().as_str() {
+            "pi" => core::f32::consts::PI,
+            "e" => core::f32::consts::E,
+            "infinity" => super::reckon::ENDLESS,
+            "nan" => 0.0,
+            _ => return single_group(text, units, depth),
+        };
+        let v = if word.len() < text.len() { -v } else { v };
+        return Some((Value::Number(v), &word[end..]));
+    }
+    single_group(text, units, depth)
+}
+
+/// A function, or only parentheses.
+fn single_group<'a>(text: &'a str, units: &Units, depth: usize) -> Option<(Value, &'a str)> {
     let open = text.find('(')?;
     let mut nested = 0;
     let close = text.bytes().enumerate().skip(open).find_map(|(i, b)| {
@@ -306,7 +436,7 @@ fn single<'a>(text: &'a str, units: &Units, depth: usize) -> Option<(Value, &'a 
     let lens = |parts: Vec<Value>| -> Vec<Len> {
         let each = parts.into_iter().map(|v| match v {
             Value::Length(l) => l,
-            Value::Number(n) => Len::px(n),
+            Value::Number(n) | Value::Angle(n) | Value::Time(n) => Len::px(n),
         });
         each.collect()
     };
@@ -316,6 +446,8 @@ fn single<'a>(text: &'a str, units: &Units, depth: usize) -> Option<(Value, &'a 
         "min" | "max" | "clamp" => {
             let parts = parts()?;
             let all_numbers = parts.iter().all(|p| matches!(p, Value::Number(_)));
+            let all_angles = parts.iter().all(|p| matches!(p, Value::Angle(_)));
+            let all_times = parts.iter().all(|p| matches!(p, Value::Time(_)));
             let made = match (name.as_str(), lens(parts)) {
                 (_, all) if all.is_empty() => return None,
                 ("min", all) => simple(Len::Least(all.into())),
@@ -328,6 +460,8 @@ fn single<'a>(text: &'a str, units: &Units, depth: usize) -> Option<(Value, &'a 
             };
             match made {
                 Len::Sum(v, _) if all_numbers => Value::Number(v),
+                Len::Sum(v, _) if all_angles => Value::Angle(v),
+                Len::Sum(v, _) if all_times => Value::Time(v),
                 len => Value::Length(len),
             }
         }
@@ -337,9 +471,96 @@ fn single<'a>(text: &'a str, units: &Units, depth: usize) -> Option<(Value, &'a 
             None => Len::ZERO,
         }),
         "fit-content" => Value::Length(lens(parts()?).pop()?),
+        "round" => {
+            let mut all = split_top(inner, ',');
+            let how = all[0].trim().to_ascii_lowercase();
+            let named = matches!(how.as_str(), "nearest" | "up" | "down" | "to-zero");
+            if named {
+                all.remove(0);
+            }
+            let one = |at: usize| sum(all.get(at)?, units, depth + 1);
+            let step = one(1).unwrap_or(Value::Number(1.0));
+            alike(one(0)?, step, |a, b| reckon::rounded(&how, a, b))?
+        }
+        "mod" | "rem" | "atan2" | "hypot" | "pow" | "log" => {
+            let mut all = parts()?.into_iter();
+            let (a, b) = (all.next()?, all.next());
+            match (name.as_str(), b) {
+                ("mod", Some(b)) => alike(a, b, |a, b| a - b * reckon::floor(a / b))?,
+                ("rem", Some(b)) => alike(a, b, |a, b| a % b)?,
+                ("atan2", Some(b)) => match alike(a, b, reckon::angle_of)? {
+                    Value::Number(v) | Value::Angle(v) | Value::Time(v) => Value::Angle(v),
+                    Value::Length(l) => Value::Angle(l.exact(0.0)),
+                },
+                ("hypot", Some(b)) => {
+                    let first = alike(a, b, |a, b| reckon::root(a * a + b * b))?;
+                    all.try_fold(first, |a, b| {
+                        alike(a, b, |a, b| reckon::root(a * a + b * b))
+                    })?
+                }
+                ("hypot", None) => a,
+                ("pow", Some(b)) => alike(a, b, reckon::power)?,
+                ("log", None) => alike(a, Value::Number(1.0), |a, _| reckon::log(a))?,
+                ("log", Some(b)) => alike(a, b, |a, b| reckon::log(a) / reckon::log(b))?,
+                _ => return None,
+            }
+        }
+        "abs" | "sign" | "sqrt" | "exp" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" => {
+            let value = sum(inner, units, depth + 1)?;
+            let v = match &value {
+                Value::Number(v) | Value::Angle(v) | Value::Time(v) => *v,
+                Value::Length(l) if !l.is_share() => l.exact(0.0),
+                Value::Length(_) => return None,
+            };
+            // A plain number is one of radians.
+            let turned = || match value {
+                Value::Angle(v) => sin_cos(degrees((v, "deg"))),
+                _ => sin_cos(degrees((v, "rad"))),
+            };
+            let side = || reckon::root(1.0 - v * v);
+            match name.as_str() {
+                "abs" => alike(value, Value::Number(0.0), |a, _| a.abs())?,
+                "sign" if v == 0.0 => Value::Number(0.0),
+                "sign" => Value::Number(v.signum()),
+                "sqrt" => Value::Number(reckon::root(v)),
+                "exp" => Value::Number(reckon::exp(v)),
+                "sin" => Value::Number(turned().0),
+                "cos" => Value::Number(turned().1),
+                "tan" => {
+                    let (sin, cos) = turned();
+                    Value::Number(if cos == 0.0 {
+                        reckon::ENDLESS
+                    } else {
+                        sin / cos
+                    })
+                }
+                "asin" => Value::Angle(reckon::angle_of(v, side())),
+                "acos" => Value::Angle(reckon::angle_of(side(), v)),
+                _ => Value::Angle(reckon::angle_of(v, 1.0)),
+            }
+        }
         _ => return None,
     };
     Some((value, rest))
+}
+
+/// What `make` makes of two that are alike, as one of the same kind. A plain number goes
+/// with all of them.
+fn alike(a: Value, b: Value, make: impl Fn(f32, f32) -> f32) -> Option<Value> {
+    let plain = |v: &Value| match v {
+        Value::Number(v) | Value::Angle(v) | Value::Time(v) => Some(*v),
+        Value::Length(l) => (!l.is_share()).then(|| l.exact(0.0)),
+    };
+    let made = make(plain(&a)?, plain(&b)?);
+    if !made.is_finite() {
+        return None;
+    }
+    Some(match (a, b) {
+        (Value::Length(_), _) | (_, Value::Length(_)) => Value::Length(Len::px(made)),
+        (Value::Angle(_), _) | (_, Value::Angle(_)) => Value::Angle(made),
+        (Value::Time(_), _) | (_, Value::Time(_)) => Value::Time(made),
+        _ => Value::Number(made),
+    })
 }
 
 /// One number where nothing in it waits for a size.
@@ -417,10 +638,56 @@ teal 008080 thistle d8bfd8 tomato ff6347 turquoise 40e0d0 violet ee82ee wheat f5
 yellow ffff00 yellowgreen 9acd32 canvas ffffff canvastext 000000 linktext 0000ee buttonface efefef \
 buttontext 000000 field ffffff fieldtext 000000 graytext 808080 highlight 3b82f6 highlighttext ffffff";
 
+/// Whether a colour goes by this name.
+pub(super) fn is_named(word: &str) -> bool {
+    let mut names = NAMED.split_ascii_whitespace().step_by(2);
+    let others = [
+        "transparent",
+        "currentcolor",
+        "accentcolor",
+        "accentcolortext",
+        "activetext",
+        "buttonborder",
+        "mark",
+        "marktext",
+        "selecteditem",
+        "selecteditemtext",
+        "visitedtext",
+        "-webkit-link",
+        "-webkit-activelink",
+        "-webkit-focus-ring-color",
+        "activeborder",
+        "activecaption",
+        "appworkspace",
+        "background",
+        "buttonhighlight",
+        "buttonshadow",
+        "captiontext",
+        "inactiveborder",
+        "inactivecaption",
+        "inactivecaptiontext",
+        "infobackground",
+        "infotext",
+        "menu",
+        "menutext",
+        "scrollbar",
+        "threeddarkshadow",
+        "threedface",
+        "threedhighlight",
+        "threedlightshadow",
+        "threedshadow",
+        "window",
+        "windowframe",
+        "windowtext",
+    ];
+    names.any(|n| n.eq_ignore_ascii_case(word))
+        || others.iter().any(|n| n.eq_ignore_ascii_case(word))
+}
+
 /// Reads a colour. `current` is the one of the words.
 pub fn ink(text: &str, current: Ink) -> Option<Ink> {
     let text = text.trim();
-    if text.len() > 256 {
+    if text.len() > 1024 {
         return None;
     }
     if let Some(hex) = text.strip_prefix('#') {
@@ -441,24 +708,30 @@ pub fn ink(text: &str, current: Ink) -> Option<Ink> {
         }
         return None;
     };
-    let inner = inner.strip_suffix(')')?;
-    if name == "color-mix" {
-        let parts = split_top(inner, ',');
-        let one = |part: &str| -> Option<(Ink, Option<f32>)> {
-            let words = split_top(part, ' ');
-            let share = words.iter().find_map(|w| number(w).filter(|n| n.1 == "%"));
-            let name = words.iter().find(|w| number(w).is_none())?;
-            Some((ink(name, current)?, share.map(|s| s.0 / 100.0)))
-        };
-        let ((a, first), (b, second)) = (one(parts.get(1)?)?, one(parts.get(2)?)?);
-        let part = second.or(first.map(|f| 1.0 - f)).unwrap_or(0.5);
-        // What has no colour lends none.
-        return Some(match (a.a, b.a) {
-            (_, 0) => a.faded(1.0 - part),
-            (0, _) => b.faded(part),
-            _ => a.toward(b, part),
-        });
+    let inner = inner.strip_suffix(')')?.trim();
+    match name {
+        "color-mix" => return mixed(inner, current),
+        // The page is shown on light paper.
+        "light-dark" => return ink(split_top(inner, ',').first()?, current),
+        "contrast-color" => {
+            let on = ink(inner, current)?;
+            let bright = 3 * u32::from(on.r) + 6 * u32::from(on.g) + u32::from(on.b);
+            return Some(if bright > 1500 {
+                Ink::BLACK
+            } else {
+                Ink::rgba(255, 255, 255, 255)
+            });
+        }
+        _ => {}
     }
+    let made;
+    let inner = match inner.strip_prefix("from ") {
+        Some(rest) => {
+            made = made_from(name, rest, current)?;
+            made.as_str()
+        }
+        None => inner,
+    };
     let spaced = inner.replace([',', '/'], " ");
     let mut parts: Vec<(f32, &str)> = Vec::new();
     for word in split_top(&spaced, ' ') {
@@ -486,6 +759,14 @@ pub fn ink(text: &str, current: Ink) -> Option<Ink> {
             let (s, l) = (of(1, 100.0)? / 100.0, of(2, 100.0)? / 100.0);
             hsl(degrees(parts[0]), s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
         }
+        "hwb" => {
+            let (w, b) = (of(1, 100.0)? / 100.0, of(2, 100.0)? / 100.0);
+            let over = (w + b).max(1.0);
+            let (w, b) = (w / over, b / over);
+            let pure = hsl(degrees(*parts.first()?), 1.0, 0.5);
+            let one = |v: f32| v * (1.0 - w - b) + w * 255.0;
+            (one(pure.0), one(pure.1), one(pure.2))
+        }
         "oklch" => {
             let (l, c) = (of(0, 1.0)?, of(1, 0.4)?);
             let (sin, cos) = sin_cos(degrees(*parts.get(2)?));
@@ -501,6 +782,208 @@ pub fn ink(text: &str, current: Ink) -> Option<Ink> {
         _ => return None,
     };
     Some(Ink::rgba(byte(r), byte(g), byte(b), byte(alpha * 255.0)))
+}
+
+/// `color-mix(in oklab, red 20%, blue)`.
+fn mixed(inner: &str, current: Ink) -> Option<Ink> {
+    let parts = split_top(inner, ',');
+    let one = |part: &str| -> Option<(Ink, Option<f32>)> {
+        let words = split_top(part, ' ');
+        let share = words.iter().find_map(|w| number(w).filter(|n| n.1 == "%"));
+        let name = words.iter().find(|w| number(w).is_none())?;
+        Some((ink(name, current)?, share.map(|s| s.0 / 100.0)))
+    };
+    // Where nothing is said of how, it is in Oklab.
+    let has_space = parts.first()?.trim_start().starts_with("in ");
+    let space = if has_space {
+        parts[0].trim()
+    } else {
+        "in oklab"
+    };
+    let from = usize::from(has_space);
+    let ((a, first), (b, second)) = (one(parts.get(from)?)?, one(parts.get(from + 1)?)?);
+    let (first, second) = match (first, second) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, 1.0 - a),
+        (None, Some(b)) => (1.0 - b, b),
+        (None, None) => (0.5, 0.5),
+    };
+    let all = first + second;
+    if all <= 0.0 {
+        return None;
+    }
+    // Shares that do not make a whole leave the rest of it clear.
+    let fade = |ink: Ink| if all < 1.0 { ink.faded(all) } else { ink };
+    let part = second / all;
+    // What has no colour lends none.
+    Some(fade(match (a.a, b.a) {
+        (_, 0) => a.faded(1.0 - part),
+        (0, _) => b.faded(part),
+        _ if space.contains("lab") || space.contains("lch") => {
+            let ((l1, a1, b1), (l2, a2, b2)) = (to_oklab(a), to_oklab(b));
+            // Each counts by how much there is of it.
+            let (w1, w2) = (f32::from(a.a) * (1.0 - part), f32::from(b.a) * part);
+            let whole = w1 + w2;
+            let mix = |x: f32, y: f32| (x * w1 + y * w2) / whole;
+            let (r, g, b) = oklab(mix(l1, l2), mix(a1, a2), mix(b1, b2));
+            let byte = |v: f32| round(v.clamp(0.0, 255.0)) as u8;
+            Ink::rgba(byte(r), byte(g), byte(b), byte(whole))
+        }
+        _ => a.toward(b, part),
+    }))
+}
+
+/// The light that `v`, of 0 to 255, is on a screen.
+fn from_screen(v: u8) -> f32 {
+    let v = f32::from(v) / 255.0;
+    match v <= 0.040_45 {
+        true => v / 12.92,
+        false => reckon::power((v + 0.055) / 1.055, 2.4),
+    }
+}
+
+fn to_oklab(ink: Ink) -> (f32, f32, f32) {
+    let (r, g, b) = (from_screen(ink.r), from_screen(ink.g), from_screen(ink.b));
+    let cube_root = |v: f32| {
+        if v <= 0.0 {
+            0.0
+        } else {
+            reckon::power(v, 1.0 / 3.0)
+        }
+    };
+    let l = cube_root(0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b);
+    let m = cube_root(0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b);
+    let s = cube_root(0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b);
+    (
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    )
+}
+
+fn to_cie_lab(ink: Ink) -> (f32, f32, f32) {
+    let (r, g, b) = (from_screen(ink.r), from_screen(ink.g), from_screen(ink.b));
+    let x = 0.436_074_7 * r + 0.385_064_9 * g + 0.143_080_4 * b;
+    let y = 0.222_504_5 * r + 0.716_878_6 * g + 0.060_616_9 * b;
+    let z = 0.013_932_2 * r + 0.097_104_5 * g + 0.714_173_3 * b;
+    let f = |v: f32| match v > 0.008_856 {
+        true => reckon::power(v, 1.0 / 3.0),
+        false => (903.3 * v + 16.0) / 116.0,
+    };
+    let (x, y, z) = (f(x / 0.964_22), f(y), f(z / 0.825_21));
+    (116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z))
+}
+
+/// Hue in degrees, and how full and how light it is, from 0 to 1.
+fn to_hsl(ink: Ink) -> (f32, f32, f32) {
+    let all = [ink.r, ink.g, ink.b].map(|v| f32::from(v) / 255.0);
+    let (most, least) = (
+        all[0].max(all[1]).max(all[2]),
+        all[0].min(all[1]).min(all[2]),
+    );
+    let (light, span) = ((most + least) / 2.0, most - least);
+    if span == 0.0 {
+        return (0.0, 0.0, light);
+    }
+    let hue = match most {
+        v if v == all[0] => (all[1] - all[2]) / span,
+        v if v == all[1] => (all[2] - all[0]) / span + 2.0,
+        _ => (all[0] - all[1]) / span + 4.0,
+    };
+    let full = span / (1.0 - (2.0 * light - 1.0).abs());
+    (degrees((hue * 60.0, "deg")), full, light)
+}
+
+/// `red calc(l * 0.5) c h / 50%` after `from`, as the plain parts of the colour: each
+/// letter stands for what the first colour has of it.
+fn made_from(name: &str, rest: &str, current: Ink) -> Option<String> {
+    let words = split_top(rest, ' ');
+    let from = ink(words.first()?, current)?;
+    let round_way = |(l, a, b): (f32, f32, f32)| {
+        (
+            l,
+            reckon::root(a * a + b * b),
+            degrees((reckon::angle_of(b, a), "deg")),
+        )
+    };
+    let mut space = "";
+    let mut wanted = &words[1..];
+    if name == "color" {
+        space = wanted.first()?;
+        wanted = &wanted[1..];
+    }
+    let (names, all) = match name {
+        "rgb" | "rgba" => (
+            ["r", "g", "b"],
+            (from.r.into(), from.g.into(), from.b.into()),
+        ),
+        "color" => {
+            let one = |v: u8| f32::from(v) / 255.0;
+            (["r", "g", "b"], (one(from.r), one(from.g), one(from.b)))
+        }
+        "hsl" | "hsla" => {
+            let (h, s, l) = to_hsl(from);
+            (["h", "s", "l"], (h, s * 100.0, l * 100.0))
+        }
+        "hwb" => {
+            let all = [from.r, from.g, from.b].map(|v| f32::from(v) / 2.55);
+            let white = all[0].min(all[1]).min(all[2]);
+            let black = 100.0 - all[0].max(all[1]).max(all[2]);
+            (["h", "w", "b"], (to_hsl(from).0, white, black))
+        }
+        "oklab" => (["l", "a", "b"], to_oklab(from)),
+        "oklch" => (["l", "c", "h"], round_way(to_oklab(from))),
+        "lab" => (["l", "a", "b"], to_cie_lab(from)),
+        "lch" => (["l", "c", "h"], round_way(to_cie_lab(from))),
+        _ => return None,
+    };
+    let known = [
+        (names[0], all.0),
+        (names[1], all.1),
+        (names[2], all.2),
+        ("alpha", f32::from(from.a) / 255.0),
+    ];
+    let mut out = String::from(space);
+    let mut has_alpha = false;
+    for word in wanted {
+        if *word == "/" {
+            has_alpha = true;
+            continue;
+        }
+        out.push(' ');
+        out.push_str(&with_letters(word, &known));
+    }
+    if !has_alpha {
+        out.push_str(&format!(" {}", f32::from(from.a) / 255.0));
+    }
+    let units = Units {
+        em: 16.0,
+        rem: 16.0,
+        wide: 0.0,
+        high: 0.0,
+        held: 0.0,
+    };
+    Some(reckoned(&out, &units).unwrap_or(out))
+}
+
+/// `text` with each of the names in `known` that stands by itself made its number.
+fn with_letters(text: &str, known: &[(&str, f32)]) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let letters = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '%' | '-');
+        let end = match c.is_ascii_alphabetic() || c.is_ascii_digit() || c == '.' {
+            true => rest.find(|c| !letters(c)).unwrap_or(rest.len()),
+            false => c.len_utf8(),
+        };
+        let word = &rest[..end];
+        match known.iter().find(|k| k.0 == word) {
+            Some((_, v)) => out.push_str(&v.to_string()),
+            None => out.push_str(word),
+        }
+        rest = &rest[end..];
+    }
+    out
 }
 
 fn from_hex(hex: &str) -> Option<Ink> {

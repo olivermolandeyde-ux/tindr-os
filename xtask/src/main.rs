@@ -3655,6 +3655,19 @@ fn run_ab_image_boot(a: Arch, _t: &QemuTest) -> Result<qemu::Outcome, String> {
 }
 
 /// `just test`: every QEMU test on each requested architecture.
+/// Takes away the disks a test was started from: they are large, and made anew each time.
+fn drop_images(dir: &std::path::Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            drop_images(&path);
+        } else if entry.file_name() == "esp.img" || entry.file_name() == "vars.fd" {
+            // One that cannot be taken away only takes up room.
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 fn test(arches: &[Arch], only: Option<&str>) -> Result<(), String> {
     let tests: Vec<&QemuTest> = QEMU_TESTS
         .iter()
@@ -3673,8 +3686,10 @@ fn test(arches: &[Arch], only: Option<&str>) -> Result<(), String> {
                 println!("  | {l}");
             }
             println!("{}", o.summary);
-            if !o.passed {
-                failures += 1;
+            match o.passed {
+                // What one that failed was started from may be needed to find out why.
+                true => drop_images(&image::build_dir(a, t.name)),
+                false => failures += 1,
             }
             summaries.push(o.summary);
         }
