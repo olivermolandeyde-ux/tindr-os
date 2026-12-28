@@ -3326,3 +3326,8 @@ andres sider (`X-Frame-Options`, `frame-ancestors`), blir ikke det. Høyst 24 ra
 og tre nivåer. `<video>` viser forhåndsbildet sitt, men spiller ikke av ennå.
 **Svakheter:** en side får ikke lese i en ramme fra samme nettsted, skjemaer i rammer sendes bare
 som adresse, og lister (`<select>`) i en ramme går til neste valg når de trykkes.
+
+**IndexedDB** er på plass og lagres mellom besøk, sammen med `localStorage`. Mange apper og
+innlogginger trenger det. 651 av 813 deltester i de offisielle prøvene består. Resten er mest i
+hvilken rekkefølge feil meldes. Rettet samtidig: en lytter som ble lagt til mens en hendelse ble
+meldt, hørte den samme hendelsen.

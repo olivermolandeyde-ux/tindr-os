@@ -402,4 +402,40 @@ mod tests {
         assert!(!policy("'none'") && !policy("'self'") && !policy("https://c.no"));
         assert!(policy("*") && policy("'self' https://*.a.no") && policy("www.a.no"));
     }
+
+    #[test]
+    fn a_database_keeps_what_scripts_put_in_it_in_the_order_of_its_keys() {
+        let page = "<script>const {log}=console,p=r=>new Promise((y,n)=>{r.onsuccess=()=>y(r.result);r.onerror=()=>n(r.error)});\
+            (async()=>{const o=indexedDB.open('d',2);\
+            o.onupgradeneeded=e=>{log('up',e.oldVersion,e.newVersion);\
+              const s=o.result.createObjectStore('s',{keyPath:'id',autoIncrement:true});\
+              s.createIndex('name','name');s.createIndex('tag','tags',{multiEntry:true})};\
+            const db=await p(o);let t=db.transaction('s','readwrite'),s=t.objectStore('s');\
+            await p(s.add({name:'Kari',tags:['a','b']}));await p(s.put({id:10,name:'Ola',tags:['b'],d:new Date(5)}));\
+            log(await p(s.add({name:'Bo'})));\
+            s=db.transaction('s').objectStore('s');\
+            log((await p(s.getAll())).map(v=>v.id).join(),(await p(s.get(10))).d.getTime());\
+            log(await p(s.count(IDBKeyRange.bound(2,10))),(await p(s.index('tag').getAllKeys('b'))).join());\
+            const seen=[];await new Promise(y=>{s.index('name').openCursor(null,'prev').onsuccess=e=>{\
+              const c=e.target.result;if(!c)return y();seen.push(c.key);c.continue()}});log(seen.join());\
+            t=db.transaction('s','readwrite');t.onabort=()=>log('abort',t.error.name);\
+            t.objectStore('s').clear();t.objectStore('s').add({id:1});t.objectStore('s').add({id:1});\
+            await new Promise(y=>setTimeout(y,50));log(await p(db.transaction('s').objectStore('s').count()));\
+            try{db.transaction('s').objectStore('s').put({})}catch(e){log(e.name)}\
+            log(Object.keys(localStorage).length)})()</script>";
+        assert_eq!(
+            lines(page, 2000.0),
+            [
+                "up 0 2",
+                "11",
+                "1,10,11 5",
+                "1 1,10",
+                "Ola,Kari,Bo",
+                "abort ConstraintError",
+                "3",
+                "ReadOnlyError",
+                "0"
+            ]
+        );
+    }
 }

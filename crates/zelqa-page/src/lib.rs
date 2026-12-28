@@ -39,6 +39,7 @@ const WEB: &str = concat!(
     include_str!("web/4_net.js"),
     include_str!("web/5_window.js"),
     include_str!("web/7_canvas.js"),
+    include_str!("web/8_database.js"),
     include_str!("web/6_rest.js"),
 );
 

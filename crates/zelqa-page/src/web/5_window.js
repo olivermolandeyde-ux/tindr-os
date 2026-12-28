@@ -55,7 +55,7 @@
   class Storage {
     constructor(lasts) {
       const all = new Map(), kept = N.stored(lasts);
-      for (let i = 0; i + 1 < kept.length; i += 2) all.set(kept[i], kept[i + 1]);
+      for (let i = 0; i + 1 < kept.length; i += 2) if (!kept[i].startsWith('\u0001')) all.set(kept[i], kept[i + 1]);
       Object.defineProperty(this, state, { value: all });
       lasting.set(all, !!lasts);
     }

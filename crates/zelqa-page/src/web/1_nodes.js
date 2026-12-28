@@ -21,8 +21,9 @@
     const event = new ErrorEvent('error', { message: 'Uncaught ' + String(e), error: e, cancelable: true });
     if (G.dispatchEvent(event)) console.error('Uncaught', e);
   };
+  H.thrown = 0;
   const guard = (f, me, ...args) => {
-    try { return f.apply(me, args); } catch (e) { report(e); }
+    try { return f.apply(me, args); } catch (e) { H.thrown++; report(e); }
   };
 
   // ----- errors -----
@@ -116,7 +117,7 @@
   const above = at => {
     if (at === G || !at) return null;
     if (at === document) return G;
-    if (!(at instanceof Node)) return null;
+    if (!(at instanceof Node)) return at[state]?.up ?? null;
     return at.parentNode || N.hostOf(at) || null;
   };
   const keep = at => {
@@ -144,6 +145,8 @@
     s.at = at;
     s.phase = phase;
     const held = at[listeners];
+    // Those that are added while they are told hear of the next, not of this.
+    const live = held && held.all.get(event.type), all = live && live.slice();
     if (!down) {
       const f = own(at, event.type);
       if (typeof f === 'function') {
@@ -153,14 +156,13 @@
         if (got === false) event.preventDefault();
       }
     }
-    const all = held && held.all.get(event.type);
     if (!all) return;
-    for (const one of all.slice()) {
+    for (const one of all) {
       if (s.ended) return;
       if (one.gone || down !== one.capture) continue;
       if (one.once) {
         one.gone = true;
-        all.splice(all.indexOf(one), 1);
+        live.splice(live.indexOf(one), 1);
       }
       s.passive = one.passive;
       if (typeof one.f === 'function') guard(one.f, at, event);
