@@ -23,7 +23,7 @@ use zelqa_browser::web::sheet::{Beside, Sheets};
 use zelqa_browser::web::style::{Styled, Which, looked_at, styled};
 use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
 use zelqa_gfx::TextFace;
-use zelqa_page::{Answer, Ask, Scripts, Wish};
+use zelqa_page::{Answer, Ask, Scripts, Stands, Wish};
 
 pub mod probe;
 
@@ -100,6 +100,8 @@ struct Measured {
     sheets: Rc<Sheets>,
     fonts: Rc<Fonts>,
     size: (i32, i32),
+    /// How far what is scrolled by itself has gone, by its element.
+    rolled: BTreeMap<u32, (i32, i32)>,
     /// What has been asked about lately, for one version of the page.
     styles: RefCell<Styles>,
 }
@@ -112,22 +114,36 @@ type Styles = (
     Option<Element>,
 );
 
-fn places_of(layout: &Layout) -> Vec<(u32, [f32; 4])> {
+fn stands_in(layout: &Layout) -> Stands {
     let place = |r: &PxRect| [r.x as f32, r.y as f32, r.w as f32, r.h as f32];
-    layout
-        .places
-        .iter()
-        .map(|(key, r)| (*key, place(r)))
-        .collect()
+    let places = layout.places.iter().map(|(key, r)| (*key, place(r)));
+    Stands {
+        places: places.collect(),
+        inside: layout.inside.clone(),
+        sizes: layout.sizes.clone(),
+        rolled: gone_in(layout),
+    }
+}
+
+/// How far what is scrolled by itself has gone, by its element.
+fn gone_in(layout: &Layout) -> Vec<(u32, (i32, i32))> {
+    layout.areas.iter().map(|a| (a.key, a.gone)).collect()
 }
 
 impl zelqa_page::Measure for Measured {
-    fn places(&self, root: &Element) -> Vec<(u32, [f32; 4])> {
+    fn places(&self, root: &Element) -> Stands {
         let pictures = Pictures::default();
-        let fields = Fields::default();
+        let mut fields = Fields::default();
+        if !self.rolled.is_empty() {
+            let dom = Dom::new(root);
+            let each = dom.nodes.iter().enumerate();
+            fields.rolled = each
+                .filter_map(|(at, n)| Some((at, *self.rolled.get(&n.el.key)?)))
+                .collect();
+        }
         let with = (&self.fonts, &pictures, &fields);
         let shown = show_filled(root, &self.sheets, with, self.size.0, self.size.1);
-        places_of(&shown.layout)
+        stands_in(&shown.layout)
     }
 
     fn style(
@@ -457,6 +473,10 @@ impl Page {
             sheets: self.sheets(),
             fonts: self.fonts.clone(),
             size: (self.wide.get(), self.view.get()),
+            rolled: match &*self.laid.borrow() {
+                Some((_, layout, _)) => gone_in(layout).into_iter().collect(),
+                None => BTreeMap::new(),
+            },
             styles: RefCell::default(),
         })
     }
@@ -549,6 +569,7 @@ impl Page {
             None => return Vec::new(),
         };
         let mut out = Vec::new();
+        let mut rolls = Vec::new();
         for wish in all {
             match wish {
                 Wish::Go(to, _) => match to.strip_prefix('#') {
@@ -556,6 +577,7 @@ impl Page {
                     None => out.extend(self.lead(&to).map(Wished::Go)),
                 },
                 Wish::Scroll(to) => out.push(Wished::Scroll(to)),
+                Wish::Roll(key, to) => rolls.push((key, to)),
                 Wish::Send(action, post, body) => {
                     let did = self.sent(Sending { action, post, body });
                     out.push(Wished::Did(did));
@@ -579,6 +601,9 @@ impl Page {
                     out.push(Wished::Did(self.changed()));
                 }
             }
+        }
+        if !rolls.is_empty() && self.roll_as_wished(rolls) {
+            out.push(Wished::Did(Did::Changed));
         }
         out
     }
@@ -977,12 +1002,18 @@ impl Page {
         }
         self.wide.set(width);
         if let Some(scripts) = &mut *self.scripts.borrow_mut() {
-            scripts.set_measure(self.measure());
-            scripts.set_places(places_of(&layout), layout.height as f32);
+            scripts.set_places(stands_in(&layout), layout.height as f32);
         }
+        self.rolled(&layout);
         layout.stick(self.down.get(), size.1);
         let layout = Rc::new(layout);
         *self.laid.borrow_mut() = Some((size, layout.clone(), behind));
+        let measure = self.is_live().then(|| self.measure());
+        if let Some(measure) = measure
+            && let Some(scripts) = &mut *self.scripts.borrow_mut()
+        {
+            scripts.set_measure(measure);
+        }
         (layout, behind)
     }
 
@@ -1261,22 +1292,117 @@ impl Page {
             Action::TextInput { id } if i.rect.contains(x, y) => id.parse::<usize>().ok(),
             _ => None,
         });
-        let Some(at) = under else {
-            return false;
-        };
-        let mut held = self.fields.borrow_mut();
-        let Some(&(now, most)) = held.scroll.borrow().get(&at) else {
-            return false;
+        let held = self.fields.borrow();
+        let now = under.and_then(|at| Some((at, *held.scroll.borrow().get(&at)?)));
+        drop(held);
+        let Some((at, (now, most))) = now else {
+            return self.wheel_in_area(width, (x, y), by);
         };
         let to = (now + by).clamp(0, most);
         if to == now {
-            return false;
+            return self.wheel_in_area(width, (x, y), by);
         }
+        let mut held = self.fields.borrow_mut();
         held.scroll.borrow_mut().insert(at, (to, most));
         held.follow = false;
         drop(held);
         self.changed();
         true
+    }
+
+    /// Scrolls what scripts want scrolled, by the numbers of its elements, all at once.
+    fn roll_as_wished(&self, rolls: Vec<(u32, (i32, i32))>) -> bool {
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
+        let at = |key: u32| dom.nodes.iter().position(|n| n.el.key == key && key != 0);
+        let rolls: BTreeMap<usize, (i32, i32)> = (rolls.into_iter())
+            .filter_map(|(key, to)| Some((at(key)?, to)))
+            .collect();
+        self.fields.borrow_mut().rolled.extend(&rolls);
+        self.roll(|laid| {
+            rolls.iter().try_for_each(|(&at, &to)| {
+                let area = laid.areas.iter().position(|a| a.at == at)?;
+                laid.roll(area, to);
+                Some(())
+            })
+        });
+        !rolls.is_empty()
+    }
+
+    /// Has the page as it is laid out scroll what is in it; laid out anew when `how` does
+    /// not find what it is to scroll.
+    fn roll<T>(&self, how: impl FnOnce(&mut Layout) -> Option<T>) -> Option<T> {
+        let mut held = self.laid.borrow_mut();
+        let done = held.as_mut().and_then(|l| how(Rc::make_mut(&mut l.1)));
+        if done.is_none() {
+            *held = None;
+        } else if let Some((_, layout, _)) = &*held {
+            self.rolled(layout);
+            self.tell_places(layout);
+        }
+        done
+    }
+
+    /// Keeps how far all has gone.
+    fn rolled(&self, layout: &Layout) {
+        let mut fields = self.fields.borrow_mut();
+        for a in &layout.areas {
+            fields.rolled.insert(a.at, a.gone);
+        }
+    }
+
+    /// Tells the scripts of the page where all stands now.
+    fn tell_places(&self, layout: &Layout) {
+        if let Ok(mut held) = self.scripts.try_borrow_mut()
+            && let Some(scripts) = &mut *held
+        {
+            scripts.set_places(stands_in(layout), layout.height as f32);
+        }
+    }
+
+    /// Turns the wheel over what is scrolled by itself.
+    fn wheel_in_area(&self, width: i32, at: (i32, i32), by: i32) -> bool {
+        if self.laid(width).areas.is_empty() {
+            return false;
+        }
+        self.roll(|laid| Some(laid.wheel(at, by).is_some())) == Some(true)
+    }
+
+    /// The bar of something scrolled by itself at a point: what it is, and how far that has
+    /// gone.
+    pub(crate) fn bar_at(&self, width: i32, (x, y): (i32, i32)) -> Option<((usize, usize), i32)> {
+        let laid = self.laid(width);
+        let bar = laid.bar_at(x, y)?;
+        let gone = laid.areas[bar.0].gone;
+        Some((bar, if bar.1 == 0 { gone.0 } else { gone.1 }))
+    }
+
+    /// Draws such a bar `by` pixels from where it was when it was at `from`.
+    pub(crate) fn draw_bar(&self, width: i32, bar: (usize, usize), from: i32, by: i32) {
+        self.laid(width);
+        self.roll(|laid| Some(laid.draw_bar(bar, from, by)));
+    }
+
+    /// The largest part of the page that is scrolled by itself goes `by` further: for the
+    /// keys, on a page that is no higher than its window.
+    pub(crate) fn turn(&self, width: i32, by: i32) -> bool {
+        let laid = self.laid(width);
+        let each = laid.areas.iter().enumerate().filter(|(_, a)| a.turns[1]);
+        let size = |a: &zelqa_browser::layout::Area| i64::from(a.rect.w) * i64::from(a.rect.h);
+        let Some(area) = each.max_by_key(|(_, a)| size(a)).map(|a| a.0) else {
+            return false;
+        };
+        self.roll(|laid| {
+            let (x, y) = laid.areas[area].gone;
+            Some(laid.roll(area, (x, y.saturating_add(by))))
+        }) == Some(true)
+    }
+
+    /// Scrolls what is around something that can be pressed so that it is seen.
+    pub(crate) fn bring(&self, width: i32, press: usize) {
+        if !self.laid(width).areas.is_empty() {
+            self.roll(|laid| Some(laid.bring_press(press)));
+        }
     }
 
     /// Takes the choice of the field at `at` further on or back.
@@ -1355,7 +1481,11 @@ impl Page {
             return Some(0);
         }
         let laid = self.laid(width);
-        laid.anchors.iter().find(|a| a.0 == name).map(|a| a.1)
+        if laid.areas.is_empty() {
+            return laid.anchors.iter().find(|a| a.0 == name).map(|a| a.1);
+        }
+        drop(laid);
+        self.roll(|laid| laid.bring_anchor(name)).map(|a| a.0)
     }
 }
 

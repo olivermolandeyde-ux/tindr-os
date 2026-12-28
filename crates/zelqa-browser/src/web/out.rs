@@ -23,8 +23,8 @@ use super::sheet::{Beside, Boxes, Holding, Sheets};
 use super::value::{Ink, Len};
 use crate::html::Element;
 use crate::layout::{
-    Action, Cut, Interactive, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, Round, Stroke,
-    Stuck, Turn,
+    Action, Area, Cut, Interactive, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, Round,
+    Stroke, Stuck, Turn, View, cross,
 };
 
 /// The most pixels of all drawings of a page: 24 MiB.
@@ -37,12 +37,6 @@ const LOWEST: i32 = 2_000_000;
 
 fn color(ink: Ink) -> Color {
     Color::rgb(ink.r, ink.g, ink.b)
-}
-
-fn cross(a: PxRect, b: PxRect) -> PxRect {
-    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
-    let (right, low) = ((a.x + a.w).min(b.x + b.w), (a.y + a.h).min(b.y + b.h));
-    PxRect::new(x, y, (right - x).max(0), (low - y).max(0))
 }
 
 /// How round the corners of a box as large as `rect` are.
@@ -111,6 +105,29 @@ fn part_of(look: &Look, rect: PxRect, round: Round, part: BoxPart) -> (PxRect, R
     (content, round.within(pad))
 }
 
+/// The part of a box that what is in it is seen in, and how large all of that is.
+fn inside_of(frag: &Frag<'_>, look: &Look, (x, y): (i32, i32)) -> (PxRect, (i32, i32)) {
+    let whole = PxRect::new(x, y, frag.w, frag.h);
+    let (rect, _) = part_of(look, whole, Round::default(), BoxPart::Padding);
+    let line = look.border;
+    let far = frag.far(0);
+    let pad = |n: usize| look.padding[n].size(Some(frag.w)).unwrap_or(0).max(0);
+    // What goes past the edge of its content has the same edge after it.
+    let reach = |far: i32, long: i32, n: usize| {
+        let edge = long - line[n] - pad(n);
+        if far > edge { far + pad(n) } else { far }
+    };
+    let wide = reach(far.0, frag.w, 1) - line[3];
+    // How high it all is in a box of lines and blocks tells `filled`, with all its edges.
+    use super::look::Display::{Flex, Grid, InlineFlex, InlineGrid};
+    let high = match look.display {
+        Flex | InlineFlex | Grid | InlineGrid => reach(far.1, frag.h, 2),
+        _ => far.1,
+    };
+    let high = high.max(frag.filled - line[2]) - line[0];
+    (rect, (wide.max(rect.w), high.max(rect.h)))
+}
+
 /// What holds for all that is painted inside a box.
 #[derive(Debug, Clone, Copy)]
 struct Inside {
@@ -152,6 +169,22 @@ struct Painter<'a> {
     /// How high the window is, and whether what is painted now stays in it.
     high: i32,
     sticking: bool,
+    /// The box that is scrolled by itself that is painted now.
+    area: Option<usize>,
+    /// What there was around one that has just begun.
+    opened: Option<Opened>,
+}
+
+/// What holds again when a box that is scrolled by itself has ended.
+#[derive(Debug, Clone, Copy)]
+struct Opened {
+    area: usize,
+    around: Option<usize>,
+    whole: PxRect,
+    sticking: bool,
+    low: i32,
+    presses: usize,
+    paint: usize,
 }
 
 /// A box that is painted after what is around it, by its layer.
@@ -866,7 +899,9 @@ impl<'a> Painter<'a> {
         }
         let mut late: Late<'f, 'b> = Vec::new();
         let before = self.ground.take();
+        let around = self.opened.take();
         self.own(frag, inside, linked, &mut late, Part::All);
+        let opened = self.opened.take();
         let ground = core::mem::replace(&mut self.ground, before);
         late.sort_by_key(|l| (l.0, l.1.at.unwrap_or(usize::MAX)));
         let over = late.split_off(late.partition_point(|l| l.0 < 0));
@@ -875,13 +910,17 @@ impl<'a> Painter<'a> {
         }
         let holds = frag.look.as_ref().is_none_or(|l| {
             let own = l.layer.is_some() || l.opacity < 1.0 || l.is_shifted();
-            own || l.position == Position::Fixed
+            own || opened.is_some() || l.position == Position::Fixed
         });
         match under {
             Some(under) if !holds => under.append(&mut late),
             _ if late.is_empty() => {}
             _ => self.beneath(late, ground, linked),
         }
+        if let Some(opened) = opened {
+            self.end_area(&opened);
+        }
+        self.opened = around;
         if let Some(turned) = turned {
             self.end_turn(turned);
         }
@@ -902,6 +941,13 @@ impl<'a> Painter<'a> {
                 s.paints = (s.paints.0 + more, s.paints.1 + more);
             }
         }
+        for a in &mut self.layout.areas {
+            if a.paint >= end {
+                a.paint -= end - at;
+            } else if a.paint >= at {
+                a.paint += more;
+            }
+        }
     }
 
     /// No such cut: whatever is painted next says its own.
@@ -915,7 +961,7 @@ impl<'a> Painter<'a> {
     /// Begins what is turned as one: where its paints, its places and what can be pressed
     /// in it begin.
     #[inline(never)]
-    fn begin_turn(&mut self, frag: &Frag<'_>, inside: &Inside) -> Option<[usize; 3]> {
+    fn begin_turn(&mut self, frag: &Frag<'_>, inside: &Inside) -> Option<[usize; 4]> {
         let (m, origin) = frag.turn?;
         let part = |v: f32| (v * 65_536.0).clamp(-2e9, 2e9) as i32;
         let turn = Turn {
@@ -936,10 +982,15 @@ impl<'a> Painter<'a> {
         let after = self.layout.paints.len();
         self.forget_cut();
         let l = &self.layout;
-        (after > before).then_some([after - 1, l.places.len(), l.interactive.len()])
+        (after > before).then_some([
+            after - 1,
+            l.places.len(),
+            l.interactive.len(),
+            l.areas.len(),
+        ])
     }
 
-    fn end_turn(&mut self, [at, places, presses]: [usize; 3]) {
+    fn end_turn(&mut self, [at, places, presses, areas]: [usize; 4]) {
         self.forget_cut();
         let l = &mut self.layout;
         let (before, inside) = l.paints.split_at_mut(at + 1);
@@ -955,8 +1006,10 @@ impl<'a> Painter<'a> {
                 deep -= 1;
                 continue;
             }
-            if let Paint::Turn(turn) = paint {
-                deep = turn.many;
+            match paint {
+                Paint::Turn(turn) => deep = turn.many,
+                Paint::Area(view) => deep = view.many,
+                _ => {}
             }
             if let Some(b) = paint.bounds() {
                 let a = round.unwrap_or(b);
@@ -968,20 +1021,137 @@ impl<'a> Painter<'a> {
         turn.rect = round.unwrap_or_default();
         let turn = *turn;
         let to = |r: PxRect| Turn::around(r, |p| Some(turn.to(p)));
-        for (_, r) in &mut l.places[places..] {
+        for (key, r) in &mut l.places[places..] {
+            // Further out it is only turned again.
+            if !l.sizes.iter().any(|s| s.0 == *key) {
+                l.sizes.push((*key, (r.w, r.h)));
+            }
             *r = to(*r);
+        }
+        for a in &mut l.areas[areas..] {
+            if a.within.is_none_or(|w| w < areas) && a.turn.is_none() {
+                a.turn = Some(turn);
+            }
         }
         for press in &mut l.interactive[presses..] {
             press.rect = to(press.rect);
         }
     }
 
-    /// What is fixed in the window, or sticks to it: how it is to stay there. What sticks
-    /// inside something that is cut off stays by that, which does not move here.
+    /// Whether a box may be scrolled by itself.
+    fn scrolls(&self, frag: &Frag<'_>) -> bool {
+        let by_hand = |l: &Rc<Look>| l.cut && l.scrolls != [false; 2];
+        frag.look.as_ref().is_some_and(by_hand)
+            || frag
+                .at
+                .is_some_and(|at| self.maker.fields.rolled.contains_key(&at))
+    }
+
+    /// Begins what is scrolled by itself in a box, if more is in it than is seen: what
+    /// holds inside it.
+    #[inline(never)]
+    fn begin_area(&mut self, frag: &Frag<'_>, look: &Look, inside: &mut Inside) {
+        let Some(at) = frag.at else {
+            return;
+        };
+        let held = self.maker.fields.rolled.get(&at).copied();
+        let gone = held.unwrap_or_default();
+        // An area to write in has its own way.
+        if self.dom.nodes[at].el.tag == "textarea" {
+            return;
+        }
+        if !look.cut || (look.scrolls == [false; 2] && gone == (0, 0)) {
+            return;
+        }
+        let (rect, (wide, high)) = inside_of(frag, look, (inside.x, inside.y));
+        let most = ((wide - rect.w).max(0), (high - rect.h).max(0));
+        let turns = [look.scrolls[0] && most.0 > 0, look.scrolls[1] && most.1 > 0];
+        if (turns == [false; 2] && gone == (0, 0)) || most == (0, 0) || rect.w < 2 || rect.h < 2 {
+            return;
+        }
+        let gone = (gone.0.clamp(0, most.0), gone.1.clamp(0, most.1));
+        let paint = self.layout.paints.len();
+        let view = View {
+            rect,
+            gone,
+            most,
+            bars: if look.barless { [false; 2] } else { turns },
+            many: 0,
+        };
+        self.push(Paint::Area(view), inside);
+        let now = self.layout.paints.len();
+        if now == paint {
+            return;
+        }
+        let l = &mut self.layout;
+        let area = l.areas.len();
+        l.areas.push(Area {
+            at,
+            key: self.dom.nodes[at].el.key,
+            within: self.area,
+            paint: now - 1,
+            rect,
+            most,
+            turns,
+            places: (l.places.len(), 0),
+            anchors: (l.anchors.len(), 0),
+            ..Area::default()
+        });
+        self.opened = Some(Opened {
+            area,
+            around: self.area,
+            whole: self.whole,
+            sticking: self.sticking,
+            low: self.low,
+            presses: l.interactive.len(),
+            paint: now - 1,
+        });
+        self.forget_cut();
+        self.area = Some(area);
+        self.sticking = false;
+        self.whole = PxRect::new(-LOWEST, -LOWEST, 2 * LOWEST, 2 * LOWEST);
+        (inside.cut, inside.round) = (self.whole, None);
+        inside.foot += most.1;
+        // What is to be behind the rest is so in here.
+        let cut = Cut {
+            rect: self.whole,
+            round: None,
+        };
+        self.ground = Some((now, cut));
+    }
+
+    #[inline(never)]
+    fn end_area(&mut self, opened: &Opened) {
+        self.forget_cut();
+        self.area = opened.around;
+        self.sticking = opened.sticking;
+        self.whole = opened.whole;
+        self.low = opened.low;
+        let l = &mut self.layout;
+        let n = opened.area;
+        let many = l.paints.len() - opened.paint - 1;
+        if let Some(Paint::Area(view)) = l.paints.get_mut(opened.paint) {
+            view.many = many;
+        }
+        l.areas[n].places.1 = l.places.len();
+        l.areas[n].anchors.1 = l.anchors.len();
+        let further: Vec<usize> = (l.areas[n + 1..].iter())
+            .flat_map(|a| a.whole.iter().map(|w| w.0))
+            .collect();
+        l.areas[n].whole = (opened.presses..l.interactive.len())
+            .filter(|p| !further.contains(p))
+            .map(|p| (p, l.interactive[p].rect))
+            .collect();
+    }
+
+    /// What is fixed in the window, or sticks to it or to a box that is scrolled by itself:
+    /// how it is to stay there. What sticks inside something else that is cut off stays by
+    /// that, which does not move here.
     #[inline(never)]
     fn begin_stuck(&mut self, frag: &Frag<'_>, inside: &Inside) -> Option<Stuck> {
         let look = frag.look.as_ref()?;
         let fixed = look.position == Position::Fixed;
+        let fixed = fixed && self.area.is_none();
         if self.sticking || !(fixed || look.sticks) || look.opacity <= 0.0 {
             return None;
         }
@@ -1013,6 +1183,7 @@ impl<'a> Painter<'a> {
             from,
             room,
             gone: 0,
+            area: self.area,
         })
     }
 
@@ -1179,6 +1350,19 @@ impl<'a> Painter<'a> {
         if let Some(at) = frag.at.filter(|_| !hidden && part != Part::Grounds) {
             self.pressable(at, rect, around.cut);
         }
+        if let Some(look) = frag.look.as_ref().filter(|l| l.cut)
+            && let Some(key) = frag.at.map(|at| self.dom.nodes[at].el.key)
+            && key != 0
+            && part != Part::Grounds
+        {
+            let (_, all) = inside_of(frag, look, (inside.x, inside.y));
+            self.layout.inside.push((key, all));
+        }
+        if let Some(look) = &frag.look
+            && self.scrolls(frag)
+        {
+            self.begin_area(frag, look, &mut inside);
+        }
         if part != Part::Grounds {
             for mark in &frag.marks {
                 self.mark(mark, &inside, linked);
@@ -1219,6 +1403,12 @@ impl<'a> Painter<'a> {
                 match layer {
                     Some(_) if *part == Part::Grounds => {}
                     Some(layer) => late.push((layer, kid, inside)),
+                    // What is in it is seen as one, wherever it is over what is beside it.
+                    None if self.scrolls(kid) => {
+                        if *part != Part::Grounds {
+                            self.stack(kid, inside, linked, Some(late));
+                        }
+                    }
                     None => {
                         self.depth += 1;
                         if self.depth <= super::flow::DEEPEST {
@@ -1439,11 +1629,12 @@ pub fn show_filled(
         return shown;
     }
     // What is written is cut to the width of its field, which is known now.
-    for i in &shown.layout.interactive {
+    for (n, i) in shown.layout.interactive.iter().enumerate() {
         if let Action::TextInput { id } = &i.action
             && let Ok(at) = id.parse()
         {
-            widths.insert(at, i.rect.w);
+            let whole = shown.layout.whole(n).unwrap_or(i.rect);
+            widths.insert(at, whole.w);
         }
     }
     pass(
@@ -1580,14 +1771,13 @@ fn pass(
     }
     // The outermost boxes never cut the page off: the window scrolls instead.
     let mut open = (*body.look).clone();
+    let shut = open.cut && open.scrolls == [false; 2];
     open.cut = false;
-    if open.height == Len::Sum(0.0, 100.0) {
-        open.height = Len::Auto;
-        open.least[1] = Len::px(high as f32);
-    }
     body.look = Rc::new(open);
     for kid in &mut body.kids {
-        if kid.look.cut && kid.at.is_some_and(|at| dom.nodes[at].el.tag == "body") {
+        // But a body that is scrolled inside a page that is not is as any box.
+        let own = shut && kid.look.scrolls[1];
+        if kid.look.cut && !own && kid.at.is_some_and(|at| dom.nodes[at].el.tag == "body") {
             let mut open = (*kid.look).clone();
             open.cut = false;
             kid.look = Rc::new(open);
@@ -1625,6 +1815,8 @@ fn pass(
         seen_in: Vec::new(),
         high,
         sticking: false,
+        area: None,
+        opened: None,
     };
     let inside = Inside {
         x: 0,
@@ -1662,11 +1854,26 @@ fn pass(
         one.presses
             .retain_mut(|n| at.get(n).map(|now| *n = *now).is_some());
     }
+    layout.areas = painter.layout.areas;
+    for area in &mut layout.areas {
+        area.whole
+            .retain_mut(|(n, _)| at.get(n).map(|now| *n = *now).is_some());
+    }
+    layout.sizes = painter.layout.sizes;
+    layout.inside = painter.layout.inside;
     layout.interactive = pressed.into_iter().map(|p| p.1.1).collect();
     layout.anchors = painter.layout.anchors;
     layout.places = painter.layout.places;
     layout.pictures = painter.layout.pictures;
     layout.height = low.clamp(1, LOWEST);
+    // All stands as if nothing had been scrolled, until here.
+    for n in 0..layout.areas.len() {
+        let held = fields.rolled.get(&layout.areas[n].at).copied();
+        layout.roll(n, held.unwrap_or_default());
+    }
+    if !layout.areas.is_empty() {
+        layout.settle();
+    }
     let shown = Shown {
         layout,
         behind: behind.map(color),

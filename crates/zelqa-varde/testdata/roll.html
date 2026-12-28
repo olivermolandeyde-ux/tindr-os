@@ -1,0 +1,15 @@
+<style>body{margin:0;font:16px sans-serif}#s{height:100px;width:200px;overflow:auto;border:2px solid;padding:4px;position:relative;scrollbar-width:none}#s p{height:90px;margin:0;width:300px}#c{width:100px;height:20px;overflow:hidden;white-space:nowrap}#c i{display:inline-block;width:80px;height:20px}#v{height:50px}#t{transform:scale(2);width:30px;height:10px;transform-origin:0 0}</style>
+<div id=s><p>en</p><p>to</p><p id=l>tre</p></div><div id=c><i></i><i></i><i id=z></i></div><div id=v>x</div><div id=t></div><u></u>
+<script>
+const said = [], u = document.querySelector('u'), say = (...a) => said.push(a.join(' '));
+s.addEventListener('scroll', e => { say('rullet', s.scrollTop, e.target === s, e.bubbles); });
+say(s.scrollHeight, s.clientHeight, s.scrollWidth, s.clientWidth, s.scrollTop);
+const y = l.getBoundingClientRect().top; s.scrollTop = 50; say(s.scrollTop, l.getBoundingClientRect().top - y, l.offsetTop);
+s.scrollTop = 9999; say(s.scrollTop); s.scrollTop = -5; say(s.scrollTop); s.scrollBy(10, 20); say(s.scrollLeft, s.scrollTop); s.scrollTo({ top: 30 }); say(s.scrollLeft, s.scrollTop);
+c.scrollLeft = 1000; say(c.scrollLeft, c.scrollWidth, z.getBoundingClientRect().left); v.scrollTop = 10; say(v.scrollTop);
+z.scrollIntoView(); say(c.scrollLeft);
+l.scrollIntoView({ block: 'nearest' }); say(s.scrollTop); l.scrollIntoView({ block: 'center' }); say(s.scrollTop); say(scrollY);
+say(t.offsetWidth, t.clientHeight, t.getBoundingClientRect().width, t.getBoundingClientRect().height);
+s.insertAdjacentHTML('beforeend', '<p>fire</p>'); say(s.scrollHeight); s.scrollTop = s.scrollHeight; say(s.scrollTop);
+setTimeout(() => { say(s.scrollTop, c.scrollLeft, Math.round(l.getBoundingClientRect().top - y)); u.textContent = said.join(' | '); }, 100);
+</script>

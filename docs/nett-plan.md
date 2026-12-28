@@ -37,12 +37,12 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
 12. [ ] Skript (JavaScript). Motoren og sidelaget er på plass, og VG og React-sider virker. Videre etter poengene i nettets egne prøver, se journalen 27. desember.
 13. [ ] Én samlet prøve på HP-en, med Wi-Fi-passordet husket over omstart.
 
-Kjente mangler i stilen: vridde og skalerte bokser tegnes rette, tekst i flere spalter
+Kjente mangler i stilen: tekst i flere spalter
 (`columns`) står i én, `conic-gradient` blir én farge, og ingenting beveger seg. Bokstaver
 som slås sammen (`fi`) tegnes hver for seg, og `::first-line`, små versaler, `word-spacing`,
 `hwb()` og bølgete streker gjør ingenting. Det samme gjelder `clip-path` med mange kanter,
-`border-image`, `light-dark()` og `filter`. Lange linjer i `<pre>` brytes, og overskriften
-i en `fieldset` står under rammen, ikke på den. Tykkelse og avstand på understreking,
+`border-image`, `light-dark()` og `filter`. En side som er bredere enn vinduet, kan ikke
+rulles sidelengs, og overskriften i en `fieldset` står under rammen, ikke på den. Tykkelse og avstand på understreking,
 `text-wrap: balance`, tekst fra høyre mot venstre (`direction: rtl`) og et firkantet merke
 inne i linja virker ikke, og en fargeovergang i tekst begynner på nytt på hver linje. `groove` og `ridge` tegnes flate. Tegnene ▲ ▼ ▾ ↗ mangler i mange sideskrifter og i våre egne. Våre egne skrifter mangler ✓, ♥, ★ og
 bildetegn (emoji).

@@ -280,6 +280,8 @@ pub struct Look {
     pub struck: bool,
     /// Words that go past the edge end in dots.
     pub dots: bool,
+    /// So they do for lines among blocks, in a box that has it so.
+    pub dotted: bool,
     /// No more lines than this.
     pub clamp: Option<u16>,
     pub across: Across,
@@ -323,7 +325,10 @@ pub struct Look {
     /// The only part of it that is seen, when it stands free: from its corner to each side.
     pub clip: Option<[Len; 4]>,
     /// Cut, but what is outside can be scrolled to.
-    pub scrolls: bool,
+    /// No bars are to show how far it is scrolled.
+    pub barless: bool,
+    /// Whether its reader can scroll what is in it, across and down.
+    pub scrolls: [bool; 2],
     /// Keeps to itself what floats in it, and stands beside what floats next to it.
     pub closed: bool,
     /// Stands over a table.
@@ -434,6 +439,7 @@ impl Look {
             underline: false,
             struck: false,
             dots: false,
+            dotted: false,
             clamp: None,
             across: Across::Start,
             letters: Letters::AsWritten,
@@ -459,7 +465,8 @@ impl Look {
             sealed: false,
             cut: false,
             clip: None,
-            scrolls: false,
+            barless: false,
+            scrolls: [false; 2],
             closed: false,
             caption: false,
             control: false,
@@ -1892,7 +1899,8 @@ fn set(
         "white-space" => {
             look.spaces = match value {
                 "nowrap" => Spaces::NoWrap,
-                "pre" | "pre-wrap" | "break-spaces" => Spaces::Kept,
+                "pre" => Spaces::Pre,
+                "pre-wrap" | "break-spaces" => Spaces::Kept,
                 "pre-line" => Spaces::Lines,
                 "normal" => Spaces::Normal,
                 _ => look.spaces,
@@ -1943,14 +1951,18 @@ fn set(
         }
         "visibility" => look.hidden = value != "visible",
         "overflow" | "overflow-x" | "overflow-y" => {
-            // What could be scrolled is shown as far as its box goes.
             let cut = split_top(value, ' ').iter().any(|v| *v != "visible");
             look.cut = cut || (look.cut && name != "overflow");
+            let words = split_top(value, ' ');
+            let turns = |w: Option<&&str>| matches!(w, Some(&("auto" | "scroll" | "overlay")));
+            if name != "overflow-y" {
+                look.scrolls[0] = turns(words.first());
+            }
             if name != "overflow-x" {
-                let last = split_top(value, ' ').pop();
-                look.scrolls = matches!(last, Some("auto" | "scroll" | "overlay"));
+                look.scrolls[1] = turns(words.last());
             }
         }
+        "scrollbar-width" => look.barless = value == "none",
         "clip" => {
             let inner = value
                 .strip_prefix("rect(")
@@ -2405,7 +2417,8 @@ fn shifted(look: &mut Look, name: &str, value: &str, units: &Units) {
     let len = |text: &str| length(text.trim(), units).filter(|l| !l.is_auto());
     let share = |text: &str| {
         let (v, unit) = number(text.trim())?;
-        Some(if unit == "%" { v / 100.0 } else { v }).filter(|_| matches!(unit, "" | "%"))
+        let v = if unit == "%" { v / 100.0 } else { v };
+        matches!(unit, "" | "%").then_some(v)
     };
     let turn = |degrees: f32| {
         let (sine, cosine) = super::blend::turned(degrees);

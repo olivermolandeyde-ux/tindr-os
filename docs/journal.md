@@ -3222,3 +3222,28 @@ Wikipedia, VG og Life in Norway. Rettet, alt sammen generelt:
 Nettets prøver: 2172 av 5793 deler består (før 1744 av 3868; flere prøver kommer nå så langt
 at de teller). Wikipedia svarte 429 («automatisk»), så derfra hentes ikke mer.
 Mangler: `transform: rotate`, avspilling av video, emoji.
+
+## 2026-12-28 (natt): effekter og rulling inni bokser
+
+Oliver: «Vi må ha ALT». Rekkefølgen er effekter, rulling inni bokser, bildetegn (emoji),
+lagret innlogging, video.
+
+**Effekter (`transform`, `rotate`, `scale`, `translate`):** bokser roteres, skjevstilles,
+speiles og forstørres med alt som er i dem, og lenkene i dem følger med. Testen fant to feil
+før noen så dem: effekten virket bare på bokser som også var plassert med tall, og 60 effekter
+inni hverandre ville tatt evig tid (dobbelt arbeid for hvert lag). Begge er rettet.
+
+**Rulling inni bokser (`overflow: auto/scroll`):** hver boks ruller for seg med hjulet, ved å
+dra i rullefeltet, med tastene når siden selv ikke er høyere enn vinduet, med Tab, med
+`#`-lenker og fra skript (`scrollTop`, `scrollIntoView` og resten). `position: sticky` virker
+inni dem. En prøveside med 19 svar gir ord for ord det samme som i Chromium. Kolonner i
+`flex` deler nå plassen som standarden sier, ellers fikk ikke boksene riktig høyde. Lange
+linjer i `<pre>` brytes ikke lenger.
+
+Plantede feil: uten oppdatering av det som kan trykkes på, feiler to tester.
+
+Nettets prøver: 1190 av 2410 tegnede (før 1178) og 2196 av 5816 deler med skript.
+Alle 268 kjøringer i QEMU besto på versjonen før denne natta (c5814a5).
+
+**Kjente svakheter:** en side som i seg selv er bredere enn vinduet, kan ikke rulles sidelengs.
+Det finnes ikke sidelengs hjul. Innhold som stikker ut til venstre eller over, nås ikke.

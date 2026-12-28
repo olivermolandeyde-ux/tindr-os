@@ -858,17 +858,145 @@ fn shadows_are_round_their_box_and_pictures_cut_out_of_a_colour_are_left_out() {
 }
 
 #[test]
-fn what_could_be_scrolled_to_in_a_box_is_shown() {
-    let css = ".s { max-height: 50px; overflow: auto } .c { max-height: 50px; overflow: hidden }\
-               p { height: 90px; margin: 0; background: #fe0000 }";
+fn what_is_over_in_a_box_is_scrolled_to_in_it() {
+    let css = "div { max-height: 50px } .s { overflow: auto } .c { overflow: hidden }\
+               p { height: 90px; margin: 0; background: #fe0000 } p + p { background: #00fe00 }";
+    let shown = page(css, "<div class=s><p></p><p><a href=x>a</a></p></div>");
+    let mut layout = shown.layout.clone();
+    assert_eq!(layout.height, 50, "the page is no higher for it");
+    let area = &layout.areas[0];
     assert_eq!(
-        page(css, "<div class=s><p></p><p></p></div>").layout.height,
-        180
+        (area.rect, area.most),
+        (PxRect::new(0, 0, 800, 50), (0, 130))
     );
+    // Out of sight it cannot be pressed.
+    let link = |l: &crate::layout::Layout| l.interactive[0].rect;
+    assert_eq!(link(&layout).h, 0);
+    let (red, green, white) = ((0xfe, 0, 0), (0, 0xfe, 0), (255, 255, 255));
+    assert_eq!(painted(&shown)(400, 49), red);
+    // The wheel over it, and not beside it.
+    assert_eq!(layout.wheel((400, 60), 60), None);
+    assert_eq!(layout.wheel((400, 20), 60), Some(0));
+    let now = |layout: &crate::layout::Layout| {
+        painted(&Shown {
+            layout: layout.clone(),
+            behind: None,
+        })
+    };
+    assert_eq!([29, 30].map(|y| now(&layout)(400, y)), [red, green]);
+    let r = link(&layout);
+    assert!((28..32).contains(&r.y) && r.h > 5, "{r:?}");
+    // It ends where there is no more, and then what is around it has the wheel.
+    assert_eq!(layout.wheel((400, 20), 500), Some(0));
+    assert_eq!(layout.areas[0].gone, (0, 130));
+    assert_eq!(layout.wheel((400, 20), 10), None);
+    assert_eq!(now(&layout)(400, 0), green);
+    // A bar tells how far it is, and none does where all is seen or none is wanted.
+    assert_ne!(now(&layout)(795, 40), green);
+    assert_eq!(now(&layout)(795, 5), green);
+    let bare = std::format!("{css} .s {{ scrollbar-width: none }}");
+    let shown = page(&bare, "<div class=s><p></p><p></p></div>");
+    assert_eq!(painted(&shown)(795, 5), red);
+    let shown = page(css, "<div class=s></div>");
+    assert!(shown.layout.areas.is_empty());
+    // One that only cuts off is not scrolled by hand.
+    let shown = page(css, "<div class=c><p></p><p></p></div>");
+    assert!(shown.layout.areas.is_empty());
+    assert_eq!(shown.layout.height, 50);
+    assert_ne!(white, painted(&shown)(400, 49));
+}
+
+#[test]
+fn boxes_are_scrolled_across_inside_each_other_and_with_what_stays() {
+    // Code that is wider than its box, in a part of the page that goes down.
+    let css = "main { height: 200px; overflow-y: auto } pre { width: 100px; margin: 0; overflow-x: auto }\
+               pre div { width: 300px; height: 40px; background: #fe0000 }\
+               h2 { margin: 0; height: 20px; position: sticky; top: 0; background: #0000fe }\
+               p { height: 500px; margin: 0 }";
+    let body = "<main><h2 id=h></h2><p></p><pre><div><a id=in href=x style='margin-left:250px'>a</a></div></pre><p></p></main>";
+    let mut layout = page(css, body).layout;
+    let [main, pre] = [&layout.areas[0], &layout.areas[1]];
+    assert_eq!((main.most, pre.most), ((0, 860), (200, 0)));
     assert_eq!(
-        page(css, "<div class=c><p></p><p></p></div>").layout.height,
-        50
+        (pre.within, pre.rect),
+        (Some(0), PxRect::new(0, 520, 100, 40))
     );
+    // A `#` link to what is in both brings the outer one there, as far as it goes.
+    let (y, moved) = layout.bring_anchor("in").expect("it is there");
+    assert!(moved && (0..200).contains(&y), "{y}");
+    // To press it, it is brought into sight both ways.
+    assert!(layout.bring_press(0));
+    let r = layout.interactive[0].rect;
+    assert!(
+        r.x >= 0 && r.x + r.w <= 100 && r.w > 3 && r.y >= 0 && r.y + r.h <= 200,
+        "{r:?}"
+    );
+    assert_eq!(layout.areas[1].gone.1, 0);
+    // What sticks stays at the top of the part, not of the page.
+    layout.roll(0, (0, 300));
+    assert!(layout.is_unstuck(0, 600));
+    layout.stick(0, 600);
+    assert!(!layout.is_unstuck(0, 600));
+    let at = painted(&Shown {
+        layout: layout.clone(),
+        behind: None,
+    });
+    assert_eq!([at(400, 0), at(400, 19)], [(0, 0, 0xfe); 2]);
+    assert_ne!(at(400, 21), (0, 0, 0xfe));
+    assert_eq!(
+        layout
+            .places
+            .iter()
+            .filter(|p| p.1 == PxRect::new(0, 0, 800, 20))
+            .count(),
+        1
+    );
+    let over = layout.over(400, 10).expect("it lies over");
+    assert_eq!(over.area, Some(0));
+    assert!(layout.over(400, 30).is_none());
+    // And back again it is as it was.
+    layout.roll(0, (0, 0));
+    layout.roll(1, (0, 0));
+    layout.stick(0, 600);
+    assert_eq!(layout, page(css, body).layout);
+}
+
+#[test]
+fn what_is_placed_from_outside_a_scrolled_box_is_not_scrolled() {
+    // What is placed by a box further out does not go along, and what is fixed neither;
+    // what is behind the rest of it does.
+    let css = "main { position: relative } .s { height: 100px; overflow: auto } p { height: 300px; margin: 0 }\
+               b { position: absolute; top: 10px; left: 0; width: 10px; height: 10px; background: #fe0000 }\
+               i { position: fixed; top: 30px; left: 0; width: 10px; height: 10px; background: #00fe00 }\
+               .in { position: relative } u { position: absolute; z-index: -1; top: 50px; left: 0; width: 10px; height: 10px; background: #0000fe }";
+    let body = "<main><div class=s><p></p><b></b><i></i><div class=in><u></u></div></div></main>";
+    let mut layout = page(css, body).layout;
+    let seen = |layout: &crate::layout::Layout, at: (i32, i32)| {
+        painted(&Shown {
+            layout: layout.clone(),
+            behind: None,
+        })(at.0, at.1)
+    };
+    let most = layout.areas[0].most.1;
+    assert_eq!(most, 260);
+    layout.roll(0, (0, most));
+    assert_eq!(seen(&layout, (5, 15)), (0xfe, 0, 0));
+    assert_eq!(seen(&layout, (5, 35)), (0, 0xfe, 0));
+    assert_eq!(seen(&layout, (5, 95)), (0, 0, 0xfe));
+    // How far it has gone is kept when the page is laid out anew.
+    let doc = parse_page(&format!("<html><body>{body}</body></html>"));
+    let mut sheets = Sheets::default();
+    sheets.add(css);
+    let dom = super::dom::Dom::new(&doc.root);
+    let at = dom
+        .nodes
+        .iter()
+        .position(|n| n.el.attr("class") == Some("s"));
+    let mut fields = super::fields::Fields::default();
+    fields.rolled.insert(at.expect("it is there"), (0, 9999));
+    let (fonts, pictures) = (Rc::default(), Pictures::default());
+    let shown = super::out::show_filled(&doc.root, &sheets, (&fonts, &pictures, &fields), 800, 600);
+    assert_eq!(shown.layout.areas[0].gone, (0, most));
 }
 
 /// The page painted, a pixel at a time.
@@ -4136,14 +4264,17 @@ fn a_space_that_is_to_be_kept_is_kept_at_the_start_of_a_box() {
 
 #[test]
 fn nothing_lies_over_what_would_scroll_in_a_held_box() {
-    // As a list of the latest news is held to its part of a side. A box cannot be
-    // scrolled by itself yet, so all of it is shown, and what comes after comes after.
+    // As a list of the latest news is held to its part of a side: it is scrolled there, and
+    // what comes after comes right after.
     let css = ".r{max-height:100px;display:flex;flex-direction:column}\
         h2{margin:0;height:20px}.s{overflow-y:scroll}.s div{height:300px;background:#123456}\
         .after{height:10px;background:#654321}";
     let body = "<div class=r><h2></h2><div class=s><div></div></div></div><div class=after></div>";
     let shown = sized(css, body, 800);
-    assert_eq!(one(&shown, "#654321").1, 320);
+    assert_eq!(one(&shown, "#654321").1, 100);
+    let area = &shown.layout.areas[0];
+    // The empty line over it gives way too, by as much of its own.
+    assert_eq!((area.rect.y, area.rect.h, area.most.1), (6, 94, 206));
     // A folded menu stays folded, and a box that cuts off what is over does so.
     for (most, at) in [
         ("0;overflow:hidden", 0),
@@ -4573,4 +4704,59 @@ fn what_is_turned_in_something_turned_goes_with_both() {
         let body = std::format!("<div style='transform: {how}'>a</div>");
         drop(painted(&sized(css, &body, 100)));
     }
+}
+
+#[test]
+fn a_page_like_a_program_has_its_parts_as_high_as_the_window() {
+    // A head, a side and a body that is scrolled, as mail and chats are made.
+    let css = "html, body { height: 100% } #app { display: flex; flex-direction: column; height: 100% }\
+               header { height: 50px; flex: none } #mid { display: flex; flex: 1; min-height: 0 }\
+               aside { width: 100px } section { flex: 1; overflow-y: auto; background: #fe0000 }\
+               footer { height: 40px; flex-shrink: 0; background: #0000fe } p { height: 2000px; margin: 0 }";
+    let body = "<div id=app><header></header><div id=mid><aside></aside><section><p></p></section></div><footer></footer></div>";
+    let shown = page(css, body);
+    assert_eq!(one(&shown, "#fe0000"), (100, 50, 700, 510));
+    assert_eq!(one(&shown, "#0000fe"), (0, 560, 800, 40));
+    assert_eq!(shown.layout.height, 600);
+    assert_eq!(shown.layout.areas[0].most, (0, 1490));
+    // A window over the page that is no higher than it may be, with a body that gives way.
+    for around in [
+        "display: flex; flex-direction: column",
+        "display: grid; grid-template-rows: auto minmax(0, 1fr); height: 300px",
+    ] {
+        let css = format!(
+            ".m {{ max-height: 300px; {around} }} h2 {{ height: 60px; margin: 0; flex-shrink: 0 }}\
+                   .b {{ overflow: auto; background: #fe0000 }} p {{ height: 900px; margin: 0 }}"
+        );
+        let shown = page(
+            &css,
+            "<div class=m><h2></h2><div class=b><p></p></div></div>",
+        );
+        assert_eq!(one(&shown, "#fe0000"), (0, 60, 800, 240), "{around}");
+    }
+    // What does not cut its content is never lower than it.
+    let css = "main { display: flex; flex-direction: column; height: 100px } p { margin: 0; flex: 1 1 0; background: #fe0000 }\
+               i { display: block; height: 80px } b { display: block; height: 5px }";
+    let shown = page(css, "<main><p><i></i></p><p><b></b></p></main>");
+    let each: Vec<i32> = boxes(&shown, "#fe0000").iter().map(|b| b.3).collect();
+    assert_eq!(each, [80, 20]);
+}
+
+#[test]
+fn lines_among_blocks_end_in_dots_and_code_is_not_broken() {
+    let css = "div { width: 100px; white-space: pre; overflow: hidden; text-overflow: ellipsis } p { margin: 0 }";
+    for body in [
+        "<div>altfor lang til å få plass</div>",
+        "<div>altfor lang til å få plass<p></p></div>",
+    ] {
+        let said = super::out::words(&page(css, body).layout);
+        assert!(said.starts_with("altfor") && said.ends_with('…'), "{said}");
+    }
+    let high = |space: &str| {
+        let css = std::format!("pre {{ width: 100px; margin: 0; white-space: {space} }}");
+        page(&css, "<pre>en lang linje med kode\nto</pre>")
+            .layout
+            .height
+    };
+    assert!(high("pre") < high("pre-wrap"));
 }

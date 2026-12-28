@@ -332,6 +332,7 @@
     G.dispatchEvent(new Event('resize'));
   };
   H.scrolled = () => { document.dispatchEvent(new Event('scroll', { bubbles: true })); };
+  H.rolled = el => { el.dispatchEvent(new Event('scroll')); };
   H.pay = (form, by) => new URLSearchParams([...new FormData(form, by)].map(([k, v]) => [k, v instanceof File ? v.name : v])).toString();
   // Something the user has done; whether the page is to do what it does by itself.
   H.user = (el, type, how) => {

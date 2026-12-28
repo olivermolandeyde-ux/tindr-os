@@ -150,6 +150,40 @@ const ALL: &[(&str, u32, Native)] = &[
         let all = all.map(|name| vm.text(name)).collect();
         Ok(vm.list(all))
     }),
+    ("size", 1, |vm, a| {
+        // As it is by itself, however it is turned.
+        let id = node_of(vm, a, 0);
+        Ok(match page(vm).sizes.get(&id).copied() {
+            Some((w, h)) => list_of(vm, &[w as f32, h as f32]),
+            None => Value::Null,
+        })
+    }),
+    ("inside", 1, |vm, a| {
+        let id = node_of(vm, a, 0);
+        Ok(match nodes::inside_of(vm, id) {
+            Some((w, h)) => list_of(vm, &[w as f32, h as f32]),
+            None => Value::Null,
+        })
+    }),
+    ("rolled", 1, |vm, a| {
+        // How far what is in it is scrolled, if it is.
+        let id = node_of(vm, a, 0);
+        Ok(match page(vm).rolled.get(&id).copied() {
+            Some([_, (x, y)]) => list_of(vm, &[x as f32, y as f32]),
+            None => Value::Null,
+        })
+    }),
+    ("roll", 3, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let mut to = [0; 2];
+        for (n, to) in to.iter_mut().enumerate() {
+            let v = vm.arg(a, n + 1);
+            *to = vm.to_num(&v)?.clamp(0.0, 1e7) as i32;
+        }
+        let to = (to[0], to[1]);
+        page(vm).rolled.entry(id).or_insert([(0, 0), to])[1] = to;
+        wish(vm, Wish::Roll(id, to))
+    }),
     ("reach", 1, |vm, a| {
         // How far right and down what is in it goes.
         let id = node_of(vm, a, 0);

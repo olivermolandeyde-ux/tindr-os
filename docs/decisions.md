@@ -2834,3 +2834,15 @@ Tests de feller. Prøvene ligger utenfor repoet. Det som rettes, får en egen te
 
 Endrede tester: bilder på en side er nå inntil 400 (før 64), og en PNG som er for stor, gjøres
 mindre i stedet for å forkastes. Testene for de to grensene er endret etter det.
+
+## 2026-12-28: Bokser som kan rulles, er ikke lenger så høye som alt i dem
+Før ble en boks med `overflow: auto` vist i full høyde, fordi den ikke kunne rulles. Nå kan den
+det, og den har høyden siden sier. To tester slo fast den gamle nødløsningen
+(`what_could_be_scrolled_to_in_a_box_is_shown` og `nothing_lies_over_what_would_scroll_in_a_held_box`).
+De er skrevet om til å kreve at alt i boksen kan nås ved å rulle, og at det som kommer etter,
+står rett under boksen.
+
+Alternativer for tegningen: (a) flytte alt i boksen for hver rulling, (b) tegne innholdet med
+eget nullpunkt. Valgt (b): da koster en rulling det samme uansett hvor mye som er i boksen, og
+siden legges ikke ut på nytt. Boksen tegnes som én ting i rekkefølgen, også når noe i den har
+egen `z-index`. Det merkes bare når noe utenfor ligger over boksen.

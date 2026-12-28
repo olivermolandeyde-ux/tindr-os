@@ -26,10 +26,22 @@ pub struct Ask {
 /// Where a box stands on the page, in CSS pixels.
 pub type Place = [f32; 4];
 
+/// Where all stands when a page has been laid out, by the numbers of its elements.
+#[derive(Debug, Clone, Default)]
+pub struct Stands {
+    pub places: Vec<(u32, Place)>,
+    /// How large all is that is in a box that cuts off some of it.
+    pub inside: Vec<(u32, (i32, i32))>,
+    /// How large what is turned is by itself.
+    pub sizes: Vec<(u32, (i32, i32))>,
+    /// How far what is scrolled by itself has gone.
+    pub rolled: Vec<(u32, (i32, i32))>,
+}
+
 /// How the page looks, for scripts that ask before the app has laid it out anew.
 pub trait Measure {
     /// Lays out the elements it is given for the window as it is.
-    fn places(&self, root: &Element) -> Vec<(u32, Place)>;
+    fn places(&self, root: &Element) -> Stands;
     /// One property of how an element, or a part beside it, looks on this version of the
     /// page, as the standard writes it. `root` makes the page.
     fn style(
@@ -48,6 +60,8 @@ pub enum Wish {
     Go(String, bool),
     /// To show this place, in CSS pixels from the top.
     Scroll(i32),
+    /// To scroll what is in an element so far, across and down.
+    Roll(Id, (i32, i32)),
     /// To send a form: where to, whether it goes in the body, and what.
     Send(String, bool, String),
     /// A field that is to have the keyboard, or none.
@@ -75,6 +89,14 @@ pub struct Page {
     pub written: BTreeSet<Id>,
     pub focus: Id,
     pub places: BTreeMap<Id, Place>,
+    /// What is scrolled by itself: how far it had gone when the places were taken, and now.
+    pub rolled: BTreeMap<Id, [(i32, i32); 2]>,
+    /// How large those are by themselves that are turned or made larger.
+    pub sizes: BTreeMap<Id, (i32, i32)>,
+    /// How large all is that is in those that cut off some of it: as the page was laid out
+    /// last, and as it was for a script that asked.
+    pub inside: BTreeMap<Id, (i32, i32)>,
+    pub full_inside: BTreeMap<Id, (i32, i32)>,
     /// The window: how wide and high it is, and how far down.
     pub window: (f32, f32),
     pub scrolled: f32,
@@ -149,6 +171,10 @@ impl Page {
             written: BTreeSet::new(),
             focus: NONE,
             places: BTreeMap::new(),
+            rolled: BTreeMap::new(),
+            sizes: BTreeMap::new(),
+            inside: BTreeMap::new(),
+            full_inside: BTreeMap::new(),
             window: (1280.0, 720.0),
             scrolled: 0.0,
             height: 0.0,

@@ -58,8 +58,38 @@
   const offset = (el, at) => {
     const from = offsetParent(el), p = place(el);
     if (!from || from === document.body && N.style(from, '', 'position') === 'static') return Math.round(p[at]);
-    return Math.round(p[at] - place(from)[at] - edges(from, at ? 'top' : 'left'));
+    return Math.round(p[at] - place(from)[at] - edges(from, at ? 'top' : 'left') + (N.rolled(from) || [0, 0])[at]);
   };
+  // How far what is in it goes, from inside its edge: at least as far as it does itself.
+  const reach = (el, at) => {
+    const known = N.inside(el);
+    if (known) return known[at];
+    const own = at ? el.clientHeight : el.clientWidth, names = at ? ['top', 'bottom'] : ['left', 'right'];
+    const far = (N.rolled(el) || [0, 0])[at] + N.reach(el)[at] - N.place(el)[at] - edges(el, names[0]);
+    const pad = parseFloat(N.style(el, '', 'padding-' + names[1])) || 0;
+    // What is scrolled has the same air after the last of it as before the first.
+    const more = pad && far > own - pad && N.style(el, '', at ? 'overflow-y' : 'overflow-x') !== 'visible' ? pad : 0;
+    return Math.max(own, Math.round(far + more));
+  };
+  // How large it is by itself, however it is turned.
+  const size = el => N.size(el) || place(el).slice(2);
+  // Scrolls what is in an element, as far as there is more to see.
+  const roll = (el, x, y, by) => {
+    if (typeof x === 'object' && x) [x, y] = [x.left, x.top];
+    if (isTop(el) && !N.rolled(el)) { const top = N.view()[2]; if (y !== undefined) N.scroll((by ? top : 0) + (+y || 0)); return; }
+    const from = N.rolled(el) || [0, 0];
+    const to = [x, y].map((v, n) => {
+      if (v === undefined) return from[n];
+      const most = n ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth;
+      return Math.max(0, Math.min(most, Math.trunc((by ? from[n] : 0) + (+v || 0))));
+    });
+    if (to[0] === from[0] && to[1] === from[1]) return;
+    // One that shows all that sticks out of it has nothing to scroll.
+    if (!N.rolled(el) && N.style(el, '', 'overflow-x') === 'visible' && N.style(el, '', 'overflow-y') === 'visible') return;
+    N.roll(el, ...to);
+    if (!el[rolling]) { el[rolling] = true; setTimeout(() => { el[rolling] = false; el.dispatchEvent(new Event('scroll')); }); }
+  };
+  const rolling = Symbol('rolling');
   const isTop = el => el === document.documentElement || el === document.body;
   hide(Element.prototype, {
     get tagName() { return this.nodeName; },
@@ -120,19 +150,33 @@
     get assignedSlot() { return null; },
     getBoundingClientRect() { const [x, y, w, h] = place(this); return new DOMRect(x, y - N.view()[2], w, h); },
     getClientRects() { const r = this.getBoundingClientRect(); return r.width || r.height ? [r] : []; },
-    get clientWidth() { if (isTop(this) && (this === document.documentElement)) return N.view()[0]; const p = N.place(this); return !p || inlineBox(this) ? 0 : Math.round(p[2] - edges(this, 'left') - edges(this, 'right')); },
-    get clientHeight() { if (this === document.documentElement) return N.view()[1]; const p = N.place(this); return !p || inlineBox(this) ? 0 : Math.round(p[3] - edges(this, 'top') - edges(this, 'bottom')); },
+    get clientWidth() { if (isTop(this) && (this === document.documentElement)) return N.view()[0]; return !N.place(this) || inlineBox(this) ? 0 : Math.round(size(this)[0] - edges(this, 'left') - edges(this, 'right')); },
+    get clientHeight() { if (this === document.documentElement) return N.view()[1]; return !N.place(this) || inlineBox(this) ? 0 : Math.round(size(this)[1] - edges(this, 'top') - edges(this, 'bottom')); },
     get clientLeft() { return N.place(this) && !inlineBox(this) ? Math.round(edges(this, 'left')) : 0; },
     get clientTop() { return N.place(this) && !inlineBox(this) ? Math.round(edges(this, 'top')) : 0; },
-    get scrollWidth() { const p = N.place(this); return isTop(this) ? N.view()[0] : !p || inlineBox(this) ? 0 : Math.max(this.clientWidth, Math.round(N.reach(this)[0] - p[0] - edges(this, 'left'))); },
-    get scrollHeight() { const p = N.place(this); return isTop(this) ? Math.max(N.view()[3], N.view()[1]) : !p || inlineBox(this) ? 0 : Math.max(this.clientHeight, Math.round(N.reach(this)[1] - p[1] - edges(this, 'top'))); },
-    get scrollTop() { return this === document.documentElement ? N.view()[2] : 0; },
-    set scrollTop(v) { if (isTop(this)) N.scroll(+v || 0); },
-    get scrollLeft() { return 0; },
-    set scrollLeft(v) { },
-    scrollIntoView() { N.scroll(place(this)[1]); },
-    scrollTo(x, y) { if (isTop(this)) G.scrollTo(x, y); },
-    scrollBy() { },
+    get scrollWidth() { const p = N.place(this); return isTop(this) ? N.view()[0] : !p || inlineBox(this) ? 0 : reach(this, 0); },
+    get scrollHeight() { const p = N.place(this); return isTop(this) ? Math.max(N.view()[3], N.view()[1]) : !p || inlineBox(this) ? 0 : reach(this, 1); },
+    get scrollTop() { const r = N.rolled(this); return r ? r[1] : this === document.documentElement ? N.view()[2] : 0; },
+    set scrollTop(v) { roll(this, undefined, v); },
+    get scrollLeft() { const r = N.rolled(this); return r ? r[0] : 0; },
+    set scrollLeft(v) { roll(this, v); },
+    scrollIntoView(how) {
+      const { block = how === false ? 'end' : 'start', inline = 'nearest' } = typeof how === 'object' && how || {};
+      // How far a stretch must move to be where it is wanted in another.
+      const by = (from, long, at, room, where) => where === 'start' ? from - at : where === 'end' ? from + long - at - room
+        : where === 'center' ? from + long / 2 - at - room / 2 : from >= at && from + long <= at + room || from <= at && from + long >= at + room ? 0
+          : (from < at) === (long <= room) ? from - at : from + long - at - room;
+      for (let up = this.parentElement; up; up = up.parentElement) {
+        if (up !== document.documentElement && (N.rolled(up) || !isTop(up) && N.style(up, '', 'overflow-y') !== 'visible')) {
+          const [x, y, w, h] = place(this), [X, Y] = place(up), W = up.clientWidth, H = up.clientHeight;
+          roll(up, by(x, w, X + edges(up, 'left'), W, inline), by(y, h, Y + edges(up, 'top'), H, block), true);
+        }
+      }
+      const [, y, , h] = place(this), v = N.view(), far = by(y, h, v[2], v[1], block);
+      if (far && N.style(this, '', 'position') !== 'fixed') N.scroll(v[2] + far);
+    },
+    scrollTo(x, y) { roll(this, x, y); },
+    scrollBy(x, y) { roll(this, x, y, true); },
     scroll(x, y) { this.scrollTo(x, y); },
     checkVisibility() { return !!N.place(this); },
     animate(frames, how) { return new Animation(this, frames, how); },
@@ -210,8 +254,8 @@
     get isContentEditable() { return !!this.closest('[contenteditable]:not([contenteditable=false])'); },
     spellcheck: true,
     translate: true,
-    get offsetWidth() { return Math.round(place(this)[2]); },
-    get offsetHeight() { return Math.round(place(this)[3]); },
+    get offsetWidth() { return Math.round(size(this)[0]); },
+    get offsetHeight() { return Math.round(size(this)[1]); },
     get offsetTop() { return offset(this, 1); },
     get offsetLeft() { return offset(this, 0); },
     get offsetParent() { return offsetParent(this); },

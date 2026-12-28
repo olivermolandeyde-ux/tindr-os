@@ -8189,3 +8189,105 @@ fn scripts_are_told_how_things_look_and_how_large_they_are() {
         "rgb(1, 2, 3)inline rgb(0, 0, 0)inline true true true true -4 2 96 5 6 true 40px 5px 9";
     assert!(said.contains(want), "{said}");
 }
+
+#[test]
+fn scripts_scroll_what_is_in_a_box_as_they_do_elsewhere() {
+    // The answer is that of Chromium for the same page.
+    let want = "278 108 308 208 0 | 50 -50 184 | 170 | 0 | 10 20 | 10 30 | 140 240 20 | 0 | 140 | 166 | \
+                170 | 0 | 30 10 60 20 | 368 | 260 | rullet 260 true false | 260 140 -260";
+    let mut b = nett();
+    let file = (200, include_str!("../testdata/roll.html").to_string());
+    let machine = &b.machine.0;
+    machine
+        .borrow_mut()
+        .pages
+        .insert("https://s.no/roll".into(), file);
+    visit(&mut b, "s.no/roll");
+    waited(&mut b, 400);
+    let said = page_text(&b);
+    let bare = |text: &str| text.split_whitespace().collect::<String>();
+    assert!(bare(&said).contains(&bare(want)), "{said}");
+}
+
+#[test]
+fn a_part_of_a_page_is_scrolled_by_the_wheel_the_keys_and_what_is_gone_to() {
+    let rows = |of: &str| {
+        (1..60).fold(String::new(), |all, n| {
+            std::format!("{all}<p><a href='/{of}{n}' id={of}{n}>{of} {n}</a></p>")
+        })
+    };
+    let page = std::format!(
+        "<style>html, body {{ height: 100%; margin: 0 }} #app {{ display: flex; height: 100% }}\
+         aside {{ width: 150px; overflow-y: auto }} main {{ flex: 1; overflow-y: auto }}</style>\
+         <div id=app><aside>{}</aside><main><a href='#rad40'>ned</a>{}</main></div>\
+         <script>let n = 0; document.querySelector('aside').onscroll = e => {{ document.title = 'rullet ' + ++n + ' ' + e.target.scrollTop; }};</script>",
+        rows("side"),
+        rows("rad")
+    );
+    let mut b = nett();
+    let machine = &b.machine.0;
+    machine
+        .borrow_mut()
+        .pages
+        .insert("https://s.no/app".into(), (200, page));
+    visit(&mut b, "s.no/app");
+    waited(&mut b, 200);
+    let i = b.first(Kind::Web);
+    let r = b.app.layout.rects[i];
+    let gone = |b: &Bench| {
+        let i = b.first(Kind::Web);
+        let page = b.nodes()[i].page.as_ref().expect("a page");
+        let laid = page.laid(page_wide(b, i));
+        (laid.areas[0].gone.1, laid.areas[1].gone.1, laid.height)
+    };
+    let high = r.h;
+    assert_eq!(gone(&b), (0, 0, high), "the page is as high as its window");
+    let wheel = |b: &mut Bench, x: i32, dy: i32| {
+        let (x, y) = (r.x + x, r.y + 100);
+        b.app.input(Input::Scroll { x, y, dy });
+        waited(b, 60);
+    };
+    // Each by itself, and the scripts hear of it once.
+    wheel(&mut b, 50, 120);
+    assert_eq!(gone(&b), (120, 0, high));
+    let title = |b: &Bench| b.nodes()[i].page.as_ref().map(|p| p.title());
+    assert_eq!(title(&b).as_deref(), Some("rullet 1 120"));
+    wheel(&mut b, 400, 90);
+    assert_eq!(gone(&b), (120, 90, high));
+    // The keys go to the largest.
+    b.click_at((r.x + r.w - 40, r.y + 40));
+    b.key(Key::Down);
+    assert_eq!(gone(&b).1, 130);
+    b.key(Key::End);
+    let most = gone(&b).1;
+    assert!(most > 1000, "{most}");
+    b.key(Key::Home);
+    assert_eq!(gone(&b).1, 0);
+    // The bar beside it is drawn with the pointer.
+    let bar = (r.x + r.w - 5, r.y + 6);
+    b.pointer(PointerKind::Down, bar);
+    b.pointer(PointerKind::Move, (bar.0 - 30, bar.1 + 100));
+    let drawn = gone(&b).1;
+    assert!((most / 6..most / 3).contains(&drawn), "{drawn} of {most}");
+    b.pointer(PointerKind::Up, (bar.0 - 30, bar.1 + 100));
+    b.pointer(PointerKind::Move, (bar.0 - 30, bar.1 + 200));
+    assert_eq!(gone(&b).1, drawn);
+    b.key(Key::Home);
+    // A press is on what is seen there, not on what was.
+    let under = |b: &Bench, x: i32, y: i32| {
+        let page = b.nodes()[i].page.as_ref().expect("a page");
+        let mut stops = page.stops(page_wide(b, i)).into_iter();
+        let found = stops.find(|s| s.0.contains(x, y));
+        found.map(|s| std::format!("{:?}", s.1))
+    };
+    let seen: Vec<_> = (100..160).filter_map(|y| under(&b, 20, y)).collect();
+    assert!(!seen.is_empty() && !seen[0].contains("side1\""), "{seen:?}");
+    // A link to a place in it goes there, and Tab brings along what it goes to.
+    follow(&mut b, "#rad40");
+    assert!(gone(&b).1 > 500, "{:?}", gone(&b));
+    b.click_at((r.x + r.w - 40, r.y + 40));
+    for _ in 0..58 {
+        b.key(Key::Tab);
+    }
+    assert!(gone(&b).0 > 500, "{:?}", gone(&b));
+}

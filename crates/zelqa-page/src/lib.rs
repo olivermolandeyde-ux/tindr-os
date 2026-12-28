@@ -27,7 +27,7 @@ use zelqa_js::{Fault, Id, NONE, Res, Text, Vm};
 pub use load::Answer;
 use load::Loader;
 use nodes::Node;
-pub use state::{Ask, Measure, Place, Wish};
+pub use state::{Ask, Measure, Place, Stands, Wish};
 use state::{Page, page, page_of};
 
 const WEB: &str = concat!(
@@ -206,15 +206,39 @@ impl Scripts {
     }
 
     /// Where the elements stand, now that the page has been laid out, and how high it is.
-    pub fn set_places(&mut self, places: Vec<(u32, Place)>, height: f32) {
+    /// It is also told when the user has scrolled something by itself.
+    pub fn set_places(&mut self, all: Stands, height: f32) {
         let page = page(&mut self.vm);
-        page.places = nodes::join(places);
+        page.places = nodes::join(all.places);
         page.height = height;
         page.laid = true;
         page.laid_at = self.told;
         page.fulls = 0;
         page.look = true;
         page.wake = 0.0;
+        page.sizes = all.sizes.into_iter().collect();
+        page.inside = all.inside.into_iter().collect();
+        page.full_at = 0;
+        page.measured.clear();
+        let before = core::mem::take(&mut page.rolled);
+        // Those that scripts have scrolled themselves know it already.
+        let gone = |id: &u32| before.get(id).map_or((0, 0), |b| b[1]);
+        let moved: Vec<u32> = (all.rolled.iter().filter(|(id, to)| gone(id) != *to))
+            .map(|a| a.0)
+            .collect();
+        page.rolled = (all.rolled.iter())
+            .map(|&(id, to)| (id, [to, to]))
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        self.begin(0.0);
+        for id in moved {
+            if nodes::is_connected(&mut self.vm, id) {
+                hook(&mut self.vm, "rolled", &[Value::Obj(id)]).ok();
+            }
+        }
+        self.end();
     }
 
     /// How a part of the page is laid out when a script asks how large something is that

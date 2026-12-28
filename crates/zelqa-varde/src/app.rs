@@ -96,6 +96,13 @@ enum Grab {
         y: i32,
         gone: i32,
     },
+    /// The bar of a part of a page, likewise: which, and where the pointer and it were.
+    PageBar {
+        id: i32,
+        bar: (usize, usize),
+        at: (i32, i32),
+        gone: i32,
+    },
     /// Something that can be dragged; not yet far enough away to be.
     Lift {
         id: i32,
@@ -107,6 +114,8 @@ enum Grab {
     /// A link of a web page, by its number.
     Link(i32, usize),
 }
+
+type OnPage = (alloc::rc::Rc<crate::web::Page>, i32, (i32, i32));
 
 pub struct App {
     pub name: String,
@@ -995,6 +1004,14 @@ impl App {
         if n.kind == Kind::Web {
             let id = n.id;
             self.focus = Some(id);
+            let on = self.on_page(i, x, y);
+            let bar = on.and_then(|(page, width, at)| page.bar_at(width, at));
+            if let Some((bar, gone)) = bar {
+                let at = (x, y);
+                self.grab = Some(Grab::PageBar { id, bar, at, gone });
+                return;
+            }
+            let n = &self.host.tree.nodes[i];
             if n.page.as_ref().is_some_and(|p| p.is_live()) {
                 self.grab = Some(Grab::Page(id, x, y));
             } else if let Some(on) = self.link_at(i, x, y) {
@@ -1057,6 +1074,15 @@ impl App {
                         self.show_edit(id);
                         self.stale = true;
                     }
+                }
+            }
+            Some(Grab::PageBar { id, bar, at, gone }) => {
+                let page = self.host.tree.find(id).and_then(|i| self.page_at(i));
+                if let Some((page, width)) = page {
+                    let by = if bar.1 == 0 { x - at.0 } else { y - at.1 };
+                    page.draw_bar(width, bar, gone, by / self.size.2);
+                    self.hear_script(id, &page);
+                    self.stale = true;
                 }
             }
             Some(Grab::Bar { id, y: from, gone }) => {
@@ -1269,16 +1295,21 @@ impl App {
         let Some(i) = pages.position(|n| n.kind == Kind::Web) else {
             return false;
         };
-        let Some((page, width)) = self.page_at(i) else {
-            return false;
-        };
+        let k = self.size.2;
+        self.on_page(i, x, y)
+            .is_some_and(|(page, width, at)| page.wheel(width, at, dy / k))
+    }
+
+    /// The page at a point of the window, how wide it is laid out, and where on it that is.
+    fn on_page(&self, i: usize, x: i32, y: i32) -> Option<OnPage> {
+        let (page, width) = self.page_at(i)?;
         let (r, k, id) = (self.layout.rects[i], self.size.2, self.id(i));
         if x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h {
-            return false;
+            return None;
         }
         let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
         let at = ((x - r.x).div_euclid(k), (y - r.y + gone).div_euclid(k));
-        page.wheel(width, at, dy / k)
+        Some((page, width, at))
     }
 
     /// Moves what scrolls around a node until the node is seen.
@@ -2098,7 +2129,10 @@ impl App {
                     }
                     Stop::Link(_) | Stop::Label(_) => page.blur(),
                 }
-                let (top, foot) = (link.0.y * k, (link.0.y + link.0.h) * k);
+                // Out of sight in something scrolled by itself, it is brought there first.
+                page.bring(width, next);
+                let link = page.stops(width).get(next).map_or(link.0, |l| l.0);
+                let (top, foot) = (link.y * k, (link.y + link.h) * k);
                 if top < gone {
                     self.scroll_to(id, top - 8 * k);
                 } else if foot > gone + r.h {
@@ -2108,6 +2142,12 @@ impl App {
             }
             _ => return false,
         };
+        // A page that is no higher than the window may have its words in a part that is.
+        if page.laid(width).height * k <= r.h {
+            let by = (i64::from(to) - i64::from(gone)) / i64::from(k);
+            let by = by.clamp(-1_000_000, 1_000_000) as i32;
+            page.turn(width, if key == Key::Home { -1_000_000 } else { by });
+        }
         self.scroll_to(id, to);
         self.stale = true;
         true

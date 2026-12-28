@@ -96,6 +96,8 @@ pub struct Fields {
     pub focus: Option<(usize, usize)>,
     /// How far each area is scrolled and can be, in CSS pixels, as it was last laid out.
     pub scroll: RefCell<BTreeMap<usize, (i32, i32)>>,
+    /// How far boxes that are scrolled by themselves have gone, across and down.
+    pub rolled: BTreeMap<usize, (i32, i32)>,
     /// Whether the area written in is to be scrolled so that the caret is seen.
     pub follow: bool,
     /// A field or button the keyboard has gone to, which is not written in.
@@ -124,6 +126,7 @@ impl Fields {
         each(&mut self.ticked, to);
         each(&mut self.chosen, to);
         each(&mut self.scroll.borrow_mut(), to);
+        each(&mut self.rolled, to);
         self.focus = self.focus.and_then(|(at, caret)| Some((to(at)?, caret)));
         self.ringed = self.ringed.and_then(to);
     }

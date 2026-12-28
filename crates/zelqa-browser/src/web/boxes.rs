@@ -1095,6 +1095,7 @@ fn finished(look: Rc<Look>, kids: Vec<Bx>, link: Option<usize>) -> Bx {
     if look.display != Display::Inline && (outer || blocks || row) {
         let plain = {
             let mut plain = look.child();
+            plain.dotted = look.dots && look.cut;
             plain.display = if row { Display::Cell } else { Display::Block };
             plain.closed = outer;
             Rc::new(plain)

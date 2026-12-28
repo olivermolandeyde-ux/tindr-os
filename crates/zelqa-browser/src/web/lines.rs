@@ -586,7 +586,8 @@ impl<'b> Lines<'b> {
                 self.owed -= whole as f32;
             }
         }
-        if self.look.dots && self.look.cut && used > self.room() {
+        let dots = self.look.dotted || (self.look.dots && self.look.cut);
+        if dots && used > self.room() {
             self.shorten(first);
         }
     }

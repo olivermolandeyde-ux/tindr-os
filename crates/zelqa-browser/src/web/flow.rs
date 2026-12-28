@@ -81,6 +81,46 @@ pub struct Frag<'b> {
     pub(super) free: Vec<Free<'b>>,
 }
 
+impl Frag<'_> {
+    /// How far to the right and down what is in it goes, from its corner.
+    pub fn far(&self, deep: usize) -> (i32, i32) {
+        let mut far = (0, 0);
+        let mut add = |x: i32, y: i32| far = (far.0.max(x), far.1.max(y));
+        for mark in &self.marks {
+            match mark {
+                Mark::Words { x, wide, .. } => add(x + wide, 0),
+                Mark::Place { x, y, w, h, .. } => add(x + w, y + h),
+                _ => {}
+            }
+        }
+        for kid in &self.kids {
+            let look = kid.look.as_ref();
+            if look.is_some_and(|l| l.position == Position::Fixed) || deep > DEEPEST {
+                continue;
+            }
+            let (mut w, mut h) = (kid.w, kid.h);
+            if look.is_none_or(|l| !l.cut) {
+                let inner = kid.far(deep + 1);
+                (w, h) = (w.max(inner.0), h.max(inner.1));
+            }
+            let (x, y) = (kid.x + kid.moved.0, kid.y + kid.moved.1);
+            let Some((m, origin)) = &kid.turn else {
+                add(x + w, y + h);
+                continue;
+            };
+            // Turned, one of its other corners may go further.
+            for (cx, cy) in [(0, 0), (w, 0), (0, h), (w, h)] {
+                let (cx, cy) = ((cx - origin.0) as f32, (cy - origin.1) as f32);
+                add(
+                    x + origin.0 + round(m[0] * cx + m[2] * cy + m[4]),
+                    y + origin.1 + round(m[1] * cx + m[3] * cy + m[5]),
+                );
+            }
+        }
+        far
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Free<'b> {
     b: &'b Bx,
@@ -278,6 +318,8 @@ pub struct Flow {
     /// to them, or boxes in boxes would take twice as long for each level.
     again: u32,
     depth: usize,
+    /// How high the inside of the next box may be, if it is not known how high it is.
+    limit: Option<i32>,
 }
 
 /// The outside of a side that was found from the other by the box's shape: it is the
@@ -310,6 +352,7 @@ impl Flow {
             window,
             again: 3000,
             depth: 0,
+            limit: None,
         }
     }
 
@@ -581,12 +624,7 @@ impl Flow {
             Some(outer(look, size, edges.down()))
         };
         let least_h = own_h(&look.least[1]);
-        // What could be scrolled to in it would never be seen: it is as high as it needs.
-        // Nor may the box around it hold it lower, or what comes after would lie over it.
-        // A box that cuts off what is over, as a folded menu does, holds it all the same.
-        let scrolls =
-            look.scrolls || (!look.cut && b.kids.iter().any(|k| k.is_block() && k.look.scrolls));
-        let most_h = own_h(&look.most[1]).filter(|&most| !scrolls || (!look.scrolls && most == 0));
+        let most_h = own_h(&look.most[1]);
         let within = |h: i32| {
             let h = most_h.map_or(h, |most| h.min(most));
             least_h.map_or(h, |least| h.max(least))
@@ -607,6 +645,7 @@ impl Flow {
         let inner_h = said_h.map(|h| (h - edges.down()).max(0));
         let least_inner = least_h.map(|h| (h - edges.down()).max(0));
         let corner = (edges.all[3], edges.all[0]);
+        self.limit = most_h.map(|h| (h - edges.down()).max(0));
         let inside = self.inside(
             b,
             (inner_w, inner_h, least_inner),
@@ -615,7 +654,7 @@ impl Flow {
         );
         let mut h = said_h.unwrap_or_else(|| within(inside.h + edges.down()));
         // A cell or a table is never lower than what is in it.
-        let grows = look.scrolls || (shaped.is_some() && !look.cut);
+        let grows = shaped.is_some() && !look.cut;
         if grows || matches!(look.display, Display::Table | Display::Cell) {
             h = h.max(inside.h + edges.down());
         }
@@ -698,9 +737,12 @@ impl Flow {
         floats: &mut Floats,
         at: (i32, i32),
     ) -> Inside<'b> {
+        let limit = self.limit.take();
         match b.look.display {
-            Display::Flex | Display::InlineFlex if b.look.down => self.stack(b, w, h, least),
-            Display::Flex | Display::InlineFlex => self.row(b, w, h, least),
+            Display::Flex | Display::InlineFlex if b.look.down => {
+                self.stack(b, w, h, (least, limit))
+            }
+            Display::Flex | Display::InlineFlex => self.row(b, w, h, (least, limit)),
             Display::Grid | Display::InlineGrid => super::grid::lay(self, b, w, h, least).0,
             Display::Table | Display::Group => super::table::lay(self, b, w, h).0,
             _ if Self::is_closed(&b.look) => {
@@ -1219,7 +1261,13 @@ impl Flow {
     }
 
     #[inline(never)]
-    fn row<'b>(&mut self, b: &'b Bx, w: i32, h: Option<i32>, least: Option<i32>) -> Inside<'b> {
+    fn row<'b>(
+        &mut self,
+        b: &'b Bx,
+        w: i32,
+        h: Option<i32>,
+        (least, limit): (Option<i32>, Option<i32>),
+    ) -> Inside<'b> {
         let look = &b.look;
         let mut out = Inside::default();
         let members = Self::members(b, &mut out);
@@ -1309,63 +1357,20 @@ impl Flow {
         for mut line in lines {
             let gaps = gap * (line.len() as i32 - 1);
             let fixed: i32 = line.iter().map(|m| m.margin).sum::<i32>() + gaps;
-            let hoped: i32 = line.iter().map(|m| m.size).sum();
-            let grows = hoped + fixed < w;
-            // Shared out again while some reach their end.
-            let mut held = alloc::vec![false; line.len()];
-            for m in &mut line {
-                m.size = m.base;
-            }
-            for _ in 0..=line.len().min(64) {
-                let taken: i32 = line
-                    .iter()
-                    .zip(&held)
-                    .map(|(m, held)| if *held { m.size } else { m.base })
-                    .sum();
-                let left = (w - fixed - taken) as f32;
-                let part = |m: &Member<'_>| match grows {
-                    true => m.b.look.grow,
-                    false => m.b.look.shrink * m.base as f32,
-                };
-                let parts: f32 = line
-                    .iter()
-                    .zip(&held)
-                    .filter(|(_, held)| !**held)
-                    .map(|(m, _)| part(m))
-                    .sum();
-                // Fewer shares than one whole take only that much of the room.
-                let left = if grows && parts < 1.0 {
-                    left * parts
-                } else {
-                    left
-                };
-                let mut over = 0;
-                // Rounded where each ends, so that together they are the whole.
-                let mut end = 0.0f32;
-                let mut hoped = Vec::with_capacity(line.len());
-                for (m, held) in line.iter_mut().zip(&held) {
-                    let before = round(end);
-                    if !*held && parts > 0.0 && (left > 0.0) == grows {
-                        end += left * part(m) / parts;
-                    }
-                    let size = m.base + round(end) - before;
-                    hoped.push(size);
-                    if !*held {
-                        m.size = size.clamp(m.low, m.high);
-                        over += m.size - size;
-                    }
-                }
-                let mut changed = false;
-                for ((m, held), size) in line.iter().zip(&mut held).zip(hoped) {
-                    let hit = (over >= 0 && m.size > size) || (over <= 0 && m.size < size);
-                    if !*held && hit {
-                        *held = true;
-                        changed = true;
-                    }
-                }
-                if !changed {
-                    break;
-                }
+            let mut parts: Vec<Flexed> = line
+                .iter()
+                .map(|m| Flexed {
+                    base: m.base,
+                    low: m.low,
+                    high: m.high,
+                    grow: m.b.look.grow,
+                    shrink: m.b.look.shrink,
+                    size: m.base,
+                })
+                .collect();
+            share_out(&mut parts, w - fixed);
+            for (m, part) in line.iter_mut().zip(parts) {
+                m.size = part.size;
             }
             // Laid out as wide as each became.
             let mut cells = Vec::with_capacity(line.len());
@@ -1399,7 +1404,8 @@ impl Flow {
             }
             high = high.max(line_at + below);
             if single {
-                high = h.unwrap_or(high.max(least.unwrap_or(0)));
+                let own = limit.map_or(high, |most| high.min(most));
+                high = h.unwrap_or(own.max(least.unwrap_or(0)));
             }
             let bases = alloc::vec![line_at];
             rows.push((cells, high, bases));
@@ -1463,19 +1469,56 @@ impl Flow {
 
     /// A flexible box whose children stand under each other.
     #[inline(never)]
-    fn stack<'b>(&mut self, b: &'b Bx, w: i32, h: Option<i32>, least: Option<i32>) -> Inside<'b> {
+    fn stack<'b>(
+        &mut self,
+        b: &'b Bx,
+        w: i32,
+        h: Option<i32>,
+        (least, limit): (Option<i32>, Option<i32>),
+    ) -> Inside<'b> {
         let look = &b.look;
         let mut out = Inside::default();
         let members = Self::members(b, &mut out);
         let gap = look.gap[0].of(h.unwrap_or(0)).max(0);
         let mut cells: Vec<(Cell<'b>, i32)> = Vec::with_capacity(members.len());
+        let mut flexed = Vec::with_capacity(members.len());
         for kid in members {
             let cell = self.in_cell(kid, own_align(kid, look.align), w, h, true);
             let edges = Edges::of(&kid.look, w).down();
-            let basis = kid.look.basis.size(h).map(|v| outer(&kid.look, v, edges));
-            // One that begins at nothing is still as high as what is in it.
-            let size = basis.map_or(cell.frag.h, |v| v.max(cell.frag.h));
-            cells.push((cell, size));
+            let k = &kid.look;
+            let said = |len: &Len| len.size(h).map(|v| outer(k, v, edges));
+            let high = said(&k.most[1]).unwrap_or(FAR);
+            // As high as what is in it, when that is all it says.
+            let base = match said(&k.basis) {
+                Some(basis) if h.is_some() || limit.is_some() => basis,
+                Some(basis) => basis.max(cell.frag.h),
+                None => cell.frag.h,
+            };
+            // Never lower than what is in it, unless it cuts that.
+            let low = said(&k.least[1]).unwrap_or_else(|| {
+                if k.cut {
+                    0
+                } else if kid.replaced || k.ratio.is_some() {
+                    cell.frag.h.min(high)
+                } else {
+                    let own = if k.basis.is_auto() || !k.height.is_auto() {
+                        cell.frag.filled.min(cell.frag.h)
+                    } else {
+                        cell.frag.filled
+                    };
+                    own.min(high)
+                }
+            });
+            let low = low.max(edges);
+            flexed.push(Flexed {
+                base: base.max(edges),
+                low,
+                high: high.max(low),
+                grow: k.grow,
+                shrink: k.shrink,
+                size: base,
+            });
+            cells.push((cell, base.max(edges).clamp(low, high.max(low))));
         }
         let count = cells.len() as i32;
         let taken = |cells: &[(Cell<'b>, i32)]| {
@@ -1483,22 +1526,13 @@ impl Flow {
             each.sum::<i32>() + gap * (count - 1).max(0)
         };
         let used = taken(&cells);
-        let whole = h.unwrap_or(used.max(least.unwrap_or(0)));
-        let spare = whole - used;
-        let parts: f32 = cells.iter().map(|(c, _)| c.b.look.grow).sum();
-        if spare > 0 && parts > 0.0 {
-            for (cell, size) in &mut cells {
-                *size += round(spare as f32 * cell.b.look.grow / parts.max(1.0));
-            }
-        } else if spare < 0 {
-            // Only what cuts its own content can be made lower than it.
-            let can = |c: &Cell<'b>| c.b.look.cut && c.b.look.shrink > 0.0;
-            let sum: i32 = cells.iter().filter(|(c, _)| can(c)).map(|(_, h)| *h).sum();
-            for (cell, size) in &mut cells {
-                if can(cell) && sum > 0 {
-                    *size = (*size + (i64::from(spare) * i64::from(*size) / i64::from(sum)) as i32)
-                        .max(0);
-                }
+        let own = limit.map_or(used, |most| used.min(most));
+        let whole = h.unwrap_or(own.max(least.unwrap_or(0)));
+        if whole != used {
+            let fixed = used - cells.iter().map(|c| c.1).sum::<i32>();
+            share_out(&mut flexed, whole - fixed);
+            for ((_, size), part) in cells.iter_mut().zip(&flexed) {
+                *size = part.size;
             }
         }
         let spare = whole - taken(&cells);
@@ -1541,6 +1575,79 @@ impl Flow {
         out.h = whole;
         out.finish();
         out
+    }
+}
+
+/// One of those a flexible box shares its room between.
+#[derive(Debug, Clone, Copy)]
+struct Flexed {
+    /// What it would like to be, and between what it must stay.
+    base: i32,
+    low: i32,
+    high: i32,
+    grow: f32,
+    shrink: f32,
+    size: i32,
+}
+
+/// Gives each its part of `room`, again while some reach their end.
+fn share_out(all: &mut [Flexed], room: i32) {
+    let hoped: i32 = all.iter().map(|m| m.base.clamp(m.low, m.high)).sum();
+    let grows = hoped < room;
+    let mut held = alloc::vec![false; all.len()];
+    for m in &mut *all {
+        m.size = m.base;
+    }
+    for _ in 0..=all.len().min(64) {
+        let taken: i32 = all
+            .iter()
+            .zip(&held)
+            .map(|(m, held)| if *held { m.size } else { m.base })
+            .sum();
+        let left = (room - taken) as f32;
+        let part = |m: &Flexed| match grows {
+            true => m.grow,
+            false => m.shrink * m.base as f32,
+        };
+        let parts: f32 = all
+            .iter()
+            .zip(&held)
+            .filter(|(_, held)| !**held)
+            .map(|(m, _)| part(m))
+            .sum();
+        // Fewer shares than one whole take only that much of the room.
+        let left = if grows && parts < 1.0 {
+            left * parts
+        } else {
+            left
+        };
+        let mut over = 0;
+        // Rounded where each ends, so that together they are the whole.
+        let mut end = 0.0f32;
+        let mut hoped = Vec::with_capacity(all.len());
+        for (m, held) in all.iter_mut().zip(&held) {
+            let before = round(end);
+            if !*held && parts > 0.0 && (left > 0.0) == grows {
+                end += left * part(m) / parts;
+            }
+            let size = m.base + round(end) - before;
+            hoped.push(size);
+            if !*held {
+                m.size = size.clamp(m.low, m.high);
+                over += m.size - size;
+            }
+        }
+        let mut changed = false;
+        for ((m, held), size) in all.iter().zip(&mut held).zip(hoped) {
+            let hit = (over >= 0 && m.size > size) || (over <= 0 && m.size < size);
+            if !*held && hit {
+                *held = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
     }
 }
 

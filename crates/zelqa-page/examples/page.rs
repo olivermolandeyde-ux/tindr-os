@@ -116,6 +116,10 @@ fn run() {
                     all.push((el.key, [0.0, n as f32, 1000.0, 20.0]));
                 }
             }
+            let all = zelqa_page::Stands {
+                places: all,
+                ..Default::default()
+            };
             page.set_places(all, 5000.0);
             continue;
         }

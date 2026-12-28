@@ -11,7 +11,7 @@ use zelqa_design::{Color, Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, system_fonts};
 
 use crate::layout::{
-    Fine, FormState, InputKind, Layout, Paint, PxRect, Round, Run, Stop, Stroke, Turn,
+    Fine, FormState, InputKind, Layout, Paint, PxRect, Round, Run, Stop, Stroke, Turn, View,
 };
 use crate::web::pictures::Pix;
 
@@ -142,6 +142,18 @@ fn paint_all(
                 paint_turned(c, turn, (origin, k), clip, own, &mut |c, at, clip, own| {
                     paint_all(c, layout, inside, palette, at, clip, image, own);
                 });
+            }
+            Paint::Area(view) => {
+                past = view.many;
+                let end = (at + 1 + view.many).min(items.len());
+                let Some(seen) = intersect(shift(view.rect), clip) else {
+                    continue;
+                };
+                let moved = (origin.0 - view.gone.0 * k, origin.1 - view.gone.1 * k);
+                let inside = &items[at + 1..end];
+                let found = paint_all(c, layout, inside, palette, (moved, k), seen, image, own);
+                caret = caret.or(found);
+                paint_bars(c, view, (origin, k), seen);
             }
             Paint::Cut(cut) => {
                 corners.put_back(c);
@@ -984,6 +996,27 @@ pub fn paint(
     let clip = PxRect::new(0, 0, c.width(), c.height());
     if let Some(caret) = paint_at(c, layout, palette, page, ((0, 0), 1), clip, image) {
         c.fill_rect(caret, palette.accent);
+    }
+}
+
+/// The bars that show how far a box is scrolled, thin and over what is in it.
+fn paint_bars(c: &mut Canvas<'_>, view: &View, (origin, k): ((i32, i32), i32), clip: PxRect) {
+    for r in [0, 1].into_iter().filter_map(|way| view.bar(way)) {
+        let r = PxRect::new(r.x * k + origin.0, r.y * k + origin.1, r.w * k, r.h * k);
+        let thick = r.w.min(r.h);
+        // Round at its ends: how far a pixel is outside the round of the corner.
+        let out = |at: i32, from: i32, long: i32| {
+            let at = 2 * (at - from) + 1;
+            (thick - at).max(at - (2 * long - thick)).max(0)
+        };
+        for y in r.y.max(clip.y)..(r.y + r.h).min(clip.y + clip.h) {
+            for x in r.x.max(clip.x)..(r.x + r.w).min(clip.x + clip.w) {
+                let (dx, dy) = (out(x, r.x, r.w), out(y, r.y, r.h));
+                if dx * dx + dy * dy <= thick * thick {
+                    c.blend(x, y, Color::rgb(128, 128, 128), 150);
+                }
+            }
+        }
     }
 }
 

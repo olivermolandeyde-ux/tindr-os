@@ -214,6 +214,8 @@ pub enum Paint {
     },
     /// What of the paints after this one is turned, or made larger or smaller, as one.
     Turn(Turn),
+    /// What of the paints after this one is in a box that is scrolled by itself.
+    Area(View),
     /// From here on nothing is painted outside this, or anywhere again.
     Cut(Option<Cut>),
     /// One of the layout's `pictures`, stretched to this.
@@ -254,6 +256,49 @@ pub enum Paint {
         /// The page's own colours for a button: behind and in front.
         colors: Option<(Color, Color)>,
     },
+}
+
+/// A box that is scrolled by itself: what is in it is only seen there, as far moved up and
+/// to the left as it has `gone`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct View {
+    pub rect: PxRect,
+    pub gone: (i32, i32),
+    /// How far it can go.
+    pub most: (i32, i32),
+    /// Whether there are bars that show how far it has gone, across and down.
+    pub bars: [bool; 2],
+    /// How many paints are in it.
+    pub many: usize,
+}
+
+/// How wide the bar of such a box is, and the air round it.
+const BAR: i32 = 6;
+const BAR_AIR: i32 = 2;
+
+impl View {
+    /// How long its bar across (0) or down (1) may go, how long it is, and where it begins.
+    fn along(&self, way: usize) -> (i32, i32, i32) {
+        let (long, gone, most) = match way {
+            0 => (self.rect.w, self.gone.0, self.most.0),
+            _ => (self.rect.h, self.gone.1, self.most.1),
+        };
+        let room = (long - 2 * BAR_AIR).max(0);
+        let own = i64::from(long) * i64::from(room) / i64::from(long + most).max(1);
+        let own = (own as i32).clamp(24.min(room), room);
+        let at = i64::from(room - own) * i64::from(gone) / i64::from(most.max(1));
+        (room, own, BAR_AIR + at as i32)
+    }
+
+    /// The bar that shows how far it is scrolled, across (0) or down (1), over what is in it.
+    pub fn bar(&self, way: usize) -> Option<PxRect> {
+        let r = self.rect;
+        let (_, own, at) = self.along(way);
+        self.bars[way].then(|| match way {
+            0 => PxRect::new(r.x + at, r.y + r.h - BAR_AIR - BAR, own, BAR),
+            _ => PxRect::new(r.x + r.w - BAR_AIR - BAR, r.y + at, BAR, own),
+        })
+    }
 }
 
 /// How something is turned and made larger: a point `p` from `origin` goes to `by` times
@@ -363,6 +408,7 @@ impl Paint {
             | Paint::Input { rect, .. } => *rect,
             Paint::Shade { rect, blur, .. } => wider(*rect, *blur),
             Paint::Turn(turn) => Turn::around(turn.rect, |p| Some(turn.to(p))),
+            Paint::Area(view) => view.rect,
             Paint::Cut(_) => return None,
         })
     }
@@ -394,6 +440,7 @@ impl Paint {
                 turn.origin.1 += by;
                 turn.rect.y += by;
             }
+            Paint::Area(view) => view.rect.y += by,
             Paint::Cut(None) => {}
         }
     }
@@ -593,6 +640,43 @@ pub struct Layout {
     pub places: Vec<(u32, PxRect)>,
     /// What stays in sight as the page is moved, the last on top.
     pub stuck: Vec<Stuck>,
+    /// What is scrolled by itself, those around before those in them.
+    pub areas: Vec<Area>,
+    /// How large all is that is in the boxes that cut off some of it, by their number.
+    pub inside: Vec<(u32, (i32, i32))>,
+    /// How large boxes that are turned are by themselves, by their number.
+    pub sizes: Vec<(u32, (i32, i32))>,
+}
+
+/// A box that is scrolled by itself. All in it stands in [`Layout`] where it is seen now,
+/// but for what is painted and the `rect` and `whole` here: that is as if nothing had gone.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Area {
+    /// Its element, by its place in the page, and by its number.
+    pub at: usize,
+    pub key: u32,
+    /// The one around it.
+    pub within: Option<usize>,
+    /// Where it is said in [`Layout::paints`].
+    pub paint: usize,
+    pub rect: PxRect,
+    pub gone: (i32, i32),
+    pub most: (i32, i32),
+    /// Which ways its reader can scroll it, and not only scripts.
+    pub turns: [bool; 2],
+    /// Where what is in it is in [`Layout::places`] and [`Layout::anchors`], from and to.
+    pub places: (usize, usize),
+    pub anchors: (usize, usize),
+    /// What can be pressed in it, not in one further in, and all of where that is.
+    pub whole: Vec<(usize, PxRect)>,
+    /// What it is turned by, with what is around it.
+    pub turn: Option<Turn>,
+}
+
+pub(crate) fn cross(a: PxRect, b: PxRect) -> PxRect {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let (right, low) = ((a.x + a.w).min(b.x + b.w), (a.y + a.h).min(b.y + b.h));
+    PxRect::new(x, y, (right - x).max(0), (low - y).max(0))
 }
 
 /// A part of the page that stays in the window as the page is moved under it.
@@ -612,6 +696,8 @@ pub struct Stuck {
     pub room: (i32, i32),
     /// How far it has gone.
     pub gone: i32,
+    /// The area it stays in, if not in the window.
+    pub area: Option<usize>,
 }
 
 impl Stuck {
@@ -630,14 +716,27 @@ impl Stuck {
 }
 
 impl Layout {
+    /// How far what holds a stuck one is moved, and how high that is.
+    fn window_of(&self, s: &Stuck, down: i32, high: i32) -> (i32, i32) {
+        match s.area.and_then(|a| self.areas.get(a)) {
+            Some(a) => (a.rect.y + a.gone.1, a.rect.h),
+            None => (down, high),
+        }
+    }
+
     /// Whether something is to be moved when the page is `down` in a window so high.
     pub fn is_unstuck(&self, down: i32, high: i32) -> bool {
-        self.stuck.iter().any(|s| s.wanted(down, high) != s.gone)
+        self.stuck.iter().any(|s| {
+            let (down, high) = self.window_of(s, down, high);
+            s.wanted(down, high) != s.gone
+        })
     }
 
     /// Moves what stays in the window to where it is to be now.
     pub fn stick(&mut self, down: i32, high: i32) {
-        for s in &mut self.stuck {
+        for n in 0..self.stuck.len() {
+            let (down, high) = self.window_of(&self.stuck[n], down, high);
+            let s = &mut self.stuck[n];
             let to = s.wanted(down, high);
             let by = to - s.gone;
             if by == 0 {
@@ -645,21 +744,249 @@ impl Layout {
             }
             s.gone = to;
             s.rect.y += by;
-            let paints = self.paints.get_mut(s.paints.0..s.paints.1);
+            let (from, end) = s.paints;
+            let paints = self.paints.get_mut(from..end);
             paints.into_iter().flatten().for_each(|p| p.lower(by));
             let places = self.places.get_mut(s.places.0..s.places.1);
             places.into_iter().flatten().for_each(|p| p.1.y += by);
-            for &at in &s.presses {
+            let presses = s.presses.clone();
+            for &at in &presses {
                 if let Some(press) = self.interactive.get_mut(at) {
                     press.rect.y += by;
+                }
+            }
+            // The areas in it go along, and what stays in those.
+            for area in &mut self.areas {
+                let inside = (from..end).contains(&area.paint);
+                if inside {
+                    area.rect.y += by;
+                }
+                for (at, whole) in &mut area.whole {
+                    if inside || presses.contains(at) {
+                        whole.y += by;
+                    }
+                }
+            }
+            for (m, other) in self.stuck.iter_mut().enumerate() {
+                if m != n && other.paints.0 >= from && other.paints.1 <= end {
+                    other.rect.y += by;
+                }
+            }
+            if !self.areas.is_empty() {
+                self.settle();
+            }
+        }
+    }
+
+    /// Where what stands at `r` in `area` is seen.
+    fn seen(&self, mut r: PxRect, mut area: Option<usize>) -> PxRect {
+        while let Some(a) = area.and_then(|a| self.areas.get(a)) {
+            r = cross(
+                PxRect::new(r.x - a.gone.0, r.y - a.gone.1, r.w, r.h),
+                a.rect,
+            );
+            if let Some(turn) = &a.turn {
+                r = Turn::around(r, |p| Some(turn.to(p)));
+            }
+            area = a.within;
+        }
+        r
+    }
+
+    /// What can be pressed in areas can be so where it is seen.
+    pub(crate) fn settle(&mut self) {
+        for n in 0..self.areas.len() {
+            for i in 0..self.areas[n].whole.len() {
+                let (at, whole) = self.areas[n].whole[i];
+                let seen = self.seen(whole, Some(n));
+                if let Some(press) = self.interactive.get_mut(at) {
+                    press.rect = seen;
                 }
             }
         }
     }
 
-    /// What stays in the window and lies over the page here.
+    /// All of what can be pressed there, also what is not in sight.
+    pub fn whole(&self, press: usize) -> Option<PxRect> {
+        let all = self.areas.iter().flat_map(|a| &a.whole);
+        let in_area = all.into_iter().find(|w| w.0 == press).map(|w| w.1);
+        in_area.or_else(|| Some(self.interactive.get(press)?.rect))
+    }
+
+    /// Scrolls an area to where it has gone so far, or as near as it can. Whether it moved.
+    pub fn roll(&mut self, area: usize, to: (i32, i32)) -> bool {
+        let Some(a) = self.areas.get_mut(area) else {
+            return false;
+        };
+        let to = (to.0.clamp(0, a.most.0), to.1.clamp(0, a.most.1));
+        let (x, y) = (a.gone.0 - to.0, a.gone.1 - to.1);
+        if (x, y) == (0, 0) {
+            return false;
+        }
+        a.gone = to;
+        let (places, anchors, at) = (a.places, a.anchors, a.paint);
+        let mut turn = None;
+        let mut out = Some(area);
+        while let Some(a) = out.filter(|_| turn.is_none()) {
+            (turn, out) = (self.areas[a].turn, self.areas[a].within);
+        }
+        if let Some(Paint::Area(view)) = self.paints.get_mut(at) {
+            view.gone = to;
+        }
+        // Turned, it moves another way.
+        let (x, y) = turn.map_or((x, y), |t| {
+            let [a, b, c, d] = t.by.map(i64::from);
+            let (x, y) = (i64::from(x), i64::from(y));
+            (
+                ((a * x + c * y) >> 16) as i32,
+                ((b * x + d * y) >> 16) as i32,
+            )
+        });
+        let places = self.places.get_mut(places.0..places.1);
+        for (_, r) in places.into_iter().flatten() {
+            (r.x, r.y) = (r.x + x, r.y + y);
+        }
+        let anchors = self.anchors.get_mut(anchors.0..anchors.1);
+        for (_, down) in anchors.into_iter().flatten() {
+            *down += y;
+        }
+        self.settle();
+        true
+    }
+
+    /// The innermost area that is seen at a point.
+    pub fn area_at(&self, x: i32, y: i32) -> Option<usize> {
+        let seen = |n: &usize| {
+            self.seen(self.areas[*n].rect, self.areas[*n].within)
+                .contains(x, y)
+        };
+        (0..self.areas.len()).rev().find(seen)
+    }
+
+    /// The bar of an area at a point, or a little beside it: which area, and which way.
+    pub fn bar_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
+        let n = self.area_at(x, y)?;
+        let Paint::Area(view) = self.paints.get(self.areas[n].paint)? else {
+            return None;
+        };
+        let near = |way: &usize| {
+            let bar = view.bar(*way)?;
+            let wide = PxRect::new(bar.x - 4, bar.y - 4, bar.w + 8, bar.h + 8);
+            let seen = self.seen(wide, self.areas[n].within);
+            seen.contains(x, y).then_some(())
+        };
+        [1, 0]
+            .into_iter()
+            .find(|w| near(w).is_some())
+            .map(|w| (n, w))
+    }
+
+    /// Scrolls an area as its bar is drawn `by` pixels from where it was with it at `from`.
+    pub fn draw_bar(&mut self, (area, way): (usize, usize), from: i32, by: i32) -> bool {
+        let Some(a) = self.areas.get(area) else {
+            return false;
+        };
+        let Some(Paint::Area(view)) = self.paints.get(a.paint) else {
+            return false;
+        };
+        let (room, own, _) = view.along(way);
+        let most = if way == 0 { a.most.0 } else { a.most.1 };
+        let to = i64::from(by) * i64::from(most) / i64::from((room - own).max(1));
+        let to = (i64::from(from) + to).clamp(0, i64::from(most)) as i32;
+        let gone = a.gone;
+        self.roll(area, if way == 0 { (to, gone.1) } else { (gone.0, to) })
+    }
+
+    /// Turns the wheel over a point: the innermost area there that can go on that way does.
+    pub fn wheel(&mut self, (x, y): (i32, i32), by: i32) -> Option<usize> {
+        let mut area = self.area_at(x, y);
+        while let Some(n) = area {
+            let a = &self.areas[n];
+            let (gone, within) = (a.gone, a.within);
+            if a.turns[1] && self.roll(n, (gone.0, gone.1 + by)) {
+                return Some(n);
+            }
+            area = within;
+        }
+        None
+    }
+
+    /// Scrolls the areas around so that the part of the page at `r` in `area` is seen, and
+    /// at their top if it is to be `first`.
+    fn bring(&mut self, mut r: PxRect, mut area: Option<usize>, first: bool) -> bool {
+        let mut moved = false;
+        while let Some(n) = area.filter(|n| *n < self.areas.len()) {
+            let a = &self.areas[n];
+            let near = |from: i32, long: i32, begins: i32, room: i32, gone: i32| {
+                let (least, most) = (from + long - begins - room, from - begins);
+                if first || long > room {
+                    most
+                } else {
+                    gone.max(least).min(most)
+                }
+            };
+            let y = near(r.y, r.h, a.rect.y, a.rect.h, a.gone.1);
+            let x = match first {
+                true => a.gone.0,
+                false => near(r.x, r.w, a.rect.x, a.rect.w, a.gone.0),
+            };
+            moved |= self.roll(n, (x, y));
+            let a = &self.areas[n];
+            r = cross(
+                PxRect::new(r.x - a.gone.0, r.y - a.gone.1, r.w, r.h),
+                a.rect,
+            );
+            area = a.within;
+        }
+        moved
+    }
+
+    /// Scrolls the areas around something that can be pressed so that it is seen.
+    pub fn bring_press(&mut self, press: usize) -> bool {
+        let holds = |a: &Area| a.whole.iter().find(|w| w.0 == press).map(|w| w.1);
+        let mut all = self.areas.iter().enumerate();
+        match all.find_map(|(n, a)| Some((n, holds(a)?))) {
+            Some((n, r)) => self.bring(r, Some(n), false),
+            None => false,
+        }
+    }
+
+    /// Scrolls the areas around the place a `#` link names to it, and says how far down on
+    /// the page it is then.
+    pub fn bring_anchor(&mut self, name: &str) -> Option<(i32, bool)> {
+        let at = self.anchors.iter().position(|a| a.0 == name)?;
+        let holds = |a: &Area| (a.anchors.0..a.anchors.1).contains(&at);
+        let mut moved = false;
+        // The areas outermost last; each moves what is in it, and so the name too.
+        for n in (0..self.areas.len())
+            .rev()
+            .filter(|&n| holds(&self.areas[n]))
+            .collect::<Vec<_>>()
+        {
+            let a = &self.areas[n];
+            let top = self.seen_top(n);
+            let to = a.gone.1 + self.anchors[at].1 - top;
+            let across = a.gone.0;
+            moved |= self.roll(n, (across, to));
+        }
+        Some((self.anchors[at].1, moved))
+    }
+
+    /// Where the top of an area is on the page now, also when it is out of sight.
+    fn seen_top(&self, area: usize) -> i32 {
+        let mut y = self.areas[area].rect.y;
+        let mut around = self.areas[area].within;
+        while let Some(a) = around.and_then(|a| self.areas.get(a)) {
+            y -= a.gone.1;
+            around = a.within;
+        }
+        y
+    }
+
+    /// What stays in the window or an area and lies over the page here.
     pub fn over(&self, x: i32, y: i32) -> Option<&Stuck> {
-        self.stuck.iter().rev().find(|s| s.rect.contains(x, y))
+        let mut all = self.stuck.iter().rev();
+        all.find(|s| self.seen(s.rect, s.area).contains(x, y))
     }
 }
 
@@ -796,6 +1123,9 @@ pub fn layout_document(
         paints: ctx.paints,
         interactive: ctx.interactive,
         anchors: ctx.anchors,
+        areas: Vec::new(),
+        sizes: Vec::new(),
+        inside: Vec::new(),
         pictures: Vec::new(),
         places: Vec::new(),
         stuck: Vec::new(),

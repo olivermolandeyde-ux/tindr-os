@@ -1419,6 +1419,36 @@ pub fn join(all: Vec<(u32, crate::state::Place)>) -> BTreeMap<Id, crate::state::
 /// out, unless it has been changed. Then it is laid out by itself, inside all that holds
 /// it but without the rest of the page, which is quick.
 pub fn place_of(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
+    let mut place = stood_at(vm, id)?;
+    // What a script has scrolled since then has taken what is in it along.
+    if page(vm).rolled.values().any(|[then, now]| then != now) {
+        let mut at = link(vm, id, |n| n.parent);
+        while at != NONE {
+            if let Some([then, now]) = page(vm).rolled.get(&at) {
+                place[0] += (then.0 - now.0) as f32;
+                place[1] += (then.1 - now.1) as f32;
+            }
+            at = link(vm, at, |n| n.parent);
+        }
+    }
+    Some(place)
+}
+
+/// How large all is that is in an element that cuts off some of it, as far as is known.
+pub fn inside_of(vm: &mut Vm, id: Id) -> Option<(i32, i32)> {
+    stood_at(vm, id)?;
+    let touched = node(vm, id)?.touched;
+    let p = page(vm);
+    if p.laid && touched <= p.laid_at && p.places.contains_key(&id) {
+        p.inside.get(&id).copied()
+    } else if p.full_at == p.version {
+        p.full_inside.get(&id).copied()
+    } else {
+        None
+    }
+}
+
+fn stood_at(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
     let touched = node(vm, id)?.touched;
     let p = page(vm);
     let known = p.places.get(&id).copied();
@@ -1436,9 +1466,10 @@ pub fn place_of(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
         p.fulls += 1;
         let doc = p.doc;
         if let Some(html::Node::Element(root)) = picture_of(vm, doc, 0) {
-            let all = join(measure.places(&root));
+            let all = measure.places(&root);
             let p = page(vm);
-            (p.full, p.full_at) = (all, p.version);
+            (p.full, p.full_at) = (join(all.places), p.version);
+            p.full_inside = all.inside.into_iter().collect();
             return p.full.get(&id).copied();
         }
     }
@@ -1485,7 +1516,7 @@ pub fn place_of(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
     let html::Node::Element(root) = part else {
         return None;
     };
-    let all = measure.places(&root);
+    let all = measure.places(&root).places;
     let mut found: Option<crate::state::Place> = None;
     let p = page(vm);
     for (key, place) in all {
