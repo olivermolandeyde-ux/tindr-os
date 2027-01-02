@@ -406,14 +406,22 @@
         if (++writes < 40) put(said);
         else if (!later) { later = true; queueMicrotask(flush); }
       }, writeln(...all) { doc.write(...all, '\n'); },
-      readyState: 'complete', URL: 'about:blank', documentURI: 'about:blank', cookie: '', activeElement: null, designMode: 'off', location: { href: 'about:blank' },
+      readyState: 'complete', URL: 'about:blank', documentURI: 'about:blank', cookie: '', activeElement: null, designMode: 'off',
       get compatMode() { return old ? 'BackCompat' : 'CSS1Compat'; }, styleSheets: [], hasFocus: () => false, execCommand: () => false, getSelection: () => null,
     });
     Object.defineProperty(doc, 'defaultView', { value: w, configurable: true });
     const heard = new EventTarget();
     for (const name of ['addEventListener', 'removeEventListener', 'dispatchEvent']) Object.defineProperty(w, name, { value: heard[name].bind(heard), writable: true, configurable: true });
-    const own = { document: doc, window: w, self: w, frames: w, globalThis: w, parent: G, top: G.top, frameElement: el, length: 0, name: made.getAttribute.call(el, 'name') ?? '', closed: false, opener: null, location: doc.location };
+    const own = { document: doc, window: w, self: w, frames: w, globalThis: w, parent: G, top: G.top, frameElement: el, length: 0, name: made.getAttribute.call(el, 'name') ?? '', closed: false, opener: null };
     for (const k of Object.keys(own)) Object.defineProperty(w, k, { value: own[k], writable: true, configurable: true });
+    // Led somewhere, the frame shows that page, and this window is the one of it.
+    const go = to => { const at = new URL(to, document.baseURI); if (at.protocol !== 'about:') el.src = at.href; };
+    const place = { get href() { return 'about:blank'; }, set href(v) { go(v); }, assign: go, replace: go, reload() { }, toString: () => 'about:blank', protocol: 'about:', host: '', hostname: '', port: '', pathname: 'blank', search: '', hash: '', origin: 'null' };
+    for (const on of [w, doc]) Object.defineProperty(on, 'location', { get: () => place, set: go, configurable: true });
+    Object.defineProperty(w, 'postMessage', { value(v, only) {
+      if (H.blankOf(el) !== doc) return windowOf(el, go).postMessage(v, only);
+      const data = structuredClone(v); setTimeout(() => heard.dispatchEvent(new MessageEvent('message', { data, origin: location.origin, source: G })));
+    }, writable: true, configurable: true });
     for (const [name, side] of [['innerWidth', 'clientWidth'], ['innerHeight', 'clientHeight']]) Object.defineProperty(w, name, { get: () => el[side], configurable: true });
     pagesIn.set(doc, heard);
     anyFrames = true;

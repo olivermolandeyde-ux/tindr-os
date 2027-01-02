@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<meta charset="utf-8"><title>Rammer</title>
+<body><iframe id="a"></iframe>
+<script>
+const say = (...a) => console.log(a.map(v => v === null ? 'null' : v === undefined ? 'undefined' : typeof v === 'string' ? v : JSON.stringify(v)).join(' | '));
+const a = document.getElementById('a'), w = a.contentWindow;
+say(w.location.href, String(w.location), typeof w.location.replace, typeof w.location.assign, w.document.location.href, w !== window, w.parent === window, w.frameElement === a);
+say(Object.keys({ ...w.location }).length > 0, w.location.protocol, w.location.pathname, w.location.hash);
+w.addEventListener('message', e => say('in the frame', e.data, e.source === window));
+addEventListener('message', e => say('here', e.data));
+w.postMessage({ n: 1 }, '*');
+</script>
