@@ -1184,6 +1184,9 @@ version = "0.0.1"
 [[package]]
 name = "zelqa-js"
 version = "0.0.1"
+dependencies = [
+ "zelqa-woff",
+]
 
 [[package]]
 name = "zelqa-kernel"

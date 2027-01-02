@@ -852,7 +852,7 @@ pub fn function_of(vm: &mut Vm, src: &str, name: Name) -> Res {
     };
     let f = vm.whole(code, Rc::from([]));
     let got = vm.call(&f, &Value::Undef, &[])?;
-    vm.name_by(&got, Key::Name(name));
+    vm.name_by(&got, Key::Name(name), "");
     Ok(got)
 }
 
@@ -2123,6 +2123,7 @@ pub fn set_up(vm: &mut Vm) {
     super::lib_regex::set_up(vm);
     super::lib_more::set_up(vm);
     super::lib_date::set_up(vm);
+    super::lib_intl::set_up(vm);
     super::promise::set_up(vm);
     super::proxy::set_up(vm);
 }

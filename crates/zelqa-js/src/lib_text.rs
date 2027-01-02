@@ -425,41 +425,16 @@ const PAIRS: &[(char, char, char)] = &[
     ('ę', 'e', '\u{328}'),
 ];
 
-/// Where a letter comes when words are put in order, as in Norwegian: signs, digits and
-/// letters by themselves; then what marks it has, and then whether it is large.
-fn order_of(c: char) -> (u32, u32, bool) {
-    let low = c.to_lowercase().next().unwrap_or(c);
-    let upper = c != low;
-    let last = 3000 + 'z' as u32;
-    let (base, mark) = match low {
-        'æ' => return (last + 1, 0, upper),
-        'ä' => return (last + 1, 1, upper),
-        'ø' => return (last + 2, 0, upper),
-        'ö' => return (last + 2, 1, upper),
-        'å' => return (last + 3, 0, upper),
-        c => match PAIRS.iter().find(|p| p.0 == c) {
-            Some((_, letter, mark)) => (*letter, *mark as u32),
-            None => (c, 0),
-        },
-    };
-    let class = match base {
-        c if c.is_whitespace() => 0,
-        c if c.is_ascii_digit() => 2000,
-        c if c.is_ascii_alphabetic() => 3000,
-        c if c.is_alphabetic() => 10_000,
-        _ => 1000,
-    };
-    (class + base as u32, mark, upper)
+/// A letter with a mark on it, as one.
+pub fn joined(letter: char, mark: char) -> Option<char> {
+    let found = PAIRS.iter().find(|p| p.1 == letter && p.2 == mark);
+    found.map(|p| p.0)
 }
 
-pub fn compare(a: &str, b: &str) -> f64 {
-    let key = |s: &str| -> Vec<(u32, u32, bool)> { s.chars().map(order_of).collect() };
-    let (a, b) = (key(a), key(b));
-    let by = |f: fn(&(u32, u32, bool)) -> u32| a.iter().map(f).cmp(b.iter().map(f));
-    let order = by(|k| k.0)
-        .then_with(|| by(|k| k.1))
-        .then_with(|| by(|k| u32::from(k.2)));
-    f64::from(order as i8)
+/// A letter and the mark on it, apart.
+pub fn parted(c: char) -> Option<(char, u32)> {
+    let found = PAIRS.iter().find(|p| p.0 == c);
+    found.map(|(_, letter, mark)| (*letter, *mark as u32))
 }
 
 fn set_up_strings(vm: &mut Vm) {
@@ -659,7 +634,7 @@ fn set_up_strings(vm: &mut Vm) {
         ("search", 1, |vm, a| by_regex(vm, a, sym::SEARCH, "")),
         ("localeCompare", 1, |vm, a| {
             let (text, other) = (this_text(vm, a)?, text_arg(vm, a, 0)?);
-            Ok(Value::Num(compare(&text.read(), &other.read())))
+            super::lib_intl::compare(vm, &text.read(), &other.read(), a)
         }),
         ("normalize", 0, composed),
         ("isWellFormed", 0, |vm, a| {
@@ -748,54 +723,6 @@ fn places(vm: &mut Vm, a: Args, least: f64, what: &str) -> Res<Option<usize>> {
     Ok(Some(count as usize))
 }
 
-/// A number as people of a country write it: `1 234,5` or `1,234.5`.
-pub fn in_words_of(v: f64, locale: &str, least: usize, most: usize, groups: bool) -> String {
-    if !v.is_finite() {
-        return if v.is_nan() {
-            "NaN"
-        } else if v > 0.0 {
-            "∞"
-        } else {
-            "-∞"
-        }
-        .to_string();
-    }
-    let (thousand, point) = match locale.split(['-', '_']).next().unwrap_or("en") {
-        "nb" | "no" | "nn" | "sv" | "fi" | "fr" | "ru" | "pl" | "cs" | "uk" => ("\u{a0}", ","),
-        "da" | "de" | "es" | "it" | "nl" | "pt" | "tr" | "id" => (".", ","),
-        _ => (",", "."),
-    };
-    let text = number::to_fixed(v.abs(), most);
-    let (whole, part) = text.split_once('.').unwrap_or((&text, ""));
-    let mut part = part.to_string();
-    while part.len() > least && part.ends_with('0') {
-        part.pop();
-    }
-    let mut out = String::new();
-    let zero = whole == "0" && part.bytes().all(|b| b == b'0');
-    if v < 0.0 && !zero {
-        out.push_str(if thousand == "\u{a0}" {
-            "\u{2212}"
-        } else {
-            "-"
-        });
-    }
-    let count = whole.len();
-    // Spanish and Polish leave four digits as they are.
-    let groups = groups && !(count == 4 && matches!(locale.get(..2), Some("es" | "pl" | "pt")));
-    for (at, c) in whole.chars().enumerate() {
-        if groups && at > 0 && (count - at) % 3 == 0 {
-            out.push_str(thousand);
-        }
-        out.push(c);
-    }
-    if !part.is_empty() {
-        out.push_str(point);
-        out.push_str(&part);
-    }
-    out
-}
-
 fn set_up_numbers(vm: &mut Vm) {
     let proto = vm.p.num;
     let f = maker(vm, "Number", 1, num, proto);
@@ -860,7 +787,7 @@ fn set_up_numbers(vm: &mut Vm) {
     });
     vm.method(proto, "toLocaleString", 0, |vm, a| {
         let v = this_num(vm, a)?;
-        super::lib_date::number_words(vm, v, a)
+        super::lib_intl::number(vm, Value::Num(v), a)
     });
     vm.method(proto, "valueOf", 0, |vm, a| this_num(vm, a).map(Value::Num));
     vm.method(proto, "toFixed", 1, |vm, a| {
@@ -952,7 +879,7 @@ fn set_up_bigs(vm: &mut Vm) {
     });
     vm.method(proto, "toLocaleString", 0, |vm, a| {
         let b = this_big(vm, a)?;
-        super::lib_date::number_words(vm, *b as f64, a)
+        super::lib_intl::number(vm, Value::Big(b), a)
     });
     vm.method(proto, "valueOf", 0, |vm, a| this_big(vm, a).map(Value::Big));
     tag(vm, proto, "BigInt");

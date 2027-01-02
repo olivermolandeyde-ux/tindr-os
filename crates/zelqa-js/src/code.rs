@@ -176,8 +176,8 @@ pub enum Op {
     DefGetHidden,
     DefSetHidden,
     CopyAll,
-    /// `[k f]` → `[k f]`: names a function by its key.
-    NameBy,
+    /// `[k f]` → `[k f]`: names a function by its key, with this word before it.
+    NameBy(&'static str),
     /// `[v k…]` → `[v rest]`
     Rest(u32),
     NeedObject,

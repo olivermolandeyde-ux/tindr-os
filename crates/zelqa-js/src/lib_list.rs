@@ -918,13 +918,14 @@ pub fn set_up(vm: &mut Vm) {
         ("toString", 0, to_string),
         ("toLocaleString", 0, |vm, a| {
             let mut all = Vec::new();
+            let told = [vm.arg(a, 0), vm.arg(a, 1)];
             for v in copied(vm, a)? {
                 all.push(match v {
                     Value::Undef | Value::Null => v,
                     v => {
                         let key = vm.key("toLocaleString");
                         let f = vm.get(&v, key)?;
-                        vm.call(&f, &v, &[])?
+                        vm.call(&f, &v, &told)?
                     }
                 });
             }

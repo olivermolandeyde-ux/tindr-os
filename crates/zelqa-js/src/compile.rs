@@ -2280,7 +2280,7 @@ impl Compiler<'_> {
         }
         self.closure(f, named)?;
         if matches!(key, Key::Computed(_)) {
-            self.emit(Op::NameBy);
+            self.emit(Op::NameBy(word));
         }
         self.emit(op);
         Ok(())
@@ -2304,7 +2304,7 @@ impl Compiler<'_> {
                     if matches!(e, Expr::Func(f) if f.name == n::empty)
                         || matches!(e, Expr::Class(c) if c.name == n::empty)
                     {
-                        self.emit(Op::NameBy);
+                        self.emit(Op::NameBy(""));
                     }
                     self.emit(Op::InitAt);
                 }

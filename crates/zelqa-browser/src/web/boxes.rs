@@ -176,7 +176,7 @@ table[frame=above i] { border-style: outset hidden hidden } table[frame=below i]
 table[frame=lhs i] { border-style: hidden hidden hidden outset } table[frame=rhs i] { border-style: hidden outset hidden hidden } table[frame=vsides i] { border-style: hidden outset }
 tr { display: table-row } td, th { display: table-cell; padding: 1px; vertical-align: middle }
 td[valign=top], th[valign=top] { vertical-align: top } td[valign=bottom], th[valign=bottom] { vertical-align: bottom }
-th { font-weight: bold }
+th { font-weight: bold } ::placeholder { color: #757575 }
 col { display: table-column } colgroup { display: table-column-group }
 p, blockquote, ul, ol, dl, figure, pre, menu, dir, xmp, listing { margin: 1em 0 }
 blockquote, figure { margin-left: 40px; margin-right: 40px }
@@ -1208,18 +1208,27 @@ impl Maker<'_> {
         if said.trim().is_empty() {
             return;
         }
-        look.ink = Ink::rgba(117, 117, 117, 255);
-        if let Some(own) = self.part(at, &look, Beside::Placeholder) {
-            look.ink = match own.opacity < 0.05 {
-                true => Ink::NONE,
-                false => own.ink,
-            };
-        }
+        let Some(own) = self.part(at, &look, Beside::Placeholder) else {
+            look.ink = Ink::rgba(117, 117, 117, 255);
+            return kids.push(self.hinted(said, look));
+        };
+        look.ink = own.ink;
+        look.ink.a = (f32::from(own.ink.a) * own.opacity.clamp(0.0, 1.0)) as u8;
+        (look.px, look.bold, look.weight) = (own.px, own.bold, own.weight);
+        (look.italic, look.family, look.tall) = (own.italic, own.family, own.tall);
+        look.families.clone_from(&own.families);
+        look.cuts.clone_from(&own.cuts);
+        look.own.clone_from(&own.own);
+        (look.spacing, look.letters) = (own.spacing, own.letters);
+        kids.push(self.hinted(said, look));
+    }
+
+    fn hinted(&self, said: &str, look: Look) -> Bx {
         let said = match look.spaces {
             Spaces::NoWrap => unbroken(said),
             _ => said.to_string(),
         };
-        kids.push(self.words(&said, &Rc::new(look), None));
+        self.words(&said, &Rc::new(look), None)
     }
 
     /// How much room the words of the field at `at` have, in CSS pixels.

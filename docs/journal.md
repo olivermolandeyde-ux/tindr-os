@@ -3445,3 +3445,12 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
   Chromium innenfor avrunding, og skråskrift ser lik ut. Nye prøver i `zelqa-woff` og `letters.rs`.
 - Skript som settes inn med `async = false`, kjøres i rekkefølge uten å stoppe siden (React hoppet nedover).
 - Full QEMU-prøve av 167f83c: 266 av 268 grønne; de to røde var bildet med prikkene, alt godkjent over.
+
+## 2027-01-02: `Intl` for alle språk
+- Før kunne `Intl` bare norsk, engelsk og Oslo-tid. Nå er alle delene med: tall, valuta, enheter, korte tall
+  (`1,2 mill.`), datoer, tidsrom, «for 3 timer siden», lister, flertall, navn på land og språk, rekkefølge,
+  oppdeling i tegn, ord og setninger, varighet, og alle tidssoner med sommertid bakover og framover.
+- 104 språk. Dataene leses først når en side spør, og bare språket den spør om (7 ms første gang).
+- **Bevis:** ny prøve `countries` med 900 linjer der hvert svar er likt Chromium. De offisielle prøvene
+  (test262, `intl402`): 1140 av 1272. Resten er mest andre kalendere, gamle språkkoder og dagdeler.
+- Motorfeil funnet på veien: `get [navn]() {}` fikk ikke «get» i navnet.

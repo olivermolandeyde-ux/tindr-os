@@ -165,6 +165,8 @@ pub struct Vm {
     pub new_target: Value,
     /// Steps that are left before it is told to stop.
     pub fuel: u64,
+    /// What `intl.js` gave, when a page has asked for any of it.
+    pub intl: Option<u32>,
     pub templates: BTreeMap<u32, Id>,
     pub template_count: u32,
     pub modules: Vec<super::module::Module>,
@@ -222,6 +224,7 @@ impl Vm {
             run_depth: 0,
             new_target: Value::Undef,
             fuel: u64::MAX,
+            intl: None,
             templates: BTreeMap::new(),
             template_count: 0,
             modules: Vec::new(),

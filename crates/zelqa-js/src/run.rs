@@ -1376,10 +1376,10 @@ impl Vm {
                             self.define(id, key, v, flags);
                         }
                     }
-                    Op::NameBy => {
+                    Op::NameBy(word) => {
                         let (key, f) = (self.top(1).clone(), self.top(0).clone());
                         let key = tri!(self.to_key(&key));
-                        self.name_by(&f, key);
+                        self.name_by(&f, key, word);
                     }
                     Op::CopyAll => {
                         let (to, from) = (self.top(1).clone(), self.top(0).clone());
@@ -2225,7 +2225,7 @@ impl Vm {
     }
 
     /// Names a function after a key that was worked out.
-    pub fn name_by(&mut self, f: &Value, key: Key) {
+    pub fn name_by(&mut self, f: &Value, key: Key, word: &str) {
         let Value::Obj(id) = f else {
             return;
         };
@@ -2239,6 +2239,7 @@ impl Vm {
             },
             key => Text::from(self.show_key(key)),
         };
+        let name = Text::from(word).join(&name);
         let props = &mut self.heap.obj_mut(*id).props;
         props.set(Key::Name(n::name), Value::Str(name), CHANGE);
     }

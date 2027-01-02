@@ -4194,6 +4194,9 @@ fn the_words_of_an_empty_field_are_as_the_page_says() {
     assert_eq!(ink(""), Some(Color::rgb(117, 117, 117)));
     let red = ink("input::placeholder { color: #f00 }");
     assert_eq!(red, Some(Color::rgb(255, 0, 0)));
+    let own = "input { color: #061629 } ::placeholder { color: currentColor }";
+    assert_eq!(ink(own), Some(Color::rgb(6, 22, 41)));
+    assert_eq!(ink("::placeholder { opacity: 1 }"), ink(""));
     assert_eq!(ink("::placeholder { color: transparent }"), None);
     assert_eq!(ink("::-webkit-input-placeholder { opacity: 0 }"), None);
 }

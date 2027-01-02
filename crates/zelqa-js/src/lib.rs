@@ -15,6 +15,7 @@ mod code;
 mod compile;
 mod lex;
 mod lib_date;
+mod lib_intl;
 mod lib_list;
 mod lib_more;
 mod lib_regex;

@@ -236,3 +236,33 @@ fn modules_are_tied_together_and_run_once_each_in_order() {
     let v = vm.run_script("1 + 1", "s").expect("a value");
     assert!(matches!(v, Value::Num(2.0)));
 }
+
+#[test]
+fn words_are_put_in_the_order_of_their_language() {
+    let said = run(
+        "const all = ['z', 'å', 'a', 'ä', 'Z', 'ø', 'æ', 'ö', 'a\\u030a', '10', '2', 'aa', 'é', 'e'];\
+         for (const l of ['nb', 'sv', 'de']) console.log(all.toSorted(new Intl.Collator(l, { numeric: true }).compare).join(' '));\
+         console.log(all.toSorted((x, y) => x.localeCompare(y)).join(' '));\
+         console.log('A'.localeCompare('a', 'nb', { caseFirst: 'upper' }), 'å'.localeCompare('a\\u030a'));",
+    );
+    let all: Vec<&str> = said.lines().collect();
+    assert_eq!(all[0], "2 10 a aa e é z Z æ ä ø ö å a\u{30a}");
+    assert_eq!(all[1], "2 10 a aa e é z Z å a\u{30a} ä æ ö ø");
+    assert_eq!(all[2], "2 10 a å a\u{30a} ä aa æ e é ö ø z Z");
+    assert_eq!(all[3], "10 2 a aa e é z Z æ ä ø ö å a\u{30a}");
+    assert_eq!(all[4], "-1 0");
+}
+
+#[test]
+fn what_is_known_of_languages_is_not_read_before_it_is_asked_for() {
+    let mut vm = Vm::new(Box::new(Said::default()));
+    vm.run_script("1 + 1", "s").expect("a value");
+    assert!(vm.intl.is_none());
+    vm.run_script("globalThis.Intl = { mine: 1 }; (5).toFixed(1)", "s")
+        .expect("a value");
+    assert!(vm.intl.is_none());
+    let v = vm
+        .run_script("Intl.mine + (1234.5).toLocaleString('en')", "s")
+        .expect("a value");
+    assert_eq!(vm.to_string(&v).expect("words"), "11,234.5");
+}

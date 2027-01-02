@@ -290,3 +290,10 @@ hentet med npm-pakkene `@unicode/unicode-17.0.0`, `unicode-property-aliases-ecma
 | Path | What | License | Use |
 |---|---|---|---|
 | `crates/zelqa-pictures/testdata/` | Our own test pictures, written by `build.py` with Pillow (MIT-CMU) on the host, which also gives the expected pixels | our own | tests only |
+
+## Språk og klokker for `Intl`
+`crates/zelqa-js/src/intl.bin` (1,0 MB) sier hvordan 104 språk skriver tall, datoer, lister og navn, og hva
+klokka er i alle tidssoner. Den er laget av skriptene i `crates/zelqa-js/testdata/intl` på verten:
+- Språkene er data fra CLDR (Unicode License v3), spurt gjennom det standardiserte `Intl` i Chromium og Node.
+  Det er fakta om språkene, ikke kode. Koden som bruker dem (`intl.js`, `lib_intl.rs`), er vår egen.
+- Tidssonene er fra IANAs tidssonebase, utgave 2026f, som er fri (public domain).
