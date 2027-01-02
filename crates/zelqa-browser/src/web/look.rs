@@ -11,7 +11,7 @@ use zelqa_gfx::Family;
 
 use super::blend::{Blend, blends};
 use super::finish::{Filter, Finish, Mix, Shape, filters};
-use super::letters::{Lettering, weight};
+use super::letters::{Cuts, Lettering, stretch, weight};
 use super::sheet::{Decl, split_top};
 use super::value::{Ink, Len, Names, Units, filled, ink, length, number, round};
 use crate::html::Element;
@@ -325,6 +325,8 @@ pub struct Look {
     pub bold: bool,
     /// How heavy, from 1 to 1000: `bold` is this for the letters of the system.
     pub weight: u16,
+    /// What is said of how the letters of the page's own fonts are cut, beside that.
+    pub cuts: Option<Rc<Cuts>>,
     pub italic: bool,
     pub family: Family,
     /// All the names the page gave, and the letters of its own they came to.
@@ -540,6 +542,7 @@ impl Look {
             px: 16.0,
             bold: false,
             weight: 400,
+            cuts: None,
             italic: false,
             family: Family::Ui,
             families: Rc::from(""),
@@ -666,6 +669,7 @@ impl Look {
             px: self.px,
             bold: self.bold,
             weight: self.weight,
+            cuts: self.cuts.clone(),
             italic: self.italic,
             family: self.family,
             families: self.families.clone(),
@@ -1350,6 +1354,7 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         "font" => {
             look.px = from.px;
             (look.bold, look.weight) = (from.bold, from.weight);
+            look.cuts = from.cuts.clone();
             look.families = from.families.clone();
             look.italic = from.italic;
             look.family = from.family;
@@ -1358,6 +1363,22 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         "font-size" => look.px = from.px,
         "font-weight" => (look.bold, look.weight) = (from.bold, from.weight),
         "font-style" => look.italic = from.italic,
+        "font-stretch" | "font-width" => {
+            let wide = from.cuts.as_ref().map_or(1000, |c| c.wide);
+            Cuts::with(look, |c| c.wide = wide);
+        }
+        "font-variation-settings" => {
+            let axes = from.cuts.as_ref().map_or(Vec::new(), |c| c.axes.clone());
+            Cuts::with(look, |c| c.axes = axes);
+        }
+        "font-kerning" => {
+            let apart = from.cuts.as_ref().is_some_and(|c| c.apart);
+            Cuts::with(look, |c| c.apart = apart);
+        }
+        "font-optical-sizing" => {
+            let alike = from.cuts.as_ref().is_some_and(|c| c.alike);
+            Cuts::with(look, |c| c.alike = alike);
+        }
         "font-family" => {
             look.family = from.family;
             look.families = from.families.clone();
@@ -2073,6 +2094,14 @@ fn line_height(value: &str, units: &Units, px: f32) -> Option<LineHeight> {
     }
 }
 
+/// `"wdth" 90`, in thousandths.
+fn axis(said: &str) -> Option<([u8; 4], i32)> {
+    let (name, much) = said.trim().rsplit_once(char::is_whitespace)?;
+    let tag = name.trim().trim_matches(['"', '\'']);
+    let much = much.parse::<f32>().ok()?;
+    Some((tag.as_bytes().try_into().ok()?, round(much * 1000.0)))
+}
+
 fn heavy(look: &mut Look, value: &str, parent: &Look) -> bool {
     let from = parent.weight;
     let own = match value {
@@ -2112,8 +2141,12 @@ fn font(look: &mut Look, value: &str, units: &Units, parent: &Look, turn: usize)
     }
     let before = &words[..at];
     (look.bold, look.weight) = (false, 400);
+    look.cuts = None;
     for word in before {
         heavy(look, word, parent);
+        if let Some(wide) = stretch(word) {
+            Cuts::with(look, |c| c.wide = wide);
+        }
     }
     look.italic = before.iter().any(|w| matches!(*w, "italic" | "oblique"));
     let high = words[at].split_once('/').map(|w| w.1);
@@ -2352,6 +2385,17 @@ fn set(
             heavy(look, value, parent);
         }
         "font-style" => look.italic = value.starts_with("italic") || value.starts_with("oblique"),
+        "font-stretch" | "font-width" => {
+            if let Some(wide) = stretch(value) {
+                Cuts::with(look, |c| c.wide = wide);
+            }
+        }
+        "font-variation-settings" => {
+            let axes = split_top(value, ',').into_iter().filter_map(axis);
+            Cuts::with(look, |c| c.axes = axes.collect());
+        }
+        "font-kerning" => Cuts::with(look, |c| c.apart = value == "none"),
+        "font-optical-sizing" => Cuts::with(look, |c| c.alike = value == "none"),
         "font-family" => {
             look.family = family(value).unwrap_or(look.family);
             look.families = Rc::from(value);

@@ -4,7 +4,7 @@
     python3 build.py
 
 The shapes are ZELQA's own: a box, a ring with bends, and an accent on a box. `glider`
-goes from weight 100 to 900, and `strings` has the outlines of the other kind.
+goes from weight 100 to 900, `ways` is as wide and as large as is wanted, and `strings` has the outlines of the other kind.
 """
 import brotli
 from fontTools.designspaceLib import DesignSpaceDocument, AxisDescriptor, SourceDescriptor
@@ -35,7 +35,7 @@ def ring(pen, r):
     pen.closePath()
 
 
-def points(wide):
+def points(wide, fea=FEA):
     fb = FontBuilder(1000, isTTF=True)
     fb.setupGlyphOrder(ORDER)
     fb.setupCharacterMap(CMAP)
@@ -59,7 +59,7 @@ def points(wide):
     fb.setupNameTable({"familyName": "Zelqa Test", "styleName": "Regular"})
     fb.setupOS2()
     fb.setupPost()
-    addOpenTypeFeaturesFromString(fb.font, FEA)
+    addOpenTypeFeaturesFromString(fb.font, fea)
     return fb.font
 
 
@@ -110,6 +110,22 @@ def glider():
     return varLib.build(space)[0]
 
 
+def ways():
+    # As wide as is wanted, and other shapes in large letters. Pairs change along.
+    space = DesignSpaceDocument()
+    for name, tag, ends in (("Width", "wdth", (50, 100, 200)), ("Size", "opsz", (10, 20, 100))):
+        axis = AxisDescriptor()
+        axis.name, axis.tag = name, tag
+        axis.minimum, axis.default, axis.maximum = ends
+        space.addAxis(axis)
+    for width, size, wide, by in ((100, 20, 400, -80), (50, 20, 200, -40), (200, 20, 800, -200), (100, 100, 300, -20)):
+        source = SourceDescriptor()
+        fea = "feature kern { pos A V %d; pos [V] [A Aacute] %d; } kern;" % (by, by // 2)
+        source.font, source.location = points(wide, fea), {"Width": width, "Size": size}
+        space.addSource(source)
+    return varLib.build(space)[0]
+
+
 def save(font, name, flavor):
     font.flavor = flavor
     font.save(name)
@@ -119,6 +135,7 @@ save(points(400), "points.ttf", None)
 save(TTFont("points.ttf"), "points.woff", "woff")
 save(TTFont("points.ttf"), "points.woff2", "woff2")
 save(strings(), "strings.woff2", "woff2")
+save(ways(), "ways.woff2", "woff2")
 save(glider(), "glider.woff2", "woff2")
 words = "Blåbærsyltetøy, the time of the people and the government. The World is " * 9
 open("words.br", "wb").write(brotli.compress(words.encode(), quality=11, mode=brotli.MODE_TEXT))

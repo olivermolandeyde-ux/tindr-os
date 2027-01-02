@@ -3440,3 +3440,8 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
   (989 av 990 offisielle prøver, og 284 av 284 for endring av deler).
 - `form` og `select` var ikke `instanceof HTMLElement`. Det rammet mange biblioteker.
 - Fire bilder av systemet er godkjent på nytt: prikkene i lista er 5 punkter, som i Chromium (86 punkter).
+- **Skrifter med flere akser:** NRK setter skriften sin 90 % bred, og vi kunne bare vekt. Nå følges
+  alle akser, og knipingen endrer seg med dem. 102 linjer med to skrifter har samme bredde som i
+  Chromium innenfor avrunding, og skråskrift ser lik ut. Nye prøver i `zelqa-woff` og `letters.rs`.
+- Skript som settes inn med `async = false`, kjøres i rekkefølge uten å stoppe siden (React hoppet nedover).
+- Full QEMU-prøve av 167f83c: 266 av 268 grønne; de to røde var bildet med prikkene, alt godkjent over.

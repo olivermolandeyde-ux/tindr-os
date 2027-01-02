@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use zelqa_font::{FP, Style, Typeface};
 
-use crate::{Face, Font, brotli};
+use crate::{Cut, Face, Font, brotli};
 
 const POINTS: [&[u8]; 3] = [
     include_bytes!("../testdata/points.ttf"),
@@ -25,7 +25,7 @@ const STYLE: Style = Style {
 /// The box round all of an outline, in font units.
 fn around(font: &Font, c: char, weight: u16) -> (i32, i32, i32, i32) {
     let glyph = font.glyph(c).expect("a letter");
-    let all: Vec<(i32, i32)> = font.outline(glyph, weight).0.concat();
+    let all: Vec<(i32, i32)> = font.outline(glyph, &font.places(&weight.into())).0.concat();
     let x = all.iter().map(|p| p.0);
     let y = all.iter().map(|p| p.1);
     let min = (x.clone().min().unwrap(), y.clone().min().unwrap());
@@ -55,17 +55,26 @@ fn a_font_is_the_same_in_every_wrapping() {
         assert_eq!(around(&font, 'A', 400), (50, 0, 450, 700));
         // Half as wide as the accent is, and put where it is said.
         assert_eq!(around(&font, 'Á', 400), (50, 0, 450, 780));
-        assert_eq!(font.outline(font.glyph('Á').unwrap(), 400).0.len(), 2);
+        assert_eq!(
+            font.outline(font.glyph('Á').unwrap(), &font.places(&400.into()))
+                .0
+                .len(),
+            2
+        );
         // The bends come halfway between the points they go towards.
         assert_eq!(around(&font, 'O', 400), (50, 100, 550, 600));
         assert!(font.glyph('B').is_none() && font.glyph('😀') == font.glyph('O'));
         let (a, v) = (font.glyph('A').unwrap(), font.glyph('V').unwrap());
         assert_eq!(
-            (font.pair(a, v), font.pair(v, a), font.pair(a, a)),
-            (-80, -60, 0)
+            (
+                font.pair(a, v, &[]),
+                font.pair(v, a, &[]),
+                font.pair(a, a, &[])
+            ),
+            (-80.0, -60.0, 0.0)
         );
         let accented = font.glyph('Á').unwrap();
-        assert_eq!(font.pair(v, accented), -60);
+        assert_eq!(font.pair(v, accented, &[]), -60.0);
     }
 }
 
@@ -75,7 +84,9 @@ fn outlines_that_are_programs_are_followed() {
     assert_eq!(around(&font, 'A', 400), (50, 0, 450, 700));
     assert_eq!(around(&font, 'O', 400), (50, 100, 550, 600));
     // On a round line: as far from the middle everywhere.
-    let ring = font.outline(font.glyph('O').unwrap(), 400).0;
+    let ring = font
+        .outline(font.glyph('O').unwrap(), &font.places(&400.into()))
+        .0;
     assert!(ring[0].len() > 20);
     for &(x, y) in &ring[0] {
         let (x, y) = (f64::from(x) / 16.0 - 300.0, f64::from(y) / 16.0 - 350.0);
@@ -96,7 +107,11 @@ fn a_weight_glides_between_those_that_are_drawn() {
     // 650 is to look as 500 would: a fifth of the way.
     assert_eq!(wide(650), 480);
     // How wide the letter is goes along, and so do letters made of others.
-    let own = |c, weight| font.outline(font.glyph(c).unwrap(), weight).1 / 16;
+    let own = |c, weight: u16| {
+        font.outline(font.glyph(c).unwrap(), &font.places(&weight.into()))
+            .1
+            / 16
+    };
     assert_eq!(
         (own('V', 100), own('V', 400), own('V', 900)),
         (200, 500, 900)
@@ -104,9 +119,12 @@ fn a_weight_glides_between_those_that_are_drawn() {
     assert_eq!(around(&font, 'Á', 900).2, 850);
     // Another outline stands for `A` when it is heavy.
     let (a, font) = (font.glyph('A').unwrap(), Rc::new(font));
-    assert!(font.swaps(600).is_empty());
-    let heavy = font.swaps(800);
-    assert_eq!(font.outline(heavy[&a], 900).1, font.outline(a, 900).1);
+    assert!(font.swaps(&font.places(&600.into())).is_empty());
+    let heavy = font.swaps(&font.places(&800.into()));
+    assert_eq!(
+        font.outline(heavy[&a], &font.places(&900.into())).1,
+        font.outline(a, &font.places(&900.into())).1
+    );
     assert_eq!(around_of(&font, heavy[&a]), 857);
     let style = Style {
         size: 1000,
@@ -118,7 +136,7 @@ fn a_weight_glides_between_those_that_are_drawn() {
 }
 
 fn around_of(font: &Font, glyph: u16) -> i32 {
-    let all = font.outline(glyph, 900).0.concat();
+    let all = font.outline(glyph, &font.places(&900.into())).0.concat();
     all.iter().map(|p| p.0).max().unwrap() / 16
 }
 
@@ -173,10 +191,10 @@ fn no_broken_font_stops_the_reading() {
                 continue;
             };
             read += 1;
-            let _ = font.swaps(700);
+            let _ = font.swaps(&font.places(&700.into()));
             for glyph in 0..10 {
-                let _ = font.outline(glyph, 700);
-                let _ = font.pair(glyph, 3);
+                let _ = font.outline(glyph, &font.places(&700.into()));
+                let _ = font.pair(glyph, 3, &[]);
             }
         }
     }
@@ -265,4 +283,47 @@ fn a_broken_font_of_signs_comes_to_an_end() {
             font.draw(glyph, 16.0, (20, 20), 14.0);
         }
     }
+}
+
+#[test]
+fn a_font_glides_in_all_the_ways_it_has_and_its_pairs_go_along() {
+    let font = Font::read(include_bytes!("../testdata/ways.woff2")).unwrap();
+    assert_eq!(font.weights(), None);
+    assert_eq!(font.ends(*b"wdth"), Some((50.0, 100.0, 200.0)));
+    let (a, v) = (font.glyph('A').unwrap(), font.glyph('V').unwrap());
+    let at = |others: &[([u8; 4], i32)]| {
+        let others = others.to_vec();
+        let places = font.places(&Cut {
+            weight: 400,
+            others,
+        });
+        let wide = font.outline(v, &places).1 / 16 - 100;
+        (wide, font.pair(a, v, &places), font.pair(v, a, &places))
+    };
+    let (wdth, opsz) = (*b"wdth", *b"opsz");
+    assert_eq!(at(&[]), (400, -80.0, -40.0));
+    assert_eq!(at(&[(wdth, 75_000)]), (300, -60.0, -30.0));
+    assert_eq!(at(&[(wdth, 200_000)]), (800, -200.0, -100.0));
+    // Both at once, what is said last of one, and one it does not have.
+    let both = [
+        (wdth, 50_000),
+        (*b"XXXX", 1),
+        (wdth, 150_000),
+        (opsz, 60_000),
+    ];
+    assert_eq!(at(&both), (550, -110.0, -55.0));
+    // Large letters are the large ones by themselves, but not where a size is said.
+    let font = Rc::new(font);
+    let wide = |cut: Cut, size| {
+        let style = Style { size, ..STYLE };
+        let face = Face::new(font.clone(), cut, false);
+        (
+            face.advance('V', &style) / FP,
+            face.kern('A', 'V', &style) / FP,
+        )
+    };
+    assert_eq!(wide(400.into(), 1000), (400, -20));
+    let mut said = Cut::from(400);
+    said.others.push((opsz, 20_000));
+    assert_eq!(wide(said, 1000), (500, -80));
 }

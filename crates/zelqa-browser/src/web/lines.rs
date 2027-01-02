@@ -475,7 +475,9 @@ impl<'b> Lines<'b> {
         }
         let look = b.look.clone();
         let gap = if spaces > 0 {
-            self.space_of(&look) * i32::from(spaces)
+            self.space_of(&look) * i32::from(spaces) + if same { word.near } else { 0 }
+        } else if same && word.spaces == 0 && self.is_begun() {
+            word.near
         } else {
             0
         };
@@ -492,7 +494,9 @@ impl<'b> Lines<'b> {
                 self.turn(Some(at), next);
             }
         }
-        let gap = if spaces > 0 { gap } else { 0 };
+        let on =
+            matches!(self.row.last(), Some(Put::Word { b: last, .. }) if core::ptr::eq(*last, b));
+        let gap = if spaces > 0 || on { gap } else { 0 };
         self.go_down(word.wide, b.look.line_parts(), next);
         if may && self.is_begun() && !matches!(self.row.last(), Some(Put::Space(_))) {
             self.may = Some(self.row.len());
@@ -1210,7 +1214,7 @@ impl Wants {
                     let space = wide(" ", &kid.look);
                     for word in words {
                         let pending = core::mem::take(&mut self.pending);
-                        let own = i32::from(word.spaces) * space;
+                        let own = i32::from(word.spaces) * space + word.near;
                         let gap = own.max(pending.map_or(0, |p| p.max(space)));
                         let gap = if core::mem::take(&mut self.tail) > 0 {
                             0

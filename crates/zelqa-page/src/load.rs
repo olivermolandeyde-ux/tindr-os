@@ -75,6 +75,8 @@ pub struct Loader {
     all: Vec<Script>,
     first: VecDeque<usize>,
     later: VecDeque<usize>,
+    /// Put there by scripts to be run in their order: they hold up only each other.
+    turns: VecDeque<usize>,
     loose: Vec<usize>,
     waiting: BTreeMap<u32, For>,
     modules: BTreeMap<String, Module>,
@@ -256,8 +258,7 @@ impl Loader {
         let fetched = src.is_some();
         match put {
             Some(false) => self.loose.push(number),
-            Some(true) if self.stage == Stage::Reading => self.first.push_back(number),
-            Some(true) => self.later.push_back(number),
+            Some(true) => self.turns.push_back(number),
             None if free && (fetched || module) => self.loose.push(number),
             None if module || (defers && fetched) => self.later.push_back(number),
             None => self.first.push_back(number),
@@ -443,7 +444,8 @@ impl Loader {
         front(&self.first)
             || (read
                 && (front(&self.later) || (self.stage == Stage::Reading && self.later.is_empty())))
-            || (self.stage == Stage::Read && self.loose.is_empty())
+            || front(&self.turns)
+            || (self.stage == Stage::Read && self.loose.is_empty() && self.turns.is_empty())
             || self.loose.iter().any(|&at| self.next_ready(at))
             || self.imports.iter().any(|i| self.is_ready(&i.1).is_some())
     }
@@ -490,6 +492,13 @@ impl Loader {
                 return true;
             }
         }
+        if let Some(&at) = self.turns.front()
+            && self.next_ready(at)
+        {
+            self.turns.pop_front();
+            self.run(vm, at);
+            return true;
+        }
         if let Some(n) = self.loose.iter().position(|&at| self.next_ready(at)) {
             let at = self.loose.remove(n);
             self.run(vm, at);
@@ -505,7 +514,8 @@ impl Loader {
             return true;
         }
         let late = page(vm).now > self.until;
-        if self.stage == Stage::Read && (self.loose.is_empty() || late) {
+        let waits = !self.loose.is_empty() || !self.turns.is_empty();
+        if self.stage == Stage::Read && (!waits || late) {
             self.stage = Stage::Whole;
             reach(vm, "complete");
             return true;

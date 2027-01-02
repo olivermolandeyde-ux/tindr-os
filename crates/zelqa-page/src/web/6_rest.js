@@ -90,7 +90,7 @@
     },
     setAttributeNodeNS(a) { return this.setAttributeNode(a); },
     removeAttributeNode(a) { const s = a[state]; if (s.el !== this) throw new DOMException('The node provided is owned by another element.', 'NotFoundError'); s.value = a.value; s.el = null; hold(this, 'attributes of', () => new Map()).delete(a.name); made.removeAttribute.call(this, a.name); return a; },
-    scrollIntoViewIfNeeded() { this.scrollIntoView(); }, webkitRequestFullscreen() { return this.requestFullscreen(); }, currentCSSZoom: 1, moveBefore(n, before) { this.insertBefore(n, before); },
+    webkitRequestFullscreen() { return this.requestFullscreen(); }, currentCSSZoom: 1, moveBefore(n, before) { this.insertBefore(n, before); },
   });
   for (const name of 'BrailleLabel BrailleRoleDescription ColCount ColIndex ColIndexText ColSpan KeyShortcuts MultiLine MultiSelectable PosInSet Relevant RowCount RowIndex RowIndexText RowSpan SetSize'.split(' ')) maybe(Element.prototype, 'aria' + name, 'aria-' + name.toLowerCase());
   hide(Document.prototype, { createAttribute: name => attribute(String(name).toLowerCase()), createAttributeNS: (_, name) => attribute(String(name)), createCDATASection() { throw new DOMException('This operation is not supported for HTML documents.', 'NotSupportedError'); } });

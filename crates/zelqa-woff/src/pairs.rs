@@ -8,6 +8,8 @@ use crate::{Broken, Data};
 #[derive(Debug, Default)]
 pub struct Pairs {
     newer: Vec<u8>,
+    /// The table that says how much steps change as the font glides.
+    glides: Vec<u8>,
     /// Where in it the lists of pairs are, those of each lookup together.
     lists: Vec<Vec<usize>>,
     /// The older table, sorted: both outlines in one number, and the step.
@@ -15,12 +17,13 @@ pub struct Pairs {
 }
 
 impl Pairs {
-    pub fn read(gpos: Option<&[u8]>, kern: Option<&[u8]>) -> Self {
+    pub fn read(gpos: Option<&[u8]>, kern: Option<&[u8]>, gdef: Option<&[u8]>) -> Self {
         let mut out = Pairs::default();
         if let Some(gpos) = gpos {
             out.lists = lists(Data(gpos)).unwrap_or_default();
             if !out.lists.is_empty() {
                 out.newer = gpos.to_vec();
+                out.glides = gdef.and_then(|g| store(Data(g)).ok()).unwrap_or_default();
             }
         }
         if out.lists.is_empty()
@@ -31,19 +34,28 @@ impl Pairs {
         out
     }
 
-    pub fn between(&self, left: u16, right: u16) -> i16 {
+    /// How much closer the two stand, where the font is at `places` on its axes.
+    pub fn between(&self, left: u16, right: u16, places: &[f32]) -> f32 {
         if !self.older.is_empty() {
             let key = u32::from(left) << 16 | u32::from(right);
             let at = self.older.binary_search_by_key(&key, |p| p.0);
-            return at.map_or(0, |at| self.older[at].1);
+            return at.map_or(0.0, |at| f32::from(self.older[at].1));
         }
-        let mut sum = 0i16;
+        let mut sum = 0.0;
         for lists in &self.lists {
             // The first list of a lookup that has the pair decides.
             let found = lists
                 .iter()
                 .find_map(|&at| step(Data(&self.newer).from(at).ok()?, left, right).ok()?);
-            sum = sum.saturating_add(found.unwrap_or(0));
+            let Some(Step { own, change }) = found else {
+                continue;
+            };
+            sum += f32::from(own);
+            if let Some((outer, inner)) = change
+                && places.iter().any(|p| *p != 0.0)
+            {
+                sum += more(Data(&self.glides), outer, inner, places).unwrap_or(0.0);
+            }
         }
         sum
     }
@@ -102,8 +114,72 @@ fn lists(gpos: Data<'_>) -> Result<Vec<Vec<usize>>, Broken> {
     Ok(out)
 }
 
+/// The part of `GDEF` that says how much things change as the font glides.
+fn store(gdef: Data<'_>) -> Result<Vec<u8>, Broken> {
+    if gdef.u32(0)? < 0x1_0003 {
+        return Err(Broken);
+    }
+    Ok(gdef.from(gdef.far(14)?)?.0.to_vec())
+}
+
+/// How much the thing by these two numbers changes at `places`.
+fn more(store: Data<'_>, outer: usize, inner: usize, places: &[f32]) -> Result<f32, Broken> {
+    let regions = store.from(store.far(2)?)?;
+    let axes = regions.at(0)?;
+    if outer >= store.at(6)? || axes != places.len() {
+        return Err(Broken);
+    }
+    let rows = store.from(store.far(8 + 4 * outer)?)?;
+    let (count, wide, each) = (rows.at(0)?, rows.at(2)?, rows.at(4)?);
+    let (long, wide) = (wide & 0x8000 != 0, wide & 0x7fff);
+    if inner >= count || wide > each {
+        return Err(Broken);
+    }
+    let small = if long { 2 } else { 1 };
+    let row = 6 + 2 * each + inner * small * (wide + each);
+    let mut sum = 0.0;
+    for n in 0..each {
+        let at = row + small * (n + n.min(wide));
+        let by = match (n < wide, long) {
+            (true, true) => rows.u32(at)? as i32 as f32,
+            (true, false) | (false, true) => f32::from(rows.i16(at)?),
+            (false, false) => f32::from(rows.part(at, 1)?[0] as i8),
+        };
+        let region = 4 + 6 * axes * rows.at(6 + 2 * n)?;
+        let mut much = 1.0;
+        for (axis, &place) in places.iter().enumerate() {
+            let one = |k: usize| {
+                let v = regions.i16(region + 6 * axis + 2 * k)?;
+                Ok::<_, Broken>(f32::from(v) / 16384.0)
+            };
+            much *= share(place, one(0)?, one(1)?, one(2)?);
+        }
+        sum += by * much;
+    }
+    Ok(sum)
+}
+
+/// How much of a change counts at a place, which is all of it at its peak.
+pub fn share(at: f32, low: f32, peak: f32, high: f32) -> f32 {
+    if peak == 0.0 || at == peak {
+        1.0
+    } else if at <= low || at >= high {
+        0.0
+    } else if at < peak {
+        (at - low) / (peak - low)
+    } else {
+        (high - at) / (high - peak)
+    }
+}
+
+/// How much closer two letters stand, and by which numbers that changes as the font glides.
+struct Step {
+    own: i16,
+    change: Option<(usize, usize)>,
+}
+
 /// The step of a pair in one list, if it has it.
-fn step(list: Data<'_>, left: u16, right: u16) -> Result<Option<i16>, Broken> {
+fn step(list: Data<'_>, left: u16, right: u16) -> Result<Option<Step>, Broken> {
     let Some(place) = covered(list.from(list.at(2)?)?, left)? else {
         return Ok(None);
     };
@@ -111,9 +187,21 @@ fn step(list: Data<'_>, left: u16, right: u16) -> Result<Option<i16>, Broken> {
     let size = |kinds: u16| 2 * kinds.count_ones() as usize;
     let both = size(first) + size(second);
     // The width is after the two places, where those are given.
-    let own = |at: usize| match first & 4 {
-        0 => Ok(0),
-        _ => list.i16(at + size(first & 3)),
+    let own = |at: usize, parent: usize| {
+        let own = match first & 4 {
+            0 => 0,
+            _ => list.i16(at + size(first & 3))?,
+        };
+        let change = match first & 0x40 {
+            0 => 0,
+            _ => list.at(at + size(first & 0x3f))?,
+        };
+        let table = parent + change;
+        let change = match change != 0 && list.u16(table + 4)? == 0x8000 {
+            true => Some((list.at(table)?, list.at(table + 2)?)),
+            false => None,
+        };
+        Ok(Step { own, change })
     };
     if list.u16(0)? == 1 {
         let set = list.at(10 + 2 * place)?;
@@ -124,7 +212,7 @@ fn step(list: Data<'_>, left: u16, right: u16) -> Result<Option<i16>, Broken> {
             match list.u16(at)?.cmp(&right) {
                 core::cmp::Ordering::Less => low = middle + 1,
                 core::cmp::Ordering::Greater => high = middle,
-                core::cmp::Ordering::Equal => return own(at + 2).map(Some),
+                core::cmp::Ordering::Equal => return own(at + 2, set).map(Some),
             }
         }
         return Ok(None);
@@ -135,7 +223,7 @@ fn step(list: Data<'_>, left: u16, right: u16) -> Result<Option<i16>, Broken> {
     if a >= rows || b >= columns {
         return Ok(None);
     }
-    own(16 + (a * columns + b) * both).map(Some)
+    own(16 + (a * columns + b) * both, 0).map(Some)
 }
 
 /// Finds the stretch that holds `glyph` in a sorted list of them, six bytes each.

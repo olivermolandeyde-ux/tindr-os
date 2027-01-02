@@ -20,6 +20,7 @@ mod unwrap;
 pub use colour::{Sign, Signs};
 pub use face::Face;
 pub use font::Font;
+pub use glide::Cut;
 
 /// The bytes are no font that can be used, or go past what a page may bring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

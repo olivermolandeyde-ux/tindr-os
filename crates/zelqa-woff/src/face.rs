@@ -9,7 +9,7 @@ use core::cell::RefCell;
 use zelqa_font::{FP, Style, Typeface, fill_contours};
 
 use crate::font::{Contour, PARTS};
-use crate::{Broken, Font};
+use crate::{Broken, Cut, Font};
 
 /// Outlines that are held at a time. A page seldom uses more letters than this.
 const HELD: usize = 1024;
@@ -24,21 +24,32 @@ struct Drawn {
 #[derive(Debug)]
 pub struct Face {
     font: Rc<Font>,
-    weight: u16,
+    cut: Cut,
+    places: Rc<[f32]>,
+    /// Its letters are drawn otherwise by how large they are shown.
+    optical: bool,
     swaps: BTreeMap<u16, u16>,
     /// How far it leans when it was not drawn leaning, in thousandths of its height.
     lean: i32,
     /// It was not drawn as heavy as it is to be, and its lines are made thicker.
     thick: bool,
-    held: RefCell<BTreeMap<u16, Rc<Drawn>>>,
+    held: RefCell<BTreeMap<(u16, u32), Rc<Drawn>>>,
+    /// The size that was asked for last, and where the font is on its axes for that.
+    sized: RefCell<(u32, Rc<[f32]>)>,
 }
 
 impl Face {
-    pub fn new(font: Rc<Font>, weight: u16, lean: bool) -> Self {
+    pub fn new(font: Rc<Font>, cut: impl Into<Cut>, lean: bool) -> Self {
+        let cut: Cut = cut.into();
+        let places: Rc<[f32]> = font.places(&cut).into();
+        let optical = font.ends(*b"opsz").is_some() && cut.of(*b"opsz").is_none();
         Face {
-            swaps: font.swaps(weight),
+            swaps: font.swaps(&places),
             font,
-            weight,
+            cut,
+            sized: RefCell::new((0, places.clone())),
+            places,
+            optical,
             lean: if lean { 200 } else { 0 },
             thick: false,
             held: RefCell::default(),
@@ -71,17 +82,33 @@ impl Face {
         Some(self.swaps.get(&own).copied().unwrap_or(own))
     }
 
-    fn drawn(&self, glyph: u16) -> Rc<Drawn> {
-        if let Some(drawn) = self.held.borrow().get(&glyph) {
+    /// Where the font is on its axes for letters of this size.
+    fn places_at(&self, size: u32) -> Rc<[f32]> {
+        if !self.optical {
+            return self.places.clone();
+        }
+        let mut sized = self.sized.borrow_mut();
+        if sized.0 == size {
+            return sized.1.clone();
+        }
+        let mut cut = self.cut.clone();
+        cut.others.push((*b"opsz", size.min(1000) as i32 * 1000));
+        *sized = (size, self.font.places(&cut).into());
+        sized.1.clone()
+    }
+
+    fn drawn(&self, glyph: u16, size: u32) -> Rc<Drawn> {
+        let key = (glyph, if self.optical { size } else { 0 });
+        if let Some(drawn) = self.held.borrow().get(&key) {
             return drawn.clone();
         }
-        let (lines, wide) = self.font.outline(glyph, self.weight);
+        let (lines, wide) = self.font.outline(glyph, &self.places_at(size));
         let drawn = Rc::new(Drawn { lines, wide });
         let mut held = self.held.borrow_mut();
         if held.len() >= HELD {
             held.clear();
         }
-        held.insert(glyph, drawn.clone());
+        held.insert(key, drawn.clone());
         drawn
     }
 
@@ -157,7 +184,7 @@ impl Typeface for Face {
     }
 
     fn advance(&self, c: char, style: &Style) -> i32 {
-        let own = self.glyph(c).map_or(0, |g| self.drawn(g).wide);
+        let own = self.glyph(c).map_or(0, |g| self.drawn(g, style.size).wide);
         let more = i64::from(style.tracking) * i64::from(style.size) * i64::from(FP) / 1000;
         self.scaled(own, style.size) + more as i32
     }
@@ -166,7 +193,7 @@ impl Typeface for Face {
         let (Some(a), Some(b)) = (self.glyph(left), self.glyph(right)) else {
             return 0;
         };
-        let step = i32::from(self.font.pair(a, b)) * PARTS as i32;
+        let step = (self.font.pair(a, b, &self.places_at(style.size)) * PARTS) as i32;
         self.scaled(step, style.size)
     }
 
@@ -181,7 +208,7 @@ impl Typeface for Face {
         let Some(glyph) = self.glyph(c) else {
             return;
         };
-        let drawn = self.drawn(glyph);
+        let drawn = self.drawn(glyph, style.size);
         let place = |&(px, py): &(i32, i32)| {
             let px = px + (i64::from(py) * i64::from(self.lean) / 1000) as i32;
             (

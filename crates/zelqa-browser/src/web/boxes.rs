@@ -35,6 +35,8 @@ pub struct Word {
     pub wide: i32,
     /// Spaces before it; when there are none it may still begin a line where `may`.
     pub spaces: u16,
+    /// How much further than its spaces it stands from the word before it, in parts too.
+    pub near: i32,
     pub may: bool,
     /// Where a line may end with a stroke after it.
     pub soft: bool,
@@ -415,6 +417,7 @@ impl Maker<'_> {
                 may: !look.spaces.holds(),
                 soft: false,
                 glued: false,
+                near: 0,
             };
             out.push(Bx::new(
                 look,
@@ -1658,7 +1661,8 @@ pub(super) fn lettered(fonts: &Rc<Fonts>, text: &str, look: &Rc<Look>) -> Rc<Loo
 pub(super) fn lettering(fonts: &Rc<Fonts>, sheets: &Sheets, look: &Look) -> Option<Lettering> {
     for name in look.families.split(',') {
         let name = name.trim().trim_matches(['"', '\'']).trim();
-        let own = fonts.lettering(&sheets.faces, name, look.weight, face_of(look));
+        let cuts = look.cuts.as_deref();
+        let own = fonts.lettering(&sheets.faces, name, look.weight, cuts, face_of(look));
         if own.is_some() || family(name).is_some() {
             return own;
         }
@@ -1884,6 +1888,30 @@ fn opens(c: char) -> bool {
     )
 }
 
+/// Letters stand closer to some others over a space as well.
+fn nears(words: &mut [Word], look: &Look) {
+    if look.vanishes() {
+        return;
+    }
+    let style = font_style(look.size(), look.bold, look.tracking());
+    let size = look.fine();
+    let stack = face_of(look).stack();
+    let kern = |a: char, b: char| match &look.own {
+        Some(own) => Fine { face: own, size }.kern(a, b, &style),
+        None => Fine { face: &stack, size }.kern(a, b, &style),
+    };
+    for n in 1..words.len() {
+        let last = words[n - 1].text.chars().next_back();
+        let next = words[n].text.chars().next();
+        if let (Some(last), Some(next)) = (last, next) {
+            words[n].near = match words[n].spaces {
+                0 => kern(last, next),
+                _ => kern(last, ' ') + kern(' ', next),
+            };
+        }
+    }
+}
+
 fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
     let holds = look.spaces.holds();
     let mut out = Vec::new();
@@ -1900,6 +1928,7 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
                 may: (*may || *spaces > 0) && !holds,
                 soft,
                 glued,
+                near: 0,
             });
             glued = next;
             (*spaces, *may) = (0, false);
@@ -1969,9 +1998,12 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
             may: false,
             soft: false,
             glued: false,
+            near: 0,
         });
+        nears(&mut out, look);
         return (out, false);
     }
+    nears(&mut out, look);
     (out, spaces > 0)
 }
 
@@ -2025,6 +2057,7 @@ fn first_letter(kids: &mut Vec<Bx>, look: &Rc<Look>, link: Option<usize>) -> boo
     let letter = word.text[..end].to_string();
     word.text = word.text[end..].to_string();
     (word.wide, word.spaces, word.may) = (wide(&word.text, &own), 0, false);
+    word.near = 0;
     if word.text.is_empty() {
         words_of.remove(0);
     }

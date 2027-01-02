@@ -10,23 +10,18 @@ use crate::{Broken, Data};
 /// The features that always count and need no more than one letter to know it.
 const USED: [&[u8; 4]; 3] = [b"rvrn", b"ccmp", b"rlig"];
 
-/// What stands for what in the weight that is at `place`, from -1 to 1, on axis `axis`.
-pub fn swaps(gsub: &[u8], axis: usize, place: f32) -> BTreeMap<u16, u16> {
+/// What stands for what where the font is at these places, from -1 to 1, on its axes.
+pub fn swaps(gsub: &[u8], places: &[f32]) -> BTreeMap<u16, u16> {
     let mut out = BTreeMap::new();
-    let _ = read(Data(gsub), axis, place, &mut out);
+    let _ = read(Data(gsub), places, &mut out);
     out
 }
 
-fn read(
-    gsub: Data<'_>,
-    axis: usize,
-    place: f32,
-    out: &mut BTreeMap<u16, u16>,
-) -> Result<(), Broken> {
+fn read(gsub: Data<'_>, places: &[f32], out: &mut BTreeMap<u16, u16>) -> Result<(), Broken> {
     let (features, lookups) = (gsub.at(6)?, gsub.at(8)?);
     let varied = match gsub.u16(2)? {
         0 => None,
-        _ => varied(gsub, axis, place)?,
+        _ => varied(gsub, places)?,
     };
     let mut named = Vec::new();
     for n in 0..gsub.at(features)? {
@@ -89,7 +84,7 @@ fn single(table: Data<'_>, out: &mut BTreeMap<u16, u16>) -> Result<(), Broken> {
 }
 
 /// The features that are others in this weight, if some are.
-fn varied(gsub: Data<'_>, axis: usize, place: f32) -> Result<Option<usize>, Broken> {
+fn varied(gsub: Data<'_>, places: &[f32]) -> Result<Option<usize>, Broken> {
     let from = gsub.far(10)?;
     if from == 0 {
         return Ok(None);
@@ -104,11 +99,7 @@ fn varied(gsub: Data<'_>, axis: usize, place: f32) -> Result<Option<usize>, Brok
                 let one = set + gsub.far(set + 2 + 4 * k)?;
                 let part = |at: usize| gsub.i16(at).map(|v| f32::from(v) / 16384.0);
                 let (low, high) = (part(one + 4)?, part(one + 6)?);
-                let own = if gsub.at(one + 2)? == axis {
-                    place
-                } else {
-                    0.0
-                };
+                let own = places.get(gsub.at(one + 2)?).copied().unwrap_or(0.0);
                 fits &= gsub.u16(one)? == 1 && low <= own && own <= high;
             }
         }

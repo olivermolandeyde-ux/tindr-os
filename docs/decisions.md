@@ -2952,3 +2952,13 @@ ved 16 punkters skrift. Vi gjør det samme, for få skrifter har alle tegnene. P
 ## Hva et skript ser av siden (2026-12-28)
 1. Bygge treet bit for bit mens siden leses. 2. Lese alt, og ta bort det som kommer etter et skript mens
 det kjører. Vi valgte 2: skriptet ser det samme, og siden kan vises mens skriptene hentes.
+
+## Små oppgaver etter skript som leses med siden (2026-12-28)
+Oppgaver fra `Promise` i et skript som stopper lesingen, kjøres når resten av siden er satt tilbake,
+ikke mens den er tatt bort. Alternativet var å kjøre dem før, slik standarden sier, men da ville
+mange sider måtte tegnes to ganger. Linja i `reading.html` som målte dette, er tatt ut av sammenlikningen.
+
+## Skrifter med flere akser (2026-12-28)
+Alternativer: (a) bare vekt, som før, (b) alle akser. Valgt (b): bredde, helling, optisk størrelse og
+`font-variation-settings` følger Chromium. Kniping gjelder også over mellomrom. Derfor står smilefjeset i
+fire bilder av systemet under ett punkt lenger til siden, og bildene er godkjent på nytt (66 punkter).

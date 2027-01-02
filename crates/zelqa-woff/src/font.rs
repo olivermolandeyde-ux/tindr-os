@@ -5,7 +5,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::cff::Strings;
-use crate::glide::Glide;
+use crate::glide::{Cut, Glide};
 use crate::pairs::Pairs;
 use crate::swaps::swaps;
 use crate::unwrap::{Tables, parts, tables};
@@ -119,7 +119,11 @@ impl Font {
             widths: widths(&tables, count)?,
             outlines,
             letters,
-            pairs: Pairs::read(tables.get(b"GPOS"), tables.get(b"kern")),
+            pairs: Pairs::read(
+                tables.get(b"GPOS"),
+                tables.get(b"kern"),
+                tables.get(b"GDEF"),
+            ),
             glide,
             swaps: tables.get(b"GSUB").map_or(Vec::new(), <[u8]>::to_vec),
             tall: tall(&tables),
@@ -154,7 +158,18 @@ impl Font {
 
     /// The lightest and the heaviest weight, when it glides between them.
     pub fn weights(&self) -> Option<(u16, u16)> {
-        self.glide.as_ref().map(Glide::weights)
+        let (low, _, high) = self.glide.as_ref()?.ends(*b"wght")?;
+        Some((low as u16, high as u16))
+    }
+
+    /// The least, own and greatest value of a way it glides.
+    pub fn ends(&self, tag: [u8; 4]) -> Option<(f32, f32, f32)> {
+        self.glide.as_ref()?.ends(tag)
+    }
+
+    /// Where a cut is on each of the ways it glides.
+    pub fn places(&self, cut: &Cut) -> Vec<f32> {
+        self.glide.as_ref().map_or(Vec::new(), |g| g.places(cut))
     }
 
     pub fn glyph(&self, c: char) -> Option<u16> {
@@ -162,20 +177,18 @@ impl Font {
         at.ok().map(|at| self.letters[at].1)
     }
 
-    /// The outlines that stand for others in `weight`.
-    pub fn swaps(&self, weight: u16) -> BTreeMap<u16, u16> {
-        let glide = self.glide.as_ref();
-        let (axis, place) = glide.map_or((0, 0.0), |g| (g.weight, g.place(weight)));
-        swaps(&self.swaps, axis, place)
+    /// The outlines that stand for others at these places.
+    pub fn swaps(&self, places: &[f32]) -> BTreeMap<u16, u16> {
+        swaps(&self.swaps, places)
     }
 
     /// How much closer, in font units, two outlines stand.
-    pub fn pair(&self, left: u16, right: u16) -> i16 {
-        self.pairs.between(left, right)
+    pub fn pair(&self, left: u16, right: u16, places: &[f32]) -> f32 {
+        self.pairs.between(left, right, places)
     }
 
-    /// The outline of `glyph` in `weight`, and how wide it is, in [`PARTS`] of a unit.
-    pub fn outline(&self, glyph: u16, weight: u16) -> (Vec<Contour>, i32) {
+    /// The outline of `glyph` at these places, and how wide it is, in [`PARTS`] of a unit.
+    pub fn outline(&self, glyph: u16, places: &[f32]) -> (Vec<Contour>, i32) {
         let at = usize::from(glyph).min(self.widths.len() - 1);
         let mut wide = f32::from(self.widths[at]);
         let mut out = Vec::new();
@@ -184,7 +197,7 @@ impl Font {
             Outlines::Shapes(_) => {
                 let mut left = MOST_POINTS;
                 let whole = [1.0, 0.0, 0.0, 1.0];
-                wide += self.draw(glyph, weight, (0.0, 0.0, whole), 0, &mut left, &mut out);
+                wide += self.draw(glyph, places, (0.0, 0.0, whole), 0, &mut left, &mut out);
             }
         }
         (out, (wide * PARTS) as i32)
@@ -194,7 +207,7 @@ impl Font {
     fn draw(
         &self,
         glyph: u16,
-        weight: u16,
+        places: &[f32],
         place: (f32, f32, [f32; 4]),
         depth: u8,
         left: &mut usize,
@@ -215,7 +228,7 @@ impl Font {
         };
         let steps = |count: usize, points: &[Point], ends: &[usize]| {
             let glide = self.glide.as_ref()?;
-            glide.steps(glyph, weight, count, points, ends)
+            glide.steps(glyph, places, count, points, ends)
         };
         let wider = |steps: &Option<Vec<(f32, f32)>>, n: usize| {
             steps.as_ref().map_or(0.0, |s| s[n + 1].0 - s[n].0)
@@ -253,7 +266,7 @@ impl Font {
                         t[2] * turn[0] + t[3] * turn[2],
                         t[2] * turn[1] + t[3] * turn[3],
                     ];
-                    self.draw(part.glyph, weight, (px, py, both), depth + 1, left, out);
+                    self.draw(part.glyph, places, (px, py, both), depth + 1, left, out);
                 }
                 wider(&steps, parts.len())
             }

@@ -10,8 +10,9 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use zelqa_gfx::{Style, TextFace, Typeface};
-use zelqa_woff::{Face, Font};
+use zelqa_woff::{Cut, Face, Font};
 
+use super::look::Look;
 use super::sheet::{Decl, split_top};
 use super::world::{FILES, LETTERS};
 
@@ -22,12 +23,70 @@ pub const SYSTEM: &str = "skrift:";
 const MOST: usize = 32;
 const MOST_INSIDE: usize = 2 * 1024 * 1024;
 
-/// What a sheet says of one font file.
+/// How many degrees letters lean that are to do so.
+const LEAN: f32 = 20.0;
+
+/// How the letters of a font are cut, beside how heavy: only one of the page's own can be
+/// cut otherwise than it is made.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cuts {
+    /// How wide, in thousandths of the usual.
+    pub wide: u16,
+    /// What is said of its axes by their names, in thousandths.
+    pub axes: Vec<([u8; 4], i32)>,
+    /// None of them goes closer to the next than it is wide.
+    pub apart: bool,
+    /// They are drawn alike in all sizes.
+    pub alike: bool,
+}
+
+impl Cuts {
+    const USUAL: Self = Cuts {
+        wide: 1000,
+        axes: Vec::new(),
+        apart: false,
+        alike: false,
+    };
+
+    /// Changes what a look says of it.
+    pub fn with(look: &mut Look, change: impl FnOnce(&mut Self)) {
+        let mut own = look.cuts.as_deref().cloned().unwrap_or(Self::USUAL);
+        change(&mut own);
+        look.cuts = (own != Self::USUAL).then(|| Rc::new(own));
+    }
+}
+
+/// How wide `condensed` or `87.5%` is, in thousandths of the usual.
+pub fn stretch(word: &str) -> Option<u16> {
+    Some(match word {
+        "ultra-condensed" => 500,
+        "extra-condensed" => 625,
+        "condensed" => 750,
+        "semi-condensed" => 875,
+        "normal" => 1000,
+        "semi-expanded" => 1125,
+        "expanded" => 1250,
+        "extra-expanded" => 1500,
+        "ultra-expanded" => 2000,
+        _ => {
+            let much = word.strip_suffix('%')?.parse::<f32>().ok()?;
+            (0.0..=6000.0)
+                .contains(&much)
+                .then_some((much * 10.0) as u16)?
+        }
+    })
+}
+
+/// What a sheet says of one font file.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Rule {
     family: String,
-    weights: (u16, u16),
+    /// `None` is what the font itself has.
+    weights: Option<(u16, u16)>,
+    widths: Option<(u16, u16)>,
     italic: bool,
+    /// From how many degrees to how many it leans; `None` is what the font itself has.
+    leaning: Option<(f32, f32)>,
     /// The letters it is for; none is all.
     ranges: Vec<(u32, u32)>,
     /// The address of the sheet, and that of the font as the sheet writes it.
@@ -45,18 +104,35 @@ impl Rule {
             .rev()
             .filter(|d| d.name == "src")
             .find_map(|d| source(&d.value))?;
-        let weights = get("font-weight").map_or("400", |d| &d.value);
-        let mut weights = weights.split_ascii_whitespace().filter_map(weight);
-        let low = weights.next().unwrap_or(400);
-        let high = weights.next().unwrap_or(low);
+        let between = |name: &str, read: fn(&str) -> Option<u16>| {
+            let mut both = get(name)?.value.split_ascii_whitespace().map(read);
+            let low = both.next()??;
+            let high = both.next().unwrap_or(Some(low))?;
+            Some((low.min(high), low.max(high)))
+        };
+        let widths = between("font-stretch", stretch).or_else(|| between("font-width", stretch));
         let style = get("font-style").map_or("", |d| d.value.trim());
+        let leaning = match style.split_once(char::is_whitespace) {
+            None if style == "normal" => Some((0.0, 0.0)),
+            None if style == "italic" || style == "oblique" => Some((LEAN, LEAN)),
+            Some(("oblique", between)) => {
+                let one = |t: &str| t.strip_suffix("deg")?.parse::<f32>().ok();
+                let mut both = between.split_ascii_whitespace().filter_map(one);
+                let low = both.next().unwrap_or(LEAN);
+                let high = both.next().unwrap_or(low);
+                Some((low.min(high), low.max(high)))
+            }
+            _ => None,
+        };
         let ranges = get("unicode-range").map_or(Vec::new(), |d| {
             d.value.split(',').filter_map(range).collect()
         });
         Some(Rule {
             family,
-            weights: (low.min(high), low.max(high)),
-            italic: style.starts_with("italic") || style.starts_with("oblique"),
+            weights: between("font-weight", weight),
+            widths,
+            italic: leaning.is_some_and(|l| l.0 > 0.0 || l.1 >= LEAN),
+            leaning,
             ranges,
             from: from.to_string(),
             source,
@@ -150,12 +226,15 @@ enum State {
 /// before them, and all of it together.
 type Far = (Option<Lettering>, u16, TextFace, Lettering);
 
+/// How a family is cut, and what that came to.
+type Cutting = (Option<Cuts>, Option<Lettering>);
+
 /// The fonts of a page, as they come.
 #[derive(Debug, Default)]
 pub struct Fonts {
     held: RefCell<BTreeMap<Name, State>>,
     wanted: RefCell<Vec<Name>>,
-    made: RefCell<BTreeMap<(String, u16, bool), Option<Lettering>>>,
+    made: RefCell<BTreeMap<(String, u16, bool), Vec<Cutting>>>,
     /// Letters for all languages in one weight, behind those of a page or none.
     world: RefCell<Vec<Far>>,
     /// The signs with colours of their own, as they are drawn.
@@ -232,6 +311,7 @@ impl Fonts {
         let made = Lettering(Rc::new(Set {
             parts: Vec::new(),
             weight,
+            cuts: None,
             leans: behind.italic,
             behind,
             fonts: self.clone(),
@@ -250,6 +330,7 @@ impl Fonts {
         rules: &[Rule],
         family: &str,
         weight: u16,
+        cuts: Option<&Cuts>,
         behind: TextFace,
     ) -> Option<Lettering> {
         let key = (
@@ -257,10 +338,13 @@ impl Fonts {
             weight,
             behind.italic,
         );
-        if let Some(made) = self.made.borrow().get(&key) {
-            return made.clone();
+        let mut all = self.made.borrow_mut();
+        let all = all.entry(key).or_default();
+        if let Some(made) = all.iter().find(|m| m.0.as_ref() == cuts) {
+            return made.1.clone();
         }
-        let made = chosen(rules, family, weight, behind.italic).map(|(rules, leans)| {
+        let wide = cuts.map_or(1000, |c| c.wide);
+        let made = chosen(rules, family, (wide, weight), behind.italic).map(|(rules, leans)| {
             Lettering(Rc::new(Set {
                 parts: rules
                     .into_iter()
@@ -270,13 +354,14 @@ impl Fonts {
                     })
                     .collect(),
                 weight,
+                cuts: cuts.cloned(),
                 leans,
                 behind,
                 fonts: self.clone(),
                 world: None,
             }))
         });
-        self.made.borrow_mut().insert(key, made.clone());
+        all.push((cuts.cloned(), made.clone()));
         made
     }
 }
@@ -286,15 +371,25 @@ impl Fonts {
 fn chosen<'r>(
     rules: &'r [Rule],
     family: &str,
-    weight: u16,
+    (wide, weight): (u16, u16),
     italic: bool,
 ) -> Option<(Vec<&'r Rule>, bool)> {
     let own: Vec<&Rule> = rules.iter().filter(|r| r.family == family).collect();
+    // The nearest width first: the narrower ones before the wider for what is not wide.
+    let off = |r: &Rule| -> u32 {
+        let (low, high) = r.widths.unwrap_or((1000, 1000));
+        let (below, above) = (wide.saturating_sub(high), low.saturating_sub(wide));
+        let far = u32::from(below.max(above));
+        let other = if wide <= 1000 { above > 0 } else { below > 0 };
+        far + if other { 100_000 } else { 0 }
+    };
+    let nearest = own.iter().map(|r| off(r)).min()?;
+    let own: Vec<&Rule> = own.into_iter().filter(|r| off(r) == nearest).collect();
     let leaning = own.iter().any(|r| r.italic == italic);
     let own = own.into_iter().filter(|r| r.italic == italic || !leaning);
     // How far from what is asked: the nearest on the side it leans to, then on the other.
     let far = |r: &Rule| -> u32 {
-        let (low, high) = r.weights;
+        let (low, high) = r.weights.unwrap_or((400, 400));
         let (below, above) = (weight.saturating_sub(high), low.saturating_sub(weight));
         let (below, above) = (u32::from(below), u32::from(above));
         match weight {
@@ -373,12 +468,45 @@ struct Part {
 struct Set {
     parts: Vec<Part>,
     weight: u16,
+    cuts: Option<Cuts>,
     leans: bool,
     /// For the letters none of them has, and until they have come.
     behind: TextFace,
     fonts: Rc<Fonts>,
     /// It is one of those for all languages.
     world: Option<World>,
+}
+
+impl Set {
+    /// A font as it is cut here.
+    fn cut(&self, rule: &Rule, font: Rc<Font>) -> Face {
+        let has = font.weights();
+        let (low, high) = rule.weights.or(has).unwrap_or((400, 400));
+        let thick = self.weight >= 600 && high < 600;
+        let weight = self.weight.clamp(low, high);
+        let mut others = Vec::new();
+        let wide = self.cuts.as_ref().map_or(1000, |c| c.wide);
+        let (low, high) = rule.widths.unwrap_or((0, u16::MAX));
+        others.push((*b"wdth", i32::from(wide.clamp(low, high)) * 100));
+        if let Some(cuts) = &self.cuts {
+            if let Some(own) = font.ends(*b"opsz").filter(|_| cuts.alike) {
+                others.push((*b"opsz", (own.1 * 1000.0) as i32));
+            }
+            others.extend(&cuts.axes);
+        }
+        let lean = if self.behind.italic { LEAN } else { 0.0 };
+        let (low, high) = rule.leaning.unwrap_or((0.0, LEAN));
+        let lean = lean.clamp(low, high);
+        let mut leans = self.leans;
+        // One that can lean by itself does, and further where the page says it cannot.
+        for (tag, by) in [(*b"ital", lean / LEAN), (*b"slnt", -lean)] {
+            if lean > 0.0 && font.ends(tag).is_some() {
+                leans &= rule.leaning.is_some();
+                others.insert(0, (tag, (by * 1000.0) as i32));
+            }
+        }
+        Face::new(font, Cut { weight, others }, leans).thickened(thick)
+    }
 }
 
 #[derive(Debug)]
@@ -462,12 +590,7 @@ impl Lettering {
             let mut held = part.face.borrow_mut();
             if held.is_none() {
                 let font = self.0.fonts.get(&part.rule.name())?;
-                let (low, high) = font.weights().unwrap_or(part.rule.weights);
-                let weight = self.0.weight.clamp(low, high);
-                let thick = self.0.weight >= 600 && part.rule.weights.1 < 600;
-                *held = Some(Rc::new(
-                    Face::new(font, weight, self.0.leans).thickened(thick),
-                ));
+                *held = Some(Rc::new(self.0.cut(&part.rule, font)));
             }
             held.clone().filter(|f| f.has_glyph(c))
         })
@@ -488,6 +611,7 @@ impl Typeface for Lettering {
 
     fn kern(&self, left: char, right: char, style: &Style) -> i32 {
         match (self.face(left), self.face(right)) {
+            _ if self.0.cuts.as_ref().is_some_and(|c| c.apart) => 0,
             (Some(a), Some(b)) if Rc::ptr_eq(&a, &b) => a.kern(left, right, style),
             (None, None) => self.0.behind.stack().kern(left, right, style),
             _ => 0,
@@ -541,17 +665,14 @@ mod tests {
         let one = &all[0];
         assert_eq!(
             (one.family.as_str(), one.weights, one.italic),
-            ("fin skrift", (100, 900), true)
+            ("fin skrift", Some((100, 900)), true)
         );
         assert_eq!(
             (one.source.as_str(), one.from.as_str()),
             ("b (1).woff2?v=2", "https://a.no/s.css")
         );
         assert_eq!(one.ranges, [(0, 0x7f), (0x400, 0x4ff), (0x131, 0x131)]);
-        assert_eq!(
-            (all[1].source.as_str(), all[1].weights),
-            ("E.woff", (400, 400))
-        );
+        assert_eq!((all[1].source.as_str(), all[1].weights), ("E.woff", None));
     }
 
     #[test]
@@ -564,7 +685,7 @@ mod tests {
         };
         let all = rules(&["300", "400", "500", "700"].map(|w| of(w, "")).concat());
         let pick = |weight, italic| {
-            let (found, leans) = chosen(&all, "a", weight, italic).expect("one");
+            let (found, leans) = chosen(&all, "a", (1000, weight), italic).expect("one");
             (found[0].source.clone(), leans)
         };
         for (asked, given) in [
@@ -579,9 +700,9 @@ mod tests {
         }
         assert_eq!(pick(400, true), ("400".to_string(), true));
         let all = rules(&(of("400", "") + &of("400", "i")));
-        let (found, leans) = chosen(&all, "a", 700, true).expect("one");
+        let (found, leans) = chosen(&all, "a", (1000, 700), true).expect("one");
         assert!(found[0].source == "400i" && !leans);
-        assert!(chosen(&all, "b", 400, false).is_none());
+        assert!(chosen(&all, "b", (1000, 400), false).is_none());
     }
 
     fn page(css: &str, body: &str, fonts: &Rc<Fonts>) -> Shown {
@@ -627,6 +748,48 @@ mod tests {
         assert!(!fonts.take(&fonts.wants().expect("a font"), Some(b"<html>nei</html>")));
         assert_eq!(wide(&page(css, body, &fonts)), before);
         assert!(fonts.wants().is_none());
+    }
+
+    #[test]
+    fn letters_are_cut_as_the_page_says() {
+        const WAYS: &[u8] = include_bytes!("../../../zelqa-woff/testdata/ways.woff2");
+        let of = |rule: &str, said: &str, words: &str| {
+            let css = format!(
+                "@font-face {{ font-family: Min; src: url(w.woff2); {rule} }}\
+                 p {{ font: 20px Min; letter-spacing: 0; {said} }} i {{ {said} }}"
+            );
+            let fonts = Rc::new(Fonts::default());
+            let body = format!("<p>{words}</p>");
+            page(&css, &body, &fonts);
+            assert!(fonts.take(&fonts.wants().expect("a font"), Some(WAYS)));
+            wide(&page(&css, &body, &fonts))
+        };
+        // A fiftieth of the letters is 500 units and 100 more for each half in width.
+        let ten = "V".repeat(10);
+        for (said, much) in [
+            ("", 100),
+            ("font-stretch: 50%", 60),
+            ("font: ultra-condensed 20px Min", 60),
+            ("font-stretch: 200%", 180),
+            ("font-variation-settings: 'wdth' 200", 180),
+            (
+                "font-stretch: 50%; font-variation-settings: 'XXXX' 1, \"wdth\" 200",
+                180,
+            ),
+            ("font-size: 100px", 400),
+            ("font-size: 100px; font-optical-sizing: none", 500),
+        ] {
+            assert_eq!(of("", said, &ten), much, "{said}");
+        }
+        // No wider than the rule says it may be.
+        assert_eq!(
+            of("font-stretch: 100% 150%", "font-stretch: 200%", &ten),
+            140
+        );
+        // Closer to each other, unless the page wants them apart.
+        let pairs = "AV".repeat(5);
+        assert_eq!(of("", "", &pairs), 100 - 11);
+        assert_eq!(of("", "font-kerning: none", &pairs), 100);
     }
 
     #[test]
