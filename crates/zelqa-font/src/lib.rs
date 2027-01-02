@@ -14,6 +14,8 @@
 #![no_std]
 
 extern crate alloc;
+
+use alloc::string::String;
 #[cfg(test)]
 extern crate std;
 #[cfg(test)]
@@ -164,6 +166,12 @@ pub trait Typeface {
         0
     }
 
+    /// The text with the letters that are drawn as one put together, each such as a sign
+    /// that only this face knows; nothing when there are none.
+    fn joined(&self, _text: &str, _style: &Style) -> Option<String> {
+        None
+    }
+
     /// Width of `text` in 1/256 px (sum of advances and kerning, without the
     /// last glyph's tracking).
     fn measure(&self, text: &str, style: &Style) -> i32 {
@@ -171,7 +179,8 @@ pub trait Typeface {
             (i64::from(style.tracking) * i64::from(style.size) * i64::from(FP) / 1000) as i32;
         let mut total = 0i32;
         let mut prev = None;
-        for c in text.chars() {
+        let joined = self.joined(text, style);
+        for c in joined.as_deref().unwrap_or(text).chars() {
             if let Some(p) = prev {
                 total += self.kern(p, c, style);
             }
@@ -192,7 +201,8 @@ pub trait Typeface {
     ) -> i32 {
         let mut pen = x;
         let mut prev = None;
-        for c in text.chars() {
+        let joined = self.joined(text, style);
+        for c in joined.as_deref().unwrap_or(text).chars() {
             if let Some(p) = prev {
                 pen += self.kern(p, c, style);
             }

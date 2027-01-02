@@ -10,4 +10,6 @@ say(Object.keys({ ...w.location }).length > 0, w.location.protocol, w.location.p
 w.addEventListener('message', e => say('in the frame', e.data, e.source === window));
 addEventListener('message', e => say('here', e.data));
 w.postMessage({ n: 1 }, '*');
+const b = document.createElement('iframe'); document.body.append(b); const bw = b.contentWindow; bw.location.href = 'parts/inner.html';
+setTimeout(() => { say(b.contentWindow.location.href, b.contentWindow.location.pathname, String(b.contentWindow.location)); b.src = 'https://annet.test/x'; setTimeout(() => { try { say(b.contentWindow.location.href); } catch (e) { say(e.name); } }, 100); }, 200);
 </script>

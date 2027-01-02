@@ -3,12 +3,14 @@
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use zelqa_font::{FP, Style, Typeface, fill_contours};
 
 use crate::font::{Contour, PARTS};
+use crate::swaps::Joins;
 use crate::{Broken, Cut, Font};
 
 /// Outlines that are held at a time. A page seldom uses more letters than this.
@@ -33,10 +35,15 @@ pub struct Face {
     lean: i32,
     /// It was not drawn as heavy as it is to be, and its lines are made thicker.
     thick: bool,
+    joins: Joins,
     held: RefCell<BTreeMap<(u16, u32), Rc<Drawn>>>,
     /// The size that was asked for last, and where the font is on its axes for that.
     sized: RefCell<(u32, Rc<[f32]>)>,
 }
+
+/// Letters from here on are the outlines of a face by their numbers: no writing has any
+/// there.
+pub const OUTLINE: u32 = 0x5_0000;
 
 impl Face {
     pub fn new(font: Rc<Font>, cut: impl Into<Cut>, lean: bool) -> Self {
@@ -45,6 +52,7 @@ impl Face {
         let optical = font.ends(*b"opsz").is_some() && cut.of(*b"opsz").is_none();
         Face {
             swaps: font.swaps(&places),
+            joins: font.joins(),
             font,
             cut,
             sized: RefCell::new((0, places.clone())),
@@ -78,8 +86,29 @@ impl Face {
     }
 
     fn glyph(&self, c: char) -> Option<u16> {
+        if let Some(glyph) = (c as u32).checked_sub(OUTLINE).filter(|g| *g < 1 << 16) {
+            return Some(glyph as u16);
+        }
         let own = self.font.glyph(c)?;
         Some(self.swaps.get(&own).copied().unwrap_or(own))
+    }
+
+    /// How many of the first of these letters are drawn as one, and the sign that stands for
+    /// it in this face.
+    pub fn join(&self, letters: &[char]) -> Option<(usize, char)> {
+        if self.joins.is_empty() {
+            return None;
+        }
+        let all = self.joins.get(&self.glyph(*letters.first()?)?)?;
+        all.iter().find_map(|(rest, whole)| {
+            let after = letters.get(1..=rest.len())?;
+            let fits = after
+                .iter()
+                .zip(rest)
+                .all(|(c, g)| self.glyph(*c) == Some(*g));
+            let sign = char::from_u32(OUTLINE + u32::from(*whole))?;
+            fits.then_some((1 + rest.len(), sign))
+        })
     }
 
     /// Where the font is on its axes for letters of this size.
@@ -181,6 +210,21 @@ fn root(v: f32) -> f32 {
 impl Typeface for Face {
     fn has_glyph(&self, c: char) -> bool {
         self.glyph(c).is_some()
+    }
+
+    fn joined(&self, text: &str, style: &Style) -> Option<String> {
+        if self.joins.is_empty() || style.tracking != 0 {
+            return None;
+        }
+        let all: Vec<char> = text.chars().collect();
+        let (mut at, mut any, mut out) = (0, false, String::new());
+        while at < all.len() {
+            let (count, sign) = self.join(&all[at..]).unwrap_or((1, all[at]));
+            any |= count > 1;
+            out.push(sign);
+            at += count;
+        }
+        any.then_some(out)
     }
 
     fn advance(&self, c: char, style: &Style) -> i32 {

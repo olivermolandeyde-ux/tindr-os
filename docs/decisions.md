@@ -2966,3 +2966,8 @@ fire bilder av systemet under ett punkt lenger til siden, og bildene er godkjent
 ## Hvor smalt et rutenett kan være (2027-01-02)
 Standarden sier at et rutenett som spør om minste bredde, tar med hele innholdet. Chromium lar en uttrykt
 `min-width` gjelde i stedet, og sider er laget etter det (Bootstrap setter `min-width: 1px`). Vi gjør som Chromium.
+
+## 2027-01-02: en prøve som var feil
+- `all_languages_have_letters_and_go_the_way_they_are_written` ventet at «(12%)» i hebraisk tekst ble vist som «(%12)».
+  Etter UAX #9 (regel W5) hører prosenttegnet til tallet og går mot høyre, og både Chromium og et uavhengig program viser
+  «(12%)». Prøven er rettet, og 1226 linjer med fasit er lagt til.

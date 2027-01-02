@@ -315,6 +315,7 @@ impl Fonts {
             leans: behind.italic,
             behind,
             fonts: self.clone(),
+            joined: RefCell::default(),
             world: Some(World {
                 before: own.cloned(),
                 faces: RefCell::default(),
@@ -358,6 +359,7 @@ impl Fonts {
                 leans,
                 behind,
                 fonts: self.clone(),
+                joined: RefCell::default(),
                 world: None,
             }))
         });
@@ -475,7 +477,13 @@ struct Set {
     fonts: Rc<Fonts>,
     /// It is one of those for all languages.
     world: Option<World>,
+    /// Letters that are drawn as one, by the faces they are in: each goes by a sign of its
+    /// own from [`JOINED`] on.
+    joined: RefCell<Vec<(Rc<Face>, char)>>,
 }
+
+/// No writing has any letters from here on.
+const JOINED: u32 = 0x4_0000;
 
 impl Set {
     /// A font as it is cut here.
@@ -537,6 +545,15 @@ impl PartialEq for Lettering {
 impl Eq for Lettering {}
 
 impl Lettering {
+    /// The face that has a letter, or several that are drawn as one, and what it goes by
+    /// there.
+    fn found(&self, c: char) -> Option<(Rc<Face>, char)> {
+        match (c as u32).checked_sub(JOINED).filter(|n| *n < 1 << 16) {
+            Some(n) => self.0.joined.borrow().get(n as usize).cloned(),
+            None => Some((self.face(c)?, c)),
+        }
+    }
+
     /// The letter in one of the fonts for all languages.
     fn far_face(&self, world: &World, c: char) -> Option<Rc<Face>> {
         if let Some(face) = world.before.as_ref().and_then(|b| b.face(c)) {
@@ -599,20 +616,48 @@ impl Lettering {
 
 impl Typeface for Lettering {
     fn has_glyph(&self, c: char) -> bool {
-        self.face(c).is_some() || self.0.behind.stack().has_glyph(c)
+        self.found(c).is_some() || self.0.behind.stack().has_glyph(c)
+    }
+
+    fn joined(&self, text: &str, style: &Style) -> Option<String> {
+        // Letters that stand further apart are not put together.
+        if style.tracking != 0 || self.0.world.is_some() {
+            return None;
+        }
+        let all: Vec<char> = text.chars().collect();
+        let mut out = String::with_capacity(text.len());
+        let (mut at, mut any) = (0, false);
+        while at < all.len() {
+            let found = self.face(all[at]);
+            let whole = found.and_then(|f| Some((f.join(&all[at..])?, f)));
+            let Some(((count, sign), face)) = whole else {
+                out.push(all[at]);
+                at += 1;
+                continue;
+            };
+            let mut held = self.0.joined.borrow_mut();
+            let same = |h: &(Rc<Face>, char)| h.1 == sign && Rc::ptr_eq(&h.0, &face);
+            let n = held.iter().position(same).unwrap_or_else(|| {
+                held.push((face.clone(), sign));
+                held.len() - 1
+            });
+            out.extend(char::from_u32(JOINED + n as u32));
+            (at, any) = (at + count, true);
+        }
+        any.then_some(out)
     }
 
     fn advance(&self, c: char, style: &Style) -> i32 {
-        match self.face(c) {
-            Some(face) => face.advance(c, style),
+        match self.found(c) {
+            Some((face, c)) => face.advance(c, style),
             None => self.0.behind.stack().advance(c, style),
         }
     }
 
     fn kern(&self, left: char, right: char, style: &Style) -> i32 {
-        match (self.face(left), self.face(right)) {
+        match (self.found(left), self.found(right)) {
             _ if self.0.cuts.as_ref().is_some_and(|c| c.apart) => 0,
-            (Some(a), Some(b)) if Rc::ptr_eq(&a, &b) => a.kern(left, right, style),
+            (Some(a), Some(b)) if Rc::ptr_eq(&a.0, &b.0) => a.0.kern(a.1, b.1, style),
             (None, None) => self.0.behind.stack().kern(left, right, style),
             _ => 0,
         }
@@ -626,8 +671,8 @@ impl Typeface for Lettering {
         style: &Style,
         plot: &mut dyn FnMut(i32, i32, u8),
     ) {
-        match self.face(c) {
-            Some(face) => face.draw_glyph(c, x, baseline, style, plot),
+        match self.found(c) {
+            Some((face, c)) => face.draw_glyph(c, x, baseline, style, plot),
             None => {
                 let stack = self.0.behind.stack();
                 stack.draw_glyph(c, x, baseline, style, plot);
@@ -790,6 +835,41 @@ mod tests {
         let pairs = "AV".repeat(5);
         assert_eq!(of("", "", &pairs), 100 - 11);
         assert_eq!(of("", "font-kerning: none", &pairs), 100);
+    }
+
+    #[test]
+    fn letters_a_font_draws_as_one_are_as_wide_as_that() {
+        const JOINS: &[u8] = include_bytes!("../../../zelqa-woff/testdata/joins.woff2");
+        let of = |said: &str, words: &str| {
+            let css = format!(
+                "@font-face {{ font-family: Min; src: url(j.woff2); unicode-range: U+20-7E }} p {{ font: 100px Min; {said} }}"
+            );
+            let (fonts, body) = (Rc::new(Fonts::default()), format!("<p>{words}</p>"));
+            page(&css, &body, &fonts);
+            assert!(fonts.take(&fonts.wants().expect("a font"), Some(JOINS)));
+            let shown = page(&css, &body, &fonts);
+            // The words are as they were written.
+            let said = shown.layout.paints.iter().any(|p| match p {
+                Paint::Text { text, .. } => text == words,
+                _ => false,
+            });
+            assert!(said, "{words}");
+            wide(&shown)
+        };
+        let (w, a, m, n, o) = (985, 562, 876, 591, 600);
+        for (words, much) in [
+            ("W", w),
+            ("home", w),
+            ("home_o", a),
+            ("home_", w + 456),
+            ("fi", m),
+            ("nfin", n + m + n),
+            ("hom", n + o + m),
+        ] {
+            assert!((10 * of("", words) - much).abs() <= 10, "{words}");
+        }
+        // Not where they are to stand further apart.
+        assert!((of("letter-spacing: 10px", "fi") - (37 + 24 + 20)).abs() <= 1);
     }
 
     #[test]

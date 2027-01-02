@@ -139,3 +139,29 @@ save(ways(), "ways.woff2", "woff2")
 save(glider(), "glider.woff2", "woff2")
 words = "Blåbærsyltetøy, the time of the people and the government. The World is " * 9
 open("words.br", "wb").write(brotli.compress(words.encode(), quality=11, mode=brotli.MODE_TEXT))
+
+
+def joins():
+    """`joins.woff2`: some letters of Inter, where `home`, `home_o` and `fi` are drawn as one."""
+    from fontTools import subset
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+
+    f = TTFont("../../../assets/fonts/inter/Inter-Regular.otf")
+    how = subset.Options()
+    how.layout_features, how.hinting, how.glyph_names = [], False, True
+    only = subset.Subsetter(how)
+    only.populate(text="aefhimnouW_ ")
+    only.subset(f)
+    for table in ("GSUB", "GPOS", "GDEF"):
+        if table in f:
+            del f[table]
+    addOpenTypeFeaturesFromString(
+        f,
+        "languagesystem DFLT dflt; lookup A { sub h o m e by W; sub h o m e underscore o by a;"
+        " sub f i by m; } A; feature liga { lookup A; } liga;",
+    )
+    f.flavor = "woff2"
+    f.save("joins.woff2")
+
+
+joins()

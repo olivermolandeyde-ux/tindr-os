@@ -3498,3 +3498,5 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
 - **Høyre til venstre** følger hele regelen (UAX #9), med parenteser, prosent og tall: 1226 linjer er like et uavhengig program.
 - 256 håndskrevne oppsett med fasit fra Chromium er flyttet inn i repoet og kjøres hver gang (`testdata/boxes`).
 - **Plantede feil, runde 2:** 6 av 8 fanget; de to andre (containere og knapper) dekkes nå av oppsettprøvene.
+- **Ligaturer:** ikonskrifter som Material Icons skriver navnet på ikonet («menu», «search») som vanlig tekst og gjør det
+  til ett tegn. Nå forstår Nett det, og «fi» og «fj» tegnes sammen der skriften har det. Teksten selv er uendret.

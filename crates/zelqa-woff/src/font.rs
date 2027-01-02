@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::cff::Strings;
 use crate::glide::{Cut, Glide};
 use crate::pairs::Pairs;
-use crate::swaps::swaps;
+use crate::swaps::{Joins, joins, swaps};
 use crate::unwrap::{Tables, parts, tables};
 use crate::{Broken, Data, Stream};
 
@@ -180,6 +180,11 @@ impl Font {
     /// The outlines that stand for others at these places.
     pub fn swaps(&self, places: &[f32]) -> BTreeMap<u16, u16> {
         swaps(&self.swaps, places)
+    }
+
+    /// The outlines that are drawn as one.
+    pub fn joins(&self) -> Joins {
+        joins(&self.swaps)
     }
 
     /// How much closer, in font units, two outlines stand.

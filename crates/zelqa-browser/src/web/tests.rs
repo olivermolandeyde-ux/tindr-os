@@ -5205,7 +5205,8 @@ fn all_languages_have_letters_and_go_the_way_they_are_written() {
     let (text, x) = said("<p>a אב גד, b</p>");
     assert_eq!((text.as_str(), x), ("a דג בא, b", 0));
     let (text, x) = said("<p dir=rtl>אב (12%) <b>גד</b></p>");
-    assert_eq!(text, "דג (%12) בא");
+    // The sign goes with its number, which goes to the right: see `testdata/ways.txt`.
+    assert_eq!(text, "דג (12%) בא");
     assert!(x > 600, "{x}");
     assert_eq!(said("<p dir=rtl style='text-align: left'>אב</p>").1, 0);
 }

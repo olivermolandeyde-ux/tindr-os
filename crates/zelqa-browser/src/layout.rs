@@ -1105,6 +1105,10 @@ impl<T: Typeface + ?Sized> Typeface for Fine<'_, T> {
         self.part(self.face.advance(c, style), style)
     }
 
+    fn joined(&self, text: &str, style: &FontStyle) -> Option<String> {
+        self.face.joined(text, style)
+    }
+
     fn kern(&self, left: char, right: char, style: &FontStyle) -> i32 {
         self.part(self.face.kern(left, right, style), style)
     }

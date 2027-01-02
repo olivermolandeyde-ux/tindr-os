@@ -331,6 +331,17 @@
   for (const name of ['scrollX', 'pageXOffset', 'screenX', 'screenY', 'screenLeft', 'screenTop']) G[name] = 0;
   // Another page's window: all that may be done with it is to say something to it.
   const others = new Map();
+  // Where the page in a frame is, for one that may know: a page of the same place.
+  const seenAt = el => {
+    const src = el instanceof Element ? made.getAttribute.call(el, 'src') : null, at = src ? URL.parse(src, document.baseURI) : null;
+    if (at?.origin === location.origin) return at;
+    throw new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError');
+  };
+  const siteOf = (at, go = () => { }) => {
+    const place = { replace: go, assign: go, reload() { }, toString: () => at().href };
+    for (const part of ['href', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin']) Object.defineProperty(place, part, { get: () => at()[part], set: part === 'href' ? go : () => { }, enumerable: true });
+    return place;
+  };
   const windowOf = (to, go) => {
     if (others.has(to)) return others.get(to);
     const w = {
@@ -342,7 +353,7 @@
       },
       closed: false, length: 0, focus() { }, blur() { }, close() { }, get window() { return w; }, get self() { return w; }, get frames() { return w; },
       get parent() { return go ? G : w; }, get top() { return go ? G.top : w; }, opener: null,
-      get location() { return Object.defineProperty({ replace: go ?? (() => { }), assign: go ?? (() => { }) }, 'href', { set: go ?? (() => { }), get() { throw new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); } }); }, set location(v) { if (go) go(v); },
+      get location() { return siteOf(() => seenAt(to), go); }, set location(v) { if (go) go(v); },
       get document() { throw new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); },
     };
     others.set(to, w);
@@ -421,7 +432,7 @@
     for (const k of Object.keys(own)) Object.defineProperty(w, k, { value: own[k], writable: true, configurable: true });
     // Led somewhere, the frame shows that page, and this window is the one of it.
     const go = to => { const at = new URL(to, document.baseURI); if (at.protocol !== 'about:') el.src = at.href; };
-    const place = { get href() { return 'about:blank'; }, set href(v) { go(v); }, assign: go, replace: go, reload() { }, toString: () => 'about:blank', protocol: 'about:', host: '', hostname: '', port: '', pathname: 'blank', search: '', hash: '', origin: 'null' };
+    const nowhere = new URL('about:blank'), place = siteOf(() => H.blankOf(el) === doc ? nowhere : seenAt(el), go);
     for (const on of [w, doc]) Object.defineProperty(on, 'location', { get: () => place, set: go, configurable: true });
     Object.defineProperty(w, 'postMessage', { value(v, only) {
       if (H.blankOf(el) !== doc) return windowOf(el, go).postMessage(v, only);
