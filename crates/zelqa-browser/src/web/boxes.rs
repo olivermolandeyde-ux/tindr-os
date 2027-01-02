@@ -20,7 +20,7 @@ use super::look::{
 };
 use super::pictures::{Pictures, chosen, said_wide, source, waits};
 use super::sheet::{Beside, Decl, Holding, Sheets, valid_declarations};
-use super::value::{Ink, Len, filled};
+use super::value::{Ink, Len, filled, round};
 use super::{signs, ways};
 use crate::layout::{Fine, font_style};
 use zelqa_draw::Outline;
@@ -218,10 +218,8 @@ dialog:modal { position: fixed; top: 0; bottom: 0; overflow: auto; max-width: ca
   max-height: calc(100% - 6px - 2em); z-index: 2147483647; box-shadow: 0 0 0 4000px rgba(0, 0, 0, .1) }
 button { display: inline-block; box-sizing: border-box; padding: 1px 6px; border: 2px outset #767676; border-radius: 3px;
   background: #efefef; color: #000; text-align: center; font-size: 13.333px; line-height: normal }
-summary::before { content: ''; display: inline-block; margin-right: 7px;
-  border: 4px solid transparent; border-left: 7px solid; border-right-width: 0 }
-details[open] > summary::before { margin-right: 6px; border: 4px solid transparent; border-top: 7px solid;
-  border-bottom-width: 0 }
+summary { display: list-item } details > summary { list-style: disclosure-closed inside }
+details[open] > summary { list-style-type: disclosure-open }
 [hidden] { display: none }
 input { border: 2px inset #767676 } textarea, select { border: 1px solid #767676 }
 input, textarea, select { display: inline-block; border-radius: 3px;
@@ -487,7 +485,9 @@ impl Maker<'_> {
         // All its own words look the same.
         let mut inner: Option<Rc<Look>> = None;
         let mut sign = None;
-        if look.item {
+        if let (true, Sign::Arrow(open)) = (look.item, look.sign) {
+            kids.extend(self.arrow(at, &look, open));
+        } else if look.item {
             sign = self.sign(at, &look);
             if let Some(own) = sign.take_if(|_| look.sign_inside) {
                 let plain = look.sign_said.is_none() && own == "•";
@@ -1405,16 +1405,6 @@ impl Maker<'_> {
         let Some(content) = &look.content else {
             return;
         };
-        // The arrow of what can be opened is its mark, as the dot of an item is.
-        let marked = parent.sign != Sign::None && parent.display == Display::Block;
-        let el = self.dom.nodes[at].el;
-        if el.tag == "summary"
-            && beside == Beside::Before
-            && self.written(at, content).is_empty()
-            && !marked
-        {
-            return;
-        }
         if look.display == Display::None {
             return;
         }
@@ -1499,6 +1489,39 @@ impl Maker<'_> {
         out
     }
 
+    /// The arrow of what can be opened, as large as in other browsers: to the side while it
+    /// is closed, and then down. A page may say that it has none, or words in its place.
+    #[inline(never)]
+    fn arrow(&self, at: usize, look: &Rc<Look>, open: bool) -> Option<Bx> {
+        let said = self.part(at, look, Beside::Marker);
+        if let Some(content) = said.as_ref().and_then(|own| own.content.as_ref()) {
+            let words = self.written(at, content);
+            let own = child_of(said.as_ref().unwrap_or(look));
+            return (!words.is_empty()).then(|| self.words(&words, &own, None));
+        }
+        let mut own = look.child();
+        own.display = Display::InlineBlock;
+        own.ink = said.as_ref().map_or(look.ink, |own| own.ink);
+        let px = said.as_ref().map_or(look.px, |own| own.px);
+        let size = px * 0.66;
+        let (half, long) = (round(size / 2.0), round(size * 0.86));
+        own.border_ink = [Ink::NONE; 4];
+        let side = if open { 0 } else { 3 };
+        own.border_ink[side] = own.ink;
+        own.border = match open {
+            true => [long, half, 0, half],
+            false => [half, 0, half, long],
+        };
+        let wide = (own.border[1] + own.border[3]) as f32;
+        own.margin[1] = Len::px(size + px * 0.4 - wide);
+        if open {
+            own.margin[2] = Len::px(size * 0.07);
+        }
+        own.width = Len::ZERO;
+        own.height = Len::ZERO;
+        Some(Bx::new(Rc::new(own), Kind::Box, Vec::new(), None))
+    }
+
     /// The dot or the number of an item.
     #[inline(never)]
     fn sign(&self, at: usize, look: &Look) -> Option<String> {
@@ -1506,7 +1529,7 @@ impl Maker<'_> {
             return Some(said.trim_end().to_string());
         }
         match look.sign {
-            Sign::None => None,
+            Sign::None | Sign::Arrow(_) => None,
             // Drawn as shapes and not as letters: few fonts have them all.
             Sign::Dot | Sign::Ring | Sign::Square if look.sign_inside => Some("•".to_string()),
             Sign::Dot | Sign::Ring | Sign::Square => Some(String::new()),

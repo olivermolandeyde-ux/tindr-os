@@ -789,10 +789,20 @@ fn framed(c: &mut Canvas<'_>, r: PxRect, round: Round, lines: Lines<'_>) {
     let inner = PxRect::new(r.x + left, r.y + top, r.w - left - right, r.h - top - low);
     let inner_round = round.within([top, right, low, left]);
     let edge = round.most();
-    // How far in, by how wide the line is, from each side; the nearest has the pixel.
+    // How far in, by how wide the line is, from each side, in eighths of a pixel; the
+    // nearest has that place.
     let part = |far: i32, wide: i32| match wide {
         0 => i64::MAX,
-        wide => i64::from(2 * far + 1) * 4096 / i64::from(2 * wide),
+        wide => i64::from(far) * 4096 / i64::from(8 * wide),
+    };
+    let nearest = |on: i32, down: i32| {
+        let parts = [
+            part(down, top),
+            part(8 * r.w - on, right),
+            part(8 * r.h - down, low),
+            part(on, left),
+        ];
+        (0..4).min_by_key(|&n| parts[n]).unwrap_or(0)
     };
     for y in r.y.max(0)..(r.y + r.h).min(c.height()) {
         let (down, up) = (y - r.y, r.y + r.h - 1 - y);
@@ -806,19 +816,35 @@ fn framed(c: &mut Canvas<'_>, r: PxRect, round: Round, lines: Lines<'_>) {
             }
             let own = covered(r, round, x, y) - covered(inner, inner_round, x, y);
             if own > 0 {
-                let parts = [
-                    part(down, top),
-                    part(back, right),
-                    part(up, low),
-                    part(on, left),
-                ];
-                let nearest = (0..4).min_by_key(|&n| parts[n]).unwrap_or(0);
-                let (ink, covers) = inks[nearest];
+                let (ox, oy) = (8 * on, 8 * down);
+                let first = nearest(ox, oy);
+                let ends = [(8, 0), (0, 8), (8, 8)];
+                let (ink, covers) = if ends.iter().all(|e| nearest(ox + e.0, oy + e.1) == first) {
+                    inks[first]
+                } else {
+                    // The slant goes through it: as much of each colour as there is.
+                    let all = (0..16).map(|n| (2 * (n % 4) + 1, 2 * (n / 4) + 1));
+                    as_one(all.map(|(dx, dy)| inks[nearest(ox + dx, oy + dy)]))
+                };
                 c.blend(x, y, ink, (own * i32::from(covers) / 255) as u8);
             }
             x += 1;
         }
     }
+}
+
+/// Sixteen colours as one, each by how much it covers.
+fn as_one(all: impl Iterator<Item = (Color, u8)>) -> (Color, u8) {
+    let (mut sum, mut covers) = ([0u32; 3], 0u32);
+    for (ink, own) in all {
+        let own = u32::from(own);
+        for (sum, v) in sum.iter_mut().zip([ink.r, ink.g, ink.b]) {
+            *sum += u32::from(v) * own;
+        }
+        covers += own;
+    }
+    let [r, g, b] = sum.map(|v| (v / covers.max(1)) as u8);
+    (Color::rgb(r, g, b), (covers / 16) as u8)
 }
 
 /// How far outside the bend of a corner something is, in 1/256 pixels, when the middle of

@@ -865,6 +865,8 @@ impl Styled {
                     (_, Sign::Dot) => "disc".to_string(),
                     (_, Sign::Ring) => "circle".to_string(),
                     (_, Sign::Square) => "square".to_string(),
+                    (_, Sign::Arrow(false)) => "disclosure-closed".to_string(),
+                    (_, Sign::Arrow(true)) => "disclosure-open".to_string(),
                     (_, Sign::Number(_)) => self
                         .said("list-style-type")
                         .or(self.said("list-style"))

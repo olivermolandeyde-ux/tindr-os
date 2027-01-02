@@ -8757,7 +8757,7 @@ fn lines_are_painted_as_in_other_browsers() {
     const SIDE: usize = 420;
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/painted");
     // Where two lines meet at a slant the corner is softened there, and not here.
-    for (name, most) in [("lines", 175)] {
+    for (name, most) in [("lines", 56)] {
         let page = std::fs::read_to_string(std::format!("{folder}/{name}.html")).unwrap();
         let said = std::fs::read_to_string(std::format!("{folder}/{name}.txt")).unwrap();
         let mut want: Vec<Vec<u32>> = Vec::new();

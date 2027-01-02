@@ -3468,3 +3468,6 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
   skript la til én stil. YouTube bruker 18 % mindre tid, og lengste hakk gikk fra 3,3 til 2,5 s. Ny prøve viser at
   sammensatte ark gir samme side som alle lest i ett. Nettlesermotoren bygges nå for fart, ikke størrelse.
 - En tom ramme kan ledes til en side gjennom vinduet sitt (React-siden feilet på det).
+- Pila på det som kan åpnes (`<details>`) er nå et ekte merke (`disclosure-closed`), så sider kan lage sin egen pil
+  ved siden av. Før forsvant pila på MDN. Trekanter av kanter er glatte: avviket fra Chromium i linjeprøven gikk
+  fra 175 til 56 punkter, og prøven er strammet til det.

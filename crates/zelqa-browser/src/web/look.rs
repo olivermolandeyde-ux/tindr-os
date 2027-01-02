@@ -221,6 +221,8 @@ pub enum Sign {
     Dot,
     Ring,
     Square,
+    /// The arrow of what can be opened, and whether it is.
+    Arrow(bool),
     Number(Digits),
 }
 
@@ -2713,6 +2715,8 @@ fn set(
                     "disc" => Sign::Dot,
                     "circle" => Sign::Ring,
                     "square" => Sign::Square,
+                    "disclosure-closed" => Sign::Arrow(false),
+                    "disclosure-open" => Sign::Arrow(true),
                     _ => match Digits::of(word) {
                         Some(digits) => Sign::Number(digits),
                         None => continue,
