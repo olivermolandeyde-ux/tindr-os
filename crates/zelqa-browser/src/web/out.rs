@@ -15,7 +15,7 @@ use zelqa_gfx::FP;
 use super::boxes::{Bx, Maker, PLAIN, face_of};
 use super::dom::Dom;
 use super::drawing::{self, MOST_PAGE_STEPS};
-use super::fields::{self, Control, Fields};
+use super::fields::{self, Control, Fields, Known};
 use super::flow::{Flow, Frag, Mark};
 use super::letters::Fonts;
 use super::look::{
@@ -2017,54 +2017,53 @@ fn show_once(
     fields.show_in(&mut dom);
     let wide = wide.clamp(120, 4000);
     let mut holding = sheets.holding(wide as f32, high.max(200) as f32);
-    if sheets.asks_of_boxes() {
-        // How wide the boxes that rules ask about are is only known when the page has been
-        // laid out. What they say may change that in turn, for those further in.
-        for _ in 0..2 {
-            let mut boxes = BTreeMap::new();
-            pass(
-                &dom,
-                sheets,
-                (fonts, pictures, fields),
-                (wide, high),
-                &holding,
-                (&BTreeMap::new(), Some(&mut boxes)),
-            );
-            if !holding.ask(boxes) {
-                break;
+    // How wide the boxes that rules ask about are is only known when the page has been laid
+    // out, and so is the room of what is written in fields. What comes of that may change
+    // it in turn. Most often all of it is as it was the last time.
+    let asks = sheets.asks_of_boxes();
+    let (boxes, mut widths) = fields.known.borrow().on(&dom);
+    let knows = !boxes.is_empty();
+    if asks && knows {
+        holding.ask(boxes);
+    }
+    let mut round = 0;
+    loop {
+        let mut got = BTreeMap::new();
+        let (shown, unsure) = pass(
+            &dom,
+            sheets,
+            (fonts, pictures, fields),
+            (wide, high),
+            &holding,
+            (&widths, asks.then_some(&mut got)),
+            !asks || knows || round > 0,
+        );
+        round += 1;
+        let last = round == 4;
+        if asks && holding.ask(got) && !last {
+            continue;
+        }
+        let mut again = unsure;
+        let mut real = BTreeMap::new();
+        for (n, i) in shown.layout.interactive.iter().enumerate() {
+            if let Action::TextInput { id } = &i.action
+                && let Ok(at) = id.parse()
+            {
+                let whole = shown.layout.whole(n).unwrap_or(i.rect).w;
+                // One that was known is the other to be looked at anew for.
+                again |= widths.get(&at).is_some_and(|known| *known != whole);
+                real.insert(at, whole);
             }
         }
-    }
-    let mut widths = BTreeMap::new();
-    let (shown, unsure) = pass(
-        &dom,
-        sheets,
-        (fonts, pictures, fields),
-        (wide, high),
-        &holding,
-        (&widths, None),
-    );
-    if !unsure {
+        if again && !last {
+            widths = real;
+            continue;
+        }
+        let widths = if widths.is_empty() { widths } else { real };
+        let mut known = fields.known.borrow_mut();
+        *known = Known::of(&dom, holding.boxes(), &widths);
         return shown;
     }
-    // What is written is cut to the width of its field, which is known now.
-    for (n, i) in shown.layout.interactive.iter().enumerate() {
-        if let Action::TextInput { id } = &i.action
-            && let Ok(at) = id.parse()
-        {
-            let whole = shown.layout.whole(n).unwrap_or(i.rect);
-            widths.insert(at, whole.w);
-        }
-    }
-    pass(
-        &dom,
-        sheets,
-        (fonts, pictures, fields),
-        (wide, high),
-        &holding,
-        (&widths, None),
-    )
-    .0
 }
 
 /// How wide the insides of the boxes are that go by names for rules to ask of.
@@ -2080,7 +2079,8 @@ fn measured(frag: &Frag<'_>, boxes: &mut Boxes) {
     }
 }
 
-/// Lays the page out once. With `boxes` it is not painted, only measured.
+/// Lays the page out once. What asks of boxes is told in `boxes` how wide they are. Without
+/// `paints` that is all.
 #[inline(never)]
 fn pass(
     dom: &Dom<'_>,
@@ -2089,6 +2089,7 @@ fn pass(
     (wide, high): (i32, i32),
     holding: &Holding,
     (widths, boxes): (&BTreeMap<usize, i32>, Option<&mut Boxes>),
+    paints: bool,
 ) -> (Shown, bool) {
     let plain = Sheets::of_browser(PLAIN);
     let top = dom
@@ -2223,6 +2224,8 @@ fn pass(
     let page = flow.page(&body);
     if let Some(boxes) = boxes {
         measured(&page, boxes);
+    }
+    if !paints {
         let shown = Shown {
             layout,
             behind: None,
@@ -2295,6 +2298,10 @@ fn pass(
         area.whole
             .retain_mut(|(n, _)| at.get(n).map(|now| *n = *now).is_some());
     }
+    let tracks = core::mem::take(&mut flow.tracks).into_iter();
+    layout.tracks = tracks
+        .map(|(at, own)| (dom.nodes[at].el.key, own))
+        .collect();
     layout.sizes = painter.layout.sizes;
     layout.inside = painter.layout.inside;
     layout.interactive = pressed.into_iter().map(|p| p.1.1).collect();

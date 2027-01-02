@@ -37,7 +37,7 @@ impl Said {
 
 /// The room between two columns: about as wide as a letter when nothing is said.
 fn gap(look: &Look, w: i32) -> i32 {
-    match look.gapped {
+    match look.gapped[1] {
         true => look.gap[1].part(w).max(0),
         false => (look.px * PARTS as f32) as i32,
     }

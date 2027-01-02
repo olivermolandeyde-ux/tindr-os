@@ -15,7 +15,7 @@ use zelqa_browser::layout::{
     Action, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, text_width,
 };
 use zelqa_browser::web::dom::Dom;
-use zelqa_browser::web::fields::{self, Control, Fields, Sending};
+use zelqa_browser::web::fields::{self, Control, Fields, Known, Sending};
 use zelqa_browser::web::letters::{Fonts, Name, SYSTEM};
 use zelqa_browser::web::moves::Moves;
 use zelqa_browser::web::out::{Shown, show_filled};
@@ -116,6 +116,8 @@ struct Measured {
     /// How far what is scrolled by itself has gone, by its element.
     rolled: BTreeMap<u32, (i32, i32)>,
     moves: Rc<Moves>,
+    known: Rc<RefCell<Known>>,
+    pictures: Rc<Pictures>,
     /// What has been asked about lately, for one version of the page.
     styles: RefCell<Styles>,
 }
@@ -135,6 +137,7 @@ fn stands_in(layout: &Layout) -> Stands {
         places: places.collect(),
         inside: layout.inside.clone(),
         sizes: layout.sizes.clone(),
+        tracks: layout.tracks.clone(),
         rolled: gone_in(layout),
     }
 }
@@ -188,9 +191,9 @@ impl zelqa_page::Measure for Measured {
     }
 
     fn part_places(&self, root: &Element) -> Stands {
-        let pictures = Pictures::default();
         let mut fields = Fields::default();
         fields.moves = self.moves.clone();
+        fields.known = self.known.clone();
         if !self.rolled.is_empty() {
             let dom = Dom::new(root);
             let each = dom.nodes.iter().enumerate();
@@ -198,7 +201,7 @@ impl zelqa_page::Measure for Measured {
                 .filter_map(|(at, n)| Some((at, *self.rolled.get(&n.el.key)?)))
                 .collect();
         }
-        let with = (&self.fonts, &pictures, &fields);
+        let with = (&self.fonts, &*self.pictures, &fields);
         let shown = show_filled(root, &self.sheets(), with, self.size.0, self.size.1);
         stands_in(&shown.layout)
     }
@@ -289,7 +292,7 @@ pub struct Page {
     /// The letters it brings along, as far as they have come.
     fonts: Rc<Fonts>,
     /// Its pictures, likewise.
-    pictures: Pictures,
+    pictures: Rc<Pictures>,
     /// What has been written and chosen in its fields.
     fields: RefCell<Fields>,
     /// The page waits for its style before it is shown, so that it does not jump.
@@ -419,7 +422,7 @@ impl Page {
             sheets: RefCell::new(None),
             shelf: Rc::default(),
             fonts: Rc::default(),
-            pictures: Pictures::default(),
+            pictures: Rc::default(),
             fields: RefCell::new(Fields::aimed_at(
                 address.split_once('#').map_or("", |a| a.1),
             )),
@@ -652,6 +655,8 @@ impl Page {
             shelf: self.shelf.clone(),
             fonts: self.fonts.clone(),
             moves: self.fields.borrow().moves.clone(),
+            known: self.fields.borrow().known.clone(),
+            pictures: self.pictures.clone(),
             size: (self.wide.get(), self.view.get()),
             rolled: match &*self.laid.borrow() {
                 Some((_, layout, _)) => gone_in(layout).into_iter().collect(),
@@ -1304,7 +1309,12 @@ impl Page {
         let too_high = match self.too_high.get() {
             Some((held, too_high)) if held == size => too_high,
             _ => {
-                let too_high = self.laid(width).height > size.1;
+                // Most pages are, so the width with the bar is tried first: laying a page out
+                // twice for every change is what a big page has no time for. Only when it is
+                // nearly as high as the window does the other width have to say.
+                let with_bar = self.laid((width - bar).max(1)).height;
+                let too_high = with_bar > size.1
+                    && (with_bar / 2 > size.1 || self.laid(width).height > size.1);
                 self.too_high.set(Some((size, too_high)));
                 too_high
             }

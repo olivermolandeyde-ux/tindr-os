@@ -1908,6 +1908,49 @@ fn a_blend_is_where_it_says_and_as_large() {
 }
 
 #[test]
+fn cards_that_share_their_rows_are_as_high_as_what_is_in_them() {
+    // The gap is that of the grid around, unless the card says another; a grid further in
+    // has rows of its own, which are not those of the card.
+    let card = "<article><header></header><section><p>a</p><p><u><s></s><s></s></u></p></section></article>";
+    let css = "main { display: grid; grid-template-columns: 100px 100px; align-items: start; gap: 16px }\
+               article { display: grid; grid-row: span 3; grid-template-rows: subgrid; background: #fe0000 }\
+               header { height: 50px } section { display: grid; grid-row: span 2; grid-template-rows: subgrid; margin: 10px }\
+               p { margin: 0; line-height: 20px; height: 20px; background: #00fe00 } u { display: grid } s { height: 15px }";
+    let both = format!("<main>{card}{card}</main>");
+    let shown = page(css, &both);
+    let tall: Vec<i32> = boxes(&shown, RED).iter().map(|b| b.3).collect();
+    assert_eq!(tall, [50 + 16 + 10 + 20 + 16 + 20 + 10; 2]);
+    let shown = page(&format!("{css} article {{ row-gap: 0 }}"), &both);
+    let tall: Vec<i32> = boxes(&shown, RED).iter().map(|b| b.3).collect();
+    assert_eq!(tall, [50 + 10 + 20 + 20 + 10; 2]);
+    let tops: Vec<i32> = boxes(&shown, GREEN).iter().map(|b| b.1).collect();
+    assert_eq!(tops, [60, 80, 60, 80]);
+    // The same across, with room round it and less between than the grid around has.
+    let css = "main { display: grid; grid-template-columns: repeat(3, auto); gap: 20px; justify-content: start }\
+               div { display: grid; grid-column: span 3; grid-template-columns: subgrid; column-gap: 4px; padding: 0 6px }\
+               b { height: 9px; background: #fe0000 } b, i { width: 50px }";
+    let shown = page(css, "<main><div><b></b><b></b><b></b></div></main>");
+    let lefts: Vec<i32> = boxes(&shown, RED).iter().map(|b| b.0).collect();
+    assert_eq!(lefts, [6, 60, 114]);
+}
+
+#[test]
+fn a_choice_that_fills_its_box_still_says_how_wide_it_would_be() {
+    let wide = |more: &str| {
+        let css = "div { float: left; background: #fe0000 } select { font-size: 16px }";
+        let all = "<option>Kort<option>Veldig mye lengre valg";
+        let body = format!("<div><select style='{more}'>{all}</select></div>");
+        one(&page(css, &body), RED).2
+    };
+    assert!(wide("") > 100);
+    assert_eq!(wide("width: 100%"), wide(""));
+    assert_eq!(
+        wide("width: 100%; appearance: none"),
+        wide("appearance: none")
+    );
+}
+
+#[test]
 fn a_grid_among_words_is_as_wide_as_its_tracks() {
     let css = "span { display: inline-grid; background: #fe0000 } p { margin: 0 }";
     let wide = |more: &str| {

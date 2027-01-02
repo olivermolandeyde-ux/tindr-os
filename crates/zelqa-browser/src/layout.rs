@@ -688,7 +688,12 @@ pub struct Layout {
     pub inside: Vec<(u32, (i32, i32))>,
     /// How large boxes that are turned are by themselves, by their number.
     pub sizes: Vec<(u32, (i32, i32))>,
+    /// How large the columns and the rows of each grid came to be, in parts of a pixel.
+    pub tracks: Vec<Tracks>,
 }
+
+/// The columns and the rows of one grid, by the number of its element.
+pub type Tracks = (u32, alloc::rc::Rc<[Vec<i32>; 2]>);
 
 /// A page that stands in another: the number of its element, where it is shown, and it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1178,6 +1183,7 @@ pub fn layout_document(
         anchors: ctx.anchors,
         areas: Vec::new(),
         sizes: Vec::new(),
+        tracks: Vec::new(),
         inside: Vec::new(),
         pictures: Vec::new(),
         waiting: Vec::new(),

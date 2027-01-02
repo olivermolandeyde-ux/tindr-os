@@ -1890,6 +1890,7 @@ fn stood_at(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
             let p = page(vm);
             (p.full, p.full_at) = (join(all.places), p.version);
             p.full_inside = all.inside.into_iter().collect();
+            p.tracks = all.tracks.into_iter().collect();
             return p.full.get(&id).copied();
         }
     }
@@ -1956,10 +1957,11 @@ fn stood_at(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
     let html::Node::Element(root) = part else {
         return None;
     };
-    let all = measure.part_places(&root).places;
+    let all = measure.part_places(&root);
     let mut found: Option<crate::state::Place> = None;
     let p = page(vm);
-    for (key, place) in all {
+    p.tracks.extend(all.tracks);
+    for (key, place) in all.places {
         if key == id && found.is_none_or(|f| f[2] * f[3] < place[2] * place[3]) {
             found = Some(place);
         }

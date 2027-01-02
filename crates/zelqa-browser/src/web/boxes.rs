@@ -982,8 +982,9 @@ impl Maker<'_> {
                 let all = fields::options(self.dom, at);
                 let chosen = self.fields.choice(self.dom, at);
                 let label = chosen.map_or_else(String::new, |n| fields::label_of(self.dom, all[n]));
-                // As wide as the widest of them, so that nothing moves with the choice.
-                if own.width.is_auto() {
+                // As wide as the widest of them, so that nothing moves with the choice. One
+                // that fills what is around it still says how wide that would be.
+                if own.width.is_auto() || own.width.is_share() {
                     let widest = all.iter().take(500).map(|&o| {
                         let called = unbroken(&fields::label_of(self.dom, o));
                         // Those of a group stand further in where they are chosen from.
@@ -993,7 +994,11 @@ impl Maker<'_> {
                         wide(&called, &text) + room
                     });
                     let widest = widest.max().unwrap_or(0).min(600 * FP);
-                    own.width = Len::px((widest + FP - 1).div_euclid(FP) as f32 + across as f32);
+                    let widest = (widest + FP - 1).div_euclid(FP);
+                    match own.width.is_auto() {
+                        true => own.width = Len::px(widest as f32 + across as f32),
+                        false => natural_wide = widest.max(1),
+                    }
                 }
                 kids.push(self.words(&unbroken(&label), &Rc::new(text), None));
             }
@@ -1166,10 +1171,13 @@ impl Maker<'_> {
         if own.height.is_auto() {
             own.height = Len::px(rows as f32 * tallest + edges.0);
         }
+        let widest = (widest.min(600 * FP) + FP - 1).div_euclid(FP);
+        let shares = own.width.is_share();
         if own.width.is_auto() {
-            own.width = Len::px((widest.min(600 * FP) + FP - 1).div_euclid(FP) as f32 + edges.1);
+            own.width = Len::px(widest as f32 + edges.1);
         }
         let mut made = finished(look, kids, None);
+        made.natural_wide = if shares { widest.max(1) } else { 0 };
         made.at = Some(at);
         out.push(made);
     }

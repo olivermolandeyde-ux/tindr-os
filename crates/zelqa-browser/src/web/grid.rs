@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Grids: tracks of a size of their own, of a share, or as large as what is in them.
 
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::boxes::Bx;
@@ -657,15 +658,25 @@ pub struct Given {
     columns: Option<Vec<i32>>,
     /// How many rows, and how high each is once that is known.
     rows: Option<(usize, Option<Vec<i32>>)>,
+    /// The room between the columns and the rows there, for one that says nothing of its own.
+    gap: (i32, i32),
+}
+
+/// What one whose own gap is `own` has less of a track, before and after it, when those
+/// around it are `gap` from each other: half of the difference is taken of each.
+fn halves(own: i32, gap: i32) -> (i32, i32) {
+    let more = own - gap;
+    (more / 2, more - more / 2)
 }
 
 /// The parts of the tracks around that a grid inside them has within its edges, when the
 /// room between its own is `own` and between theirs `gap`.
 fn within(sizes: &[i32], gap: i32, own: i32, (near, far): (i32, i32)) -> Vec<i32> {
     let last = sizes.len().saturating_sub(1);
+    let half = halves(own, gap);
     let part = |(n, size): (usize, &i32)| {
-        let near = if n == 0 { near } else { (own - gap) / 2 };
-        let far = if n == last { far } else { (own - gap) / 2 };
+        let near = if n == 0 { near } else { half.1 };
+        let far = if n == last { far } else { half.0 };
         (size - near - far).max(0)
     };
     sizes.iter().enumerate().map(part).collect()
@@ -676,6 +687,7 @@ fn asks_across(
     flow: &mut Flow,
     b: &Bx,
     (from, span): (usize, usize),
+    gap: i32,
     deep: usize,
     out: &mut Vec<Asks>,
 ) {
@@ -685,6 +697,11 @@ fn asks_across(
         let members: Vec<&Bx> = b.kids.iter().filter(|k| !k.look.is_free()).collect();
         let (mut columns, mut rows) = (span, look.rows.len().max(look.areas.len()));
         let edges = around(look, 0);
+        let own_gap = match look.gapped[1] {
+            false => gap,
+            true => look.gap[1].part(0).max(0),
+        };
+        let half = halves(own_gap, gap);
         let before = out.len();
         for p in places(look, &members, &mut columns, &mut rows) {
             if p.column.0 >= span {
@@ -692,18 +709,18 @@ fn asks_across(
             }
             let own = (p.column.0, p.column.1.min(span - p.column.0));
             let first = out.len();
-            asks_across(flow, p.b, (from + own.0, own.1), deep + 1, out);
+            asks_across(flow, p.b, (from + own.0, own.1), own_gap, deep + 1, out);
             for a in &mut out[first..] {
                 let near = if a.from == from {
                     edges[3] + look.margin[3].part(0)
                 } else {
-                    0
+                    half.1
                 };
                 let far = a.from + a.span == from + span;
                 let far = if far {
                     edges[1] + look.margin[1].part(0)
                 } else {
-                    0
+                    half.0
                 };
                 let more = near + far;
                 (a.least, a.low, a.high) = (a.least + more, a.low + more, a.high + more);
@@ -763,15 +780,12 @@ pub fn wants(flow: &mut Flow, b: &Bx) -> (i32, i32) {
     let gaps = times(gap, count as i32 - 1).max(0);
     let mut asks = Vec::with_capacity(placed.len());
     for p in &placed {
-        asks_across(flow, p.b, p.column, 0, &mut asks);
+        asks_across(flow, p.b, p.column, gap, 0, &mut asks);
     }
     // When it is to be as narrow as it can, so is all that is in it.
     let mut narrow: Vec<Asks> = asks.clone();
     for a in &mut narrow {
         a.high = a.low;
-        if !a.by_content || a.least == a.low {
-            a.least = a.low;
-        }
     }
     let mut least = Sizes::new(&columns, None, gap);
     least.hold(&mut narrow);
@@ -798,6 +812,8 @@ pub fn lay<'b>(
 ) -> InsideOf<'b> {
     let look = &b.look;
     let given = flow.given.take().unwrap_or_default();
+    // What one further out has said of its rows is still to be heard after this one.
+    let said_before = core::mem::take(&mut flow.told);
     let (mut members, mut free) = (Vec::new(), Vec::new());
     for kid in &b.kids {
         match kid.look.is_free() {
@@ -807,8 +823,14 @@ pub fn lay<'b>(
     }
     members.sort_by_key(|k| k.look.order);
     let gap = (
-        look.gap[1].part(w).max(0),
-        look.gap[0].part(h.unwrap_or(0)).max(0),
+        match given.columns {
+            Some(_) if !look.gapped[1] => given.gap.0,
+            _ => look.gap[1].part(w).max(0),
+        },
+        match given.rows {
+            Some(_) if !look.gapped[0] => given.gap.1,
+            _ => look.gap[0].part(h.unwrap_or(0)).max(0),
+        },
     );
     let (mut columns, mut goes) = said(
         &look.columns,
@@ -853,7 +875,7 @@ pub fn lay<'b>(
             let mut sizes = Sizes::new(&columns, Some(w), gap.0);
             let mut asks = Vec::with_capacity(placed.len());
             for p in &placed {
-                asks_across(flow, p.b, p.column, 0, &mut asks);
+                asks_across(flow, p.b, p.column, gap.0, 0, &mut asks);
             }
             sizes.hold(&mut asks);
             let fills = matches!(look.justify, Align::Stretch | Align::Auto);
@@ -868,9 +890,15 @@ pub fn lay<'b>(
         x = on(x, own + if *gone { 0 } else { gap.0 + between });
     }
     // Every thing as wide as its cell, and then the rows as high as what is in them.
+    // One that shares the tracks here is always as large as those it covers.
     let across = |b: &Bx| match b.look.justify_self {
+        _ if takes(b, false) => Align::Stretch,
         Align::Auto => look.justify_items,
         own => own,
+    };
+    let upright = |b: &Bx| match takes(b, true) {
+        true => Align::Stretch,
+        false => own_align(b, look.align),
     };
     // What a grid that shares the tracks of this one gets of them.
     let part = |b: &Bx, sizes: &[i32], (from, span): (usize, usize), down: bool| {
@@ -879,9 +907,9 @@ pub fn lay<'b>(
         } else {
             (gap.0 + between, 1)
         };
-        let own = match b.look.gapped {
+        let own = match b.look.gapped[n] {
             false => gap,
-            true => b.look.gap[1 - n].part(w).max(0),
+            true => b.look.gap[n].part(w).max(0),
         };
         let edges = around(&b.look, w);
         let margin = |side: usize| b.look.margin[side].part(w);
@@ -900,6 +928,7 @@ pub fn lay<'b>(
         let shares = Given {
             columns: (may && takes(p.b, false)).then(|| part(p.b, &wide, p.column, false)),
             rows: (may && takes(p.b, true)).then_some((p.row.1, None)),
+            gap: (gap.0 + between, gap.1),
         };
         flow.given = (shares.columns.is_some() || shares.rows.is_some()).then(|| shares.clone());
         flow.told.clear();
@@ -911,16 +940,20 @@ pub fn lay<'b>(
         let told = core::mem::take(&mut flow.told);
         if shares.rows.is_some() && !told.is_empty() {
             let edges = around(&p.b.look, w);
+            let half = match p.b.look.gapped[0] {
+                false => (0, 0),
+                true => halves(p.b.look.gap[0].part(0).max(0), gap.1),
+            };
             for (row, over, high) in told {
                 let near = if row == 0 {
                     edges[0] + cell.margin[0]
                 } else {
-                    0
+                    half.1
                 };
                 let far = if row + over >= span {
                     edges[2] + cell.margin[2]
                 } else {
-                    0
+                    half.0
                 };
                 let high = high + near + far;
                 asks.push(Asks {
@@ -958,7 +991,7 @@ pub fn lay<'b>(
     }
     // Those that begin on the same row and stand on one line push each other down.
     let mut lines: Vec<(usize, i32)> = Vec::new();
-    let stands = |b: &Bx| own_align(b, look.align) == Align::Baseline;
+    let stands = |b: &Bx| upright(b) == Align::Baseline;
     let line_of = |cell: &Cell<'_>| cell.margin[0] + cell.frag.base.unwrap_or(cell.frag.h);
     for (cell, row, ..) in cells.iter().filter(|c| stands(c.0.b)) {
         match lines.iter_mut().find(|l| l.0 == row.0) {
@@ -977,9 +1010,10 @@ pub fn lay<'b>(
         }
     }
     // The one around asks for this instead, when it is that whose rows these are.
-    if let Some((_, None)) = given.rows {
-        flow.told = asks.iter().map(|a| (a.from, a.span, a.high)).collect();
-    }
+    let told = match given.rows {
+        Some((_, None)) => asks.iter().map(|a| (a.from, a.span, a.high)).collect(),
+        _ => said_before,
+    };
     rows.resize(row_count, look.auto_rows.clone());
     rows_go.resize(row_count, false);
     let rows_gone = drop(&mut rows, &rows_go, &held.1);
@@ -1002,6 +1036,7 @@ pub fn lay<'b>(
         let used = high.iter().copied().total() + gaps;
         h.unwrap_or(used.max(least.unwrap_or(0)))
     };
+    let had_rows = given.rows.is_some();
     let (high, whole) = match given.rows {
         Some((_, Some(mut own))) => {
             own.resize(row_count, 0);
@@ -1037,7 +1072,7 @@ pub fn lay<'b>(
     for (cell, row, x, own, mut shares) in cells {
         let last = (row.0 + row.1 - 1).min(row_count - 1);
         let tall = tops[last] + high[last] - tops[row.0];
-        let how = (across(cell.b), own_align(cell.b, look.align));
+        let how = (across(cell.b), upright(cell.b));
         let down = lower(&cell, row.0);
         if let Some(rows) = &mut shares.rows {
             rows.1 = Some(part(cell.b, &high, row, true));
@@ -1049,6 +1084,15 @@ pub fn lay<'b>(
         flow.in_grid = false;
         flow.nested -= 1;
         flow.given = None;
+    }
+    flow.told = told;
+    // One that would share the tracks around it, where there are none, tells of none.
+    if let Some(at) = b.at {
+        let across = given.columns.is_some() || look.columns != [Track::Around];
+        let down = had_rows || look.rows != [Track::Around];
+        let own = [(across, wide), (down, high)];
+        let own = own.map(|(has, own)| if has { own } else { Vec::new() });
+        flow.tracks.insert(at, Rc::new(own));
     }
     let how = |k: &Bx| (across(k), own_align(k, look.align));
     // Where the grid is what they are placed by they have the room of its edges too.

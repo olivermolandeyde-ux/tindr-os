@@ -2962,3 +2962,7 @@ mange sider måtte tegnes to ganger. Linja i `reading.html` som målte dette, er
 Alternativer: (a) bare vekt, som før, (b) alle akser. Valgt (b): bredde, helling, optisk størrelse og
 `font-variation-settings` følger Chromium. Kniping gjelder også over mellomrom. Derfor står smilefjeset i
 fire bilder av systemet under ett punkt lenger til siden, og bildene er godkjent på nytt (66 punkter).
+
+## Hvor smalt et rutenett kan være (2027-01-02)
+Standarden sier at et rutenett som spør om minste bredde, tar med hele innholdet. Chromium lar en uttrykt
+`min-width` gjelde i stedet, og sider er laget etter det (Bootstrap setter `min-width: 1px`). Vi gjør som Chromium.

@@ -520,6 +520,14 @@ pub fn px(v: f32) -> String {
     number(v) + "px"
 }
 
+/// The tracks of a grid, as they came to be.
+pub fn came_to(tracks: &[i32]) -> String {
+    let each = tracks
+        .iter()
+        .map(|v| px(*v as f32 / super::value::PARTS as f32));
+    each.collect::<Vec<_>>().join(" ")
+}
+
 pub fn colour(ink: Ink) -> String {
     let Ink { r, g, b, a } = ink;
     if a == 255 {

@@ -3,6 +3,7 @@
 //! layout and the painting go by.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
@@ -463,7 +464,7 @@ pub struct Look {
     pub justify_items: Align,
     pub gap: [Len; 2],
     /// The page has said how wide that is.
-    pub gapped: bool,
+    pub gapped: [bool; 2],
     /// What is in it stands in columns beside each other, as those of a newspaper do.
     pub columned: super::columns::Said,
     /// In such columns it goes across them all, or is not cut in two.
@@ -625,7 +626,7 @@ impl Look {
             align_all: Align::Stretch,
             justify_items: Align::Stretch,
             gap: [Len::ZERO; 2],
-            gapped: false,
+            gapped: [false; 2],
             columned: super::columns::Said::default(),
             spans_all: false,
             parted: [false; 2],
@@ -854,23 +855,29 @@ pub fn looked(
             };
         }
     }
-    // Names first: whatever uses them may stand before them.
-    if all().any(|d| d.name.starts_with("--")) {
-        let mut names = (*look.names).clone();
-        for heavy in [false, true] {
-            for d in all().filter(|d| d.important == heavy && d.name.starts_with("--")) {
-                // `initial` is to be as if nobody had said it.
-                if d.value.trim().eq_ignore_ascii_case("initial") {
-                    match registered.get(&d.name).and_then(|r| r.first.clone()) {
-                        Some(first) => names.insert(d.name.clone(), first),
-                        None => names.remove(&d.name),
-                    };
-                } else if names.len() < 4096 || names.contains_key(&d.name) {
-                    names.insert(d.name.clone(), d.value.clone());
-                }
-            }
+    // Names first: whatever uses them may stand before them. Most often an element says
+    // again what it has from those around it, and then shares theirs.
+    let mut said_names: BTreeMap<&str, &str> = BTreeMap::new();
+    for heavy in [false, true] {
+        for d in all().filter(|d| d.important == heavy && d.name.starts_with("--")) {
+            said_names.insert(&d.name, &d.value);
         }
-        look.names = Rc::new(names);
+    }
+    for (name, value) in said_names {
+        // `initial` is to be as if nobody had said it.
+        let value = match value.trim().eq_ignore_ascii_case("initial") {
+            true => registered.get(name).and_then(|r| r.first.as_deref()),
+            false => Some(value),
+        };
+        let old = look.names.get(name).map(String::as_str);
+        if old == value || old.is_none() && look.names.len() >= 4096 {
+            continue;
+        }
+        let names = Rc::make_mut(&mut look.names);
+        match value {
+            Some(value) => names.insert(name.to_string(), value.to_string()),
+            None => names.remove(name),
+        };
     }
     // Letters that are all as wide are smaller, where only their kind is named and nobody
     // has said how large they are.
@@ -2793,11 +2800,18 @@ fn set(
         }
         "gap" | "grid-gap" => {
             let words = split_top(value, ' ');
-            let row = words.first().and_then(|w| len(w));
-            let column = words.last().and_then(|w| len(w));
+            let is_said = [words.first(), words.last()].map(|w| w.is_some_and(|w| *w != "normal"));
+            let part = |w: &&str| {
+                if *w == "normal" {
+                    Some(Len::ZERO)
+                } else {
+                    len(w)
+                }
+            };
+            let (row, column) = (words.first().and_then(part), words.last().and_then(part));
             if let (Some(row), Some(column)) = (row, column) {
                 look.gap = [row, column];
-                look.gapped = value != "normal";
+                look.gapped = is_said;
             }
         }
         // The room between the cells of a table. Lines that are one lie on each other.
@@ -2808,10 +2822,13 @@ fn set(
             look.gap[0] = part(1).unwrap_or(look.gap[1].clone());
         }
         "border-collapse" => look.joins = value == "collapse",
-        "row-gap" | "grid-row-gap" => look.gap[0] = len(value).unwrap_or(Len::ZERO),
+        "row-gap" | "grid-row-gap" => {
+            look.gap[0] = len(value).unwrap_or(Len::ZERO);
+            look.gapped[0] = value != "normal";
+        }
         "column-gap" | "grid-column-gap" => {
             look.gap[1] = len(value).unwrap_or(Len::ZERO);
-            look.gapped = value != "normal";
+            look.gapped[1] = value != "normal";
         }
         "columns" | "-webkit-columns" => {
             let words = || split_top(value, ' ').into_iter();

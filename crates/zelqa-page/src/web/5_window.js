@@ -232,6 +232,11 @@
       if (name === 'white-space') { const a = read('white-space-collapse'), b = read('text-wrap-mode'); return { 'collapse wrap': 'normal', 'collapse nowrap': 'nowrap', 'preserve nowrap': 'pre', 'preserve wrap': 'pre-wrap', 'preserve-breaks wrap': 'pre-line' }[a + ' ' + b] || a + ' ' + b; }
       if (name === 'transform-origin' || name === 'perspective-origin') { const p = N.place(el) || [0, 0, 0, 0]; return ask(name) || px(p[2] / 2) + ' ' + px(p[3] / 2); }
       if (name === 'width' || name === 'height') return size(name);
+      const sized = /^grid-template-(columns|rows)$/.exec(name);
+      if (sized && !part && el.isConnected && /grid$/.test(ask('display')) && N.place(el)) {
+        const own = N.tracks(el, sized[1] === 'rows');
+        return !own ? 'none' : ask(name).startsWith('subgrid') ? 'subgrid []' + ' []'.repeat(own.split(' ').length) : own;
+      }
       if (measuredNames.test(name)) return edge(name);
       return ask(name) ?? '';
     };

@@ -60,6 +60,8 @@ pub struct Stands {
     pub inside: Vec<(u32, (i32, i32))>,
     /// How large what is turned is by itself.
     pub sizes: Vec<(u32, (i32, i32))>,
+    /// What the tracks of each grid came to.
+    pub tracks: Vec<zelqa_browser::layout::Tracks>,
     /// How far what is scrolled by itself has gone.
     pub rolled: Vec<(u32, (i32, i32))>,
 }
@@ -141,6 +143,7 @@ pub struct Page {
     pub rolled: BTreeMap<Id, [(i32, i32); 2]>,
     /// How large those are by themselves that are turned or made larger.
     pub sizes: BTreeMap<Id, (i32, i32)>,
+    pub tracks: BTreeMap<Id, Rc<[Vec<i32>; 2]>>,
     /// How large all is that is in those that cut off some of it: as the page was laid out
     /// last, and as it was for a script that asked.
     pub inside: BTreeMap<Id, (i32, i32)>,
@@ -237,6 +240,7 @@ impl Page {
             places: BTreeMap::new(),
             rolled: BTreeMap::new(),
             sizes: BTreeMap::new(),
+            tracks: BTreeMap::new(),
             inside: BTreeMap::new(),
             full_inside: BTreeMap::new(),
             window: (1280.0, 720.0),

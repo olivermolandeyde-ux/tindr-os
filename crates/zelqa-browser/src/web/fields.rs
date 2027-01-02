@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use super::dom::Dom;
+use super::sheet::Boxes;
 use crate::html::{Element, windows_1252};
 
 /// The longest text a field takes, and the most that is sent, in bytes.
@@ -114,6 +115,55 @@ pub struct Fields {
     pub target: String,
     /// What moves by itself on the page, which goes on from one layout to the next.
     pub moves: Rc<super::moves::Moves>,
+    /// What of the page is known from when it was laid out last.
+    pub known: Rc<RefCell<Known>>,
+}
+
+/// How wide the boxes are that rules ask about, with their names, and the fields that are
+/// written in, by the numbers of their elements.
+#[derive(Debug, Default)]
+pub struct Known {
+    boxes: BTreeMap<u32, (f32, Rc<str>)>,
+    widths: BTreeMap<u32, i32>,
+}
+
+/// What is known changes nothing of how the page comes out, only how soon.
+impl PartialEq for Known {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Known {}
+
+impl Known {
+    /// The same by where they stand on the page now.
+    pub fn on(&self, dom: &Dom<'_>) -> (Boxes, BTreeMap<usize, i32>) {
+        let (mut boxes, mut widths) = (BTreeMap::new(), BTreeMap::new());
+        if !self.boxes.is_empty() || !self.widths.is_empty() {
+            for (at, place) in dom.nodes.iter().enumerate() {
+                let key = &place.el.key;
+                boxes.extend(self.boxes.get(key).map(|known| (at, known.clone())));
+                widths.extend(self.widths.get(key).map(|known| (at, *known)));
+            }
+        }
+        (boxes, widths)
+    }
+
+    /// An element of a page without scripts has no number, and is not remembered.
+    pub fn of(dom: &Dom<'_>, boxes: Option<&Boxes>, widths: &BTreeMap<usize, i32>) -> Self {
+        let key = |at: &usize| Some(dom.nodes[*at].el.key).filter(|key| *key != 0);
+        let boxes = boxes.into_iter().flatten();
+        Known {
+            boxes: boxes
+                .filter_map(|(at, known)| Some((key(at)?, known.clone())))
+                .collect(),
+            widths: widths
+                .iter()
+                .filter_map(|(at, known)| Some((key(at)?, *known)))
+                .collect(),
+        }
+    }
 }
 
 /// Where a form goes when it is submitted.

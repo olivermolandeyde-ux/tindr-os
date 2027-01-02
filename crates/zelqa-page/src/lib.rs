@@ -244,6 +244,7 @@ impl Scripts {
         page.fulls = 0;
         page.look = true;
         page.wake = 0.0;
+        page.tracks = all.tracks.into_iter().collect();
         page.sizes = all.sizes.into_iter().collect();
         page.inside = all.inside.into_iter().collect();
         page.full_at = 0;

@@ -8217,6 +8217,30 @@ fn scripts_of_a_page_make_it_fetch_and_answer_a_press() {
 }
 
 #[test]
+fn scripts_are_told_what_the_tracks_of_a_grid_came_to() {
+    let page = "<style>body { margin: 0 } div { display: grid } b { height: 20px }</style>\
+                <div id=a style='width: 500px; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr))'><b></b><b></b><b></b><b></b><b></b></div>\
+                <div id=e style='width: 300px; grid-template-columns: 50px 50px'><div id=f style='grid-column: span 2; grid-template-columns: subgrid'><b></b></div></div>\
+                <div id=g style='display: none; grid-template-columns: 1fr 2fr'></div><p></p>\
+                <script>const is = id => { const c = getComputedStyle(document.getElementById(id)); return c.gridTemplateColumns + ' / ' + c.gridTemplateRows; };\
+                const said = [is('a'), is('f'), is('g')]; document.getElementById('a').style.width = '250px'; said.push(is('a'));\
+                document.querySelector('p').textContent = said.join('; ');</script>";
+    let mut b = nett();
+    let file = (200, page.to_string());
+    b.machine
+        .0
+        .borrow_mut()
+        .pages
+        .insert("https://s.no/spor".into(), file);
+    visit(&mut b, "s.no/spor");
+    waited(&mut b, 200);
+    let said = page_text(&b);
+    let want = "117.5px 117.5px 117.5px 117.5px / 20px 20px; subgrid [] [] [] / 20px; \
+                1fr 2fr / none; 120px 120px / 20px 20px 20px";
+    assert!(said.contains(want), "{said}");
+}
+
+#[test]
 fn scripts_are_told_how_things_look_and_how_large_they_are() {
     let page = "<style>body { margin: 0 } b { color: rgb(1, 2, 3) } i { padding: 0 3px }\
                 .s { position: relative; margin: 10px; border: 2px solid; width: 50%; height: 40px }\

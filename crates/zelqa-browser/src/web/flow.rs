@@ -4,6 +4,7 @@
 //! itself, in places counted from its own corner, so that it can be moved afterwards.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::string::ToString;
@@ -466,6 +467,8 @@ pub struct Flow {
     /// What is laid out now is to be cut into columns.
     pub(super) in_columns: bool,
     pub(super) told: Vec<(usize, usize, i32)>,
+    /// What the tracks of each grid came to, by its element.
+    pub(super) tracks: BTreeMap<usize, Rc<[Vec<i32>; 2]>>,
     /// How high the inside of the next box may be, if it is not known how high it is.
     limit: Option<i32>,
 }
@@ -505,6 +508,7 @@ impl Flow {
             nested: 0,
             in_columns: false,
             told: Vec::new(),
+            tracks: BTreeMap::new(),
             limit: None,
         }
     }

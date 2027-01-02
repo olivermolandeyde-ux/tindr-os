@@ -164,6 +164,16 @@ const ALL: &[(&str, u32, Native)] = &[
             None => Value::Null,
         })
     }),
+    ("tracks", 2, |vm, a| {
+        // What the columns of a grid came to, or its rows. It has been laid out already.
+        let id = node_of(vm, a, 0);
+        let down = usize::from(vm.truthy(&vm.arg(a, 1)));
+        let own = page(vm).tracks.get(&id).cloned();
+        Ok(match own.filter(|t| !t[down].is_empty()) {
+            Some(own) => vm.text(&zelqa_browser::web::style::came_to(&own[down])),
+            None => Value::Null,
+        })
+    }),
     ("inside", 1, |vm, a| {
         let id = node_of(vm, a, 0);
         Ok(match nodes::inside_of(vm, id) {
