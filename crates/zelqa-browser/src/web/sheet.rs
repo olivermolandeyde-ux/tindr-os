@@ -4,7 +4,7 @@
 //! of the sheet counts. Values are kept as text; [`super::look`] reads them.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -171,14 +171,52 @@ type Query = Vec<(bool, Vec<Asked>)>;
 
 #[derive(Debug, Clone)]
 struct Rule {
-    selectors: Vec<(Selector, Weight)>,
+    selectors: Rc<[(Selector, Weight)]>,
     /// For each selector, the names that must be found around the element.
-    needs: Vec<Marks>,
-    decls: Vec<Decl>,
+    needs: Rc<[Marks]>,
+    decls: Rc<[Decl]>,
     media: Vec<u16>,
     layer: u16,
     /// Which shadows it counts in.
     group: u16,
+}
+
+/// Sheets that have been read, each by itself: a page that puts in one more has not all of
+/// them read anew.
+#[derive(Debug, Default)]
+pub struct Shelf {
+    /// By what they say and where they are from, with which round they were last asked for in.
+    read: BTreeMap<(Rc<str>, String), (u32, Rc<Sheets>)>,
+    round: u32,
+}
+
+impl Shelf {
+    /// All of these together, in this order: each with its address and what casts the
+    /// shadows it stands in.
+    pub fn together<'a>(
+        &mut self,
+        all: impl Iterator<Item = (&'a Rc<str>, &'a str, &'a [u32])>,
+    ) -> Sheets {
+        self.round += 1;
+        let mut sheets = Sheets::default();
+        for (text, from, hosts) in all {
+            let held = self.read.entry((text.clone(), from.to_string()));
+            let held = held.or_insert_with(|| {
+                let mut one = Sheets::default();
+                one.add_from(text, from);
+                one.answers = Default::default();
+                (0, Rc::new(one))
+            });
+            held.0 = self.round;
+            sheets.join(&held.1, hosts);
+        }
+        // What nobody has asked for in a while goes.
+        if self.read.len() > 64 {
+            let round = self.round;
+            self.read.retain(|_, held| round - held.0 < 8);
+        }
+        sheets
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -194,6 +232,8 @@ pub struct Sheets {
     answers: super::grammar::Answers,
     /// The steps of what moves, by name.
     steps: BTreeMap<String, Rc<Vec<super::moves::Step>>>,
+    /// Those of them that were named the older way, which count less.
+    older: BTreeSet<String>,
     rules: Vec<Rule>,
     queries: Vec<Query>,
     /// Those that ask how wide a box is and not the window, and what its name is.
@@ -202,9 +242,9 @@ pub struct Sheets {
     measured: bool,
     layers: Vec<String>,
     /// Rules by what their last part must have, so that few are tried for each element.
-    by_id: BTreeMap<String, Vec<(u32, u16)>>,
-    by_class: BTreeMap<String, Vec<(u32, u16)>>,
-    by_tag: BTreeMap<String, Vec<(u32, u16)>>,
+    by_id: BTreeMap<Rc<str>, Vec<(u32, u16)>>,
+    by_class: BTreeMap<Rc<str>, Vec<(u32, u16)>>,
+    by_tag: BTreeMap<Rc<str>, Vec<(u32, u16)>>,
     other: Vec<(u32, u16)>,
     /// Those that speak of what casts the shadow, of what is put in it, and of its parts.
     of_hosts: Vec<(u32, u16)>,
@@ -216,7 +256,7 @@ pub struct Sheets {
     groups: u16,
     by_host: BTreeMap<u32, Vec<u16>>,
     /// What else is asked of an element where it is asked whether the pointer is over it.
-    hovering: Vec<Vec<Simple>>,
+    hovering: Vec<Rc<[Simple]>>,
 }
 
 /// What `@property` says of a name.
@@ -343,6 +383,87 @@ impl Sheets {
         self.group = 0;
     }
 
+    /// Puts a sheet that has been read by itself after those that are here, as if its text
+    /// had been read now: in the shadows of `hosts`, if there are any.
+    pub fn join(&mut self, one: &Self, hosts: &[u32]) {
+        if !hosts.is_empty() {
+            if self.groups == u16::MAX {
+                return;
+            }
+            self.groups += 1;
+            for host in hosts {
+                self.by_host.entry(*host).or_default().push(self.groups);
+            }
+        }
+        let group = if hosts.is_empty() { 0 } else { self.groups };
+        let room = 400 - self.faces.len().min(400);
+        self.faces.extend(one.faces.iter().take(room).cloned());
+        if !one.registered.is_empty() {
+            let names = Rc::make_mut(&mut self.registered);
+            for (name, known) in one.registered.iter() {
+                names.insert(name.clone(), known.clone());
+            }
+        }
+        for (name, steps) in &one.steps {
+            let older = one.older.contains(name);
+            if older && self.steps.contains_key(name) || self.steps.len() >= 2000 {
+                continue;
+            }
+            match older {
+                true => self.older.insert(name.clone()),
+                false => self.older.remove(name),
+            };
+            self.steps.insert(name.clone(), steps.clone());
+        }
+        let layers: Vec<u16> = one.layers.iter().map(|name| self.layer(name)).collect();
+        let (queries, rules) = (self.queries.len(), self.rules.len());
+        if queries + one.queries.len() > usize::from(u16::MAX)
+            || rules + one.rules.len() > MOST_RULES
+        {
+            return;
+        }
+        self.queries.extend(one.queries.iter().cloned());
+        let boxed = one.boxed.iter();
+        self.boxed
+            .extend(boxed.map(|(at, name)| (at + queries as u16, name.clone())));
+        self.measured |= one.measured;
+        self.rules.extend(one.rules.iter().map(|r| {
+            Rule {
+                media: r.media.iter().map(|m| m + queries as u16).collect(),
+                layer: layers
+                    .get(usize::from(r.layer))
+                    .copied()
+                    .unwrap_or(NO_LAYER),
+                group,
+                ..r.clone()
+            }
+        }));
+        let moved = |list: &[(u32, u16)], to: &mut Vec<(u32, u16)>| {
+            to.extend(list.iter().map(|e| (e.0 + rules as u32, e.1)));
+        };
+        for (from, to) in [
+            (&one.by_id, &mut self.by_id),
+            (&one.by_class, &mut self.by_class),
+            (&one.by_tag, &mut self.by_tag),
+        ] {
+            for (name, list) in from {
+                match to.get_mut(name) {
+                    Some(to) => moved(list, to),
+                    None => moved(list, to.entry(name.clone()).or_default()),
+                }
+            }
+        }
+        for (from, to) in [
+            (&one.other, &mut self.other),
+            (&one.of_hosts, &mut self.of_hosts),
+            (&one.of_slotted, &mut self.of_slotted),
+            (&one.of_parts, &mut self.of_parts),
+        ] {
+            moved(from, to);
+        }
+        self.hovering.extend(one.hovering.iter().cloned());
+    }
+
     fn block(&mut self, text: &str, place: &Place, depth: usize, imports: &mut Vec<String>) {
         if depth > DEEPEST {
             return;
@@ -463,6 +584,11 @@ impl Sheets {
                     left = after;
                     all.extend(body.map(|b| (head.trim().to_string(), declarations(b))));
                 }
+                if kind.starts_with('-') {
+                    self.older.insert(name.clone());
+                } else {
+                    self.older.remove(&name);
+                }
                 self.steps.insert(name, Rc::new(super::moves::steps(all)));
             }
             return;
@@ -538,8 +664,8 @@ impl Sheets {
                 if own.iter().any(asks_of_pointer) && self.hovering.len() < 20_000 {
                     let rest = own.iter().filter(|s| !asks_of_pointer(s)).cloned();
                     let rest: Vec<Simple> = rest.collect();
-                    if !self.hovering.contains(&rest) {
-                        self.hovering.push(rest);
+                    if !self.hovering.iter().any(|h| **h == *rest) {
+                        self.hovering.push(rest.into());
                     }
                 }
             }
@@ -576,17 +702,29 @@ impl Sheets {
                 _ => None,
             });
             match (id, class, tag) {
-                (Some(id), ..) => self.by_id.entry(id.clone()).or_default().push(entry),
-                (_, Some(c), _) => self.by_class.entry(c.clone()).or_default().push(entry),
-                (.., Some(tag)) => self.by_tag.entry(tag.clone()).or_default().push(entry),
+                (Some(id), ..) => self
+                    .by_id
+                    .entry(id.as_str().into())
+                    .or_default()
+                    .push(entry),
+                (_, Some(c), _) => self
+                    .by_class
+                    .entry(c.as_str().into())
+                    .or_default()
+                    .push(entry),
+                (.., Some(tag)) => self
+                    .by_tag
+                    .entry(tag.as_str().into())
+                    .or_default()
+                    .push(entry),
                 _ => self.other.push(entry),
             }
         }
         let needs = selectors.iter().map(|s| needed(&s.0)).collect();
         self.rules.push(Rule {
             needs,
-            selectors,
-            decls,
+            selectors: selectors.into(),
+            decls: decls.into(),
             media: place.media.clone(),
             layer: place.layer,
             group: self.group,
@@ -628,7 +766,7 @@ impl Sheets {
     /// Whether anything may look otherwise when the pointer goes on to element `at`, or
     /// leaves it.
     pub fn minds_pointer(&self, dom: &Dom<'_>, at: usize) -> bool {
-        let fits = |all: &Vec<Simple>| all.iter().all(|s| simply(s, dom, at, &mut 0));
+        let fits = |all: &Rc<[Simple]>| all.iter().all(|s| simply(s, dom, at, &mut 0));
         // What casts a shadow may be spoken of from in there.
         dom.now.set(at + 1);
         let minds = self.hovering.iter().any(fits);
@@ -638,7 +776,7 @@ impl Sheets {
 
     /// Whether any rule speaks of this part of elements.
     pub fn speaks_of(&self, part: Beside) -> bool {
-        let mut all = self.rules.iter().flat_map(|r| &r.selectors);
+        let mut all = self.rules.iter().flat_map(|r| r.selectors.iter());
         all.any(|(s, _)| s.beside == Some(part))
     }
 
@@ -712,7 +850,7 @@ impl Sheets {
         for class in el.attr("class").unwrap_or("").split_ascii_whitespace() {
             look(list(self.by_class.get(class)), mine, OWN);
         }
-        look(list(self.by_tag.get(&el.tag)), mine, OWN);
+        look(list(self.by_tag.get(el.tag.as_str())), mine, OWN);
         look(&self.other, mine, OWN);
         if dom.shaded && !self.own {
             let window = |m: u16| self.holds(m, dom, at, beside.is_some(), holding);
@@ -787,7 +925,7 @@ impl Sheets {
         // The same rule by its lighter selectors is only said again.
         found
             .iter()
-            .map(|f| self.rules[f.3 as usize].decls.as_slice())
+            .map(|f| self.rules[f.3 as usize].decls.as_ref())
             .collect()
     }
 }

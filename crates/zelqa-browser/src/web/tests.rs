@@ -5540,3 +5540,61 @@ fn the_line_under_a_link_goes_on_between_what_is_in_it() {
     });
     assert_eq!(spaces.collect::<Vec<_>>(), [true, false]);
 }
+
+#[test]
+fn sheets_read_by_themselves_come_to_the_same_as_all_read_at_once() {
+    use crate::web::sheet::Shelf;
+    let all: [(&str, &str); 6] = [
+        (
+            "@layer low, high; @layer high { p { color: #010000 } } .a { margin-left: 3px }",
+            "",
+        ),
+        (
+            "@layer low { p { color: #020000; padding-left: 5px } } @media (min-width: 900px) { p { padding-left: 50px } }",
+            "",
+        ),
+        (
+            "@media (min-width: 100px) { .a { padding-left: 7px } } @property --x { syntax: '*'; inherits: false; initial-value: 9px }",
+            "",
+        ),
+        (
+            "p { margin-right: var(--x) } #b.a { color: #030000 } @-webkit-keyframes k { to { left: 1px } }",
+            "",
+        ),
+        (
+            "@keyframes k { to { left: 2px } } p:hover i { color: red } .a { margin-left: 4px }",
+            "",
+        ),
+        (
+            "@container (min-width: 100px) { p { border-top: 2px solid #040000 } } body { container-type: inline-size }",
+            "",
+        ),
+    ];
+    let body = "<p class=a id=b>x</p><p>y</p><p class=a>z</p>";
+    let shown = |sheets: &Sheets| {
+        let html = format!("<!doctype html><html><body>{body}</body></html>");
+        let fonts = Rc::default();
+        let pictures = Pictures::default();
+        let root = parse_page(&html).root;
+        format!(
+            "{:?}",
+            show_with(&root, sheets, (&fonts, &pictures), 800, 600)
+                .layout
+                .paints
+        )
+    };
+    let mut shelf = Shelf::default();
+    let texts = all.map(|(text, from)| (Rc::<str>::from(text), from));
+    // Ever more of them, as scripts put them in, and then in another order.
+    let mut orders: Vec<Vec<usize>> = (1..=all.len()).map(|n| (0..n).collect()).collect();
+    orders.push(vec![3, 5, 0, 1, 4, 2]);
+    for order in orders {
+        let mut whole = Sheets::default();
+        for &n in &order {
+            whole.add_from(all[n].0, all[n].1);
+        }
+        let parts = order.iter().map(|&n| (&texts[n].0, texts[n].1, &[][..]));
+        let joined = shelf.together(parts);
+        assert_eq!(shown(&joined), shown(&whole), "{order:?}");
+    }
+}

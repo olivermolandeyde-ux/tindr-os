@@ -130,6 +130,11 @@ opt-level = 3
 
 [profile.release.package.zelqa-woff]
 opt-level = 3
+# How a page is laid out, which scripts ask for over and over.
+[profile.release.package.zelqa-browser]
+opt-level = 3
+[profile.release.package.zelqa-page]
+opt-level = 3
 # Scripts of a page: every step goes through one loop.
 [profile.release.package.zelqa-js]
 opt-level = 3

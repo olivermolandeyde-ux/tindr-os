@@ -3464,3 +3464,7 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
 - Full QEMU-prøve av ba2744a på ARM: 135 av 135.
 - Nett sier nå til nettsidene hvilket språk leseren vil ha (`Accept-Language`, norsk først). YouTube, React, MDN
   og Vue er holdt opp mot Chromium på nytt: YouTube ser lik ut, med norsk tekst, ikoner og meny.
+- **Fart:** hvert stilark leses nå én gang, og arkene settes sammen etterpå. Før ble alle lest på nytt hver gang et
+  skript la til én stil. YouTube bruker 18 % mindre tid, og lengste hakk gikk fra 3,3 til 2,5 s. Ny prøve viser at
+  sammensatte ark gir samme side som alle lest i ett. Nettlesermotoren bygges nå for fart, ikke størrelse.
+- En tom ramme kan ledes til en side gjennom vinduet sitt (React-siden feilet på det).

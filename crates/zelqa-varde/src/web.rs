@@ -20,7 +20,7 @@ use zelqa_browser::web::letters::{Fonts, Name, SYSTEM};
 use zelqa_browser::web::moves::Moves;
 use zelqa_browser::web::out::{Shown, show_filled};
 use zelqa_browser::web::pictures::{self, FROM, Pictures, Pix, source};
-use zelqa_browser::web::sheet::{Beside, HOST, SHADE, Sheets};
+use zelqa_browser::web::sheet::{Beside, HOST, SHADE, Sheets, Shelf};
 use zelqa_browser::web::style::{Styled, Which, looked_at, styled};
 use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
 use zelqa_gfx::TextFace;
@@ -110,6 +110,7 @@ struct Measured {
     base: String,
     /// The sheets of the page as it was last asked about, and what they were made of.
     fresh: RefCell<(Vec<Said>, Rc<Sheets>)>,
+    shelf: Rc<RefCell<Shelf>>,
     fonts: Rc<Fonts>,
     size: (i32, i32),
     /// How far what is scrolled by itself has gone, by its element.
@@ -161,25 +162,19 @@ impl Measured {
             a.address == b.address && a.hosts == b.hosts && a.text == b.text
         };
         if new.len() != fresh.0.len() || !new.iter().zip(&fresh.0).all(same) {
-            let sheets = sheets_of(self.said[self.named..].iter().chain(&new));
+            let all = self.said[self.named..].iter().chain(&new);
+            let sheets = sheets_of(&mut self.shelf.borrow_mut(), all);
             *fresh = (new, Rc::new(sheets));
         }
     }
 }
 
 /// All of the sheets that have come, in this order.
-fn sheets_of<'a>(all: impl Iterator<Item = &'a Said>) -> Sheets {
-    let mut sheets = Sheets::default();
-    for one in all {
-        if let Some(text) = &one.text {
-            let from = one.address.as_deref().unwrap_or("");
-            match &one.hosts[..] {
-                [] => drop(sheets.add_from(text, from)),
-                hosts => sheets.add_in(text, from, hosts),
-            }
-        }
-    }
-    sheets
+fn sheets_of<'a>(shelf: &mut Shelf, all: impl Iterator<Item = &'a Said>) -> Sheets {
+    shelf.together(all.filter_map(|one| {
+        let from = one.address.as_deref().unwrap_or("");
+        Some((one.text.as_ref()?, from, &one.hosts[..]))
+    }))
 }
 
 impl zelqa_page::Measure for Measured {
@@ -289,6 +284,8 @@ pub struct Page {
     named: Cell<usize>,
     last_id: Cell<usize>,
     sheets: RefCell<Option<Rc<Sheets>>>,
+    /// The sheets by themselves, as they have been read.
+    shelf: Rc<RefCell<Shelf>>,
     /// The letters it brings along, as far as they have come.
     fonts: Rc<Fonts>,
     /// Its pictures, likewise.
@@ -420,6 +417,7 @@ impl Page {
             last_id: Cell::new(said.len()),
             said: RefCell::new(said),
             sheets: RefCell::new(None),
+            shelf: Rc::default(),
             fonts: Rc::default(),
             pictures: Pictures::default(),
             fields: RefCell::new(Fields::aimed_at(
@@ -651,6 +649,7 @@ impl Page {
                 self.said.borrow()[..self.named.get()].to_vec(),
                 self.sheets(),
             )),
+            shelf: self.shelf.clone(),
             fonts: self.fonts.clone(),
             moves: self.fields.borrow().moves.clone(),
             size: (self.wide.get(), self.view.get()),
@@ -1267,7 +1266,8 @@ impl Page {
             let said = self.said.borrow();
             let named = self.named.get();
             // Those that other sheets named come before all that names them.
-            Rc::new(sheets_of(said[named..].iter().chain(&said[..named])))
+            let all = said[named..].iter().chain(&said[..named]);
+            Rc::new(sheets_of(&mut self.shelf.borrow_mut(), all))
         });
         made.clone()
     }
