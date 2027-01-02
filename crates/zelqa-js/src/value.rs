@@ -28,7 +28,7 @@ pub enum Value {
     Num(f64),
     Str(Text),
     Sym(u32),
-    Big(Rc<i128>),
+    Big(Rc<super::big::Big>),
     Obj(Id),
     /// A box that a variable is in, and the two functions of a property that has them.
     /// Scripts never see these either.
@@ -363,7 +363,7 @@ pub enum Kind {
     Num(f64),
     Text(Text),
     Sym(u32),
-    Big(Rc<i128>),
+    Big(Rc<super::big::Big>),
     Date(f64),
     Regex(Rc<Program>),
     Map(Box<Entries>),

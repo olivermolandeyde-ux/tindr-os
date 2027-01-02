@@ -501,7 +501,7 @@ impl Compiler<'_> {
         self.links.is_some() && self.states.len() == 1 && self.states[0].scopes.len() == 1
     }
 
-    fn look_in(&mut self, state: usize, name: Name) -> Option<Var> {
+    fn look_in(&self, state: usize, name: Name) -> Option<Var> {
         let scopes = &self.states[state].scopes;
         let find = |s: &Scope| s.vars.iter().rev().find(|v| v.name == name).copied();
         scopes.iter().rev().find_map(find)
@@ -611,10 +611,20 @@ impl Compiler<'_> {
         self.past(found);
     }
 
+    /// Whether it is the name of a function in itself.
+    fn is_deaf(&self, name: Name) -> bool {
+        let mut all = (0..self.states.len()).rev();
+        all.find_map(|at| self.look_in(at, name))
+            .is_some_and(|v| v.deaf)
+    }
+
     fn store_own(&mut self, name: Name) {
         let strict = self.s().code.strict;
         let op = match self.find(name) {
-            Found::Local(v) if v.deaf => Op::Pop,
+            Found::Local(_) | Found::Up(..) if self.is_deaf(name) => match strict {
+                true => Op::ThrowConst(name),
+                false => Op::Pop,
+            },
             Found::Local(v) if v.constant && (v.ready || v.boxed) => Op::ThrowConst(name),
             Found::Local(v) if v.boxed => Op::StBox(v.slot),
             Found::Local(v) if !v.ready => Op::ThrowEarly(name),
@@ -2068,7 +2078,7 @@ impl Compiler<'_> {
             Expr::Chain(e) => {
                 self.s().chains.push(Vec::new());
                 self.expr(e)?;
-                self.end_chain(Op::Undef);
+                self.end_chain(&[Op::Undef]);
             }
             Expr::Seq(all) => {
                 if let Some((last, first)) = all.split_last() {
@@ -2138,12 +2148,14 @@ impl Compiler<'_> {
         }
     }
 
-    fn end_chain(&mut self, or: Op) {
+    fn end_chain(&mut self, or: &[Op]) {
         let ends = self.s().chains.pop().unwrap_or_default();
         let past = self.emit(Op::Jump(0));
         let here = self.here();
         self.lead_all(ends, here);
-        self.emit(or);
+        for op in or {
+            self.emit(*op);
+        }
         self.lead_here(past);
     }
 
@@ -2176,8 +2188,20 @@ impl Compiler<'_> {
                 self.expr(f)?;
                 self.this();
             }
-            Expr::Paren(inner) if matches!(**inner, Expr::Dot(..) | Expr::At(..)) => {
+            Expr::Paren(inner)
+                if matches!(**inner, Expr::Dot(..) | Expr::At(..) | Expr::Private(..)) =>
+            {
                 return self.callee(inner);
+            }
+            // `(a?.b)()`: what it is asked of is kept, and where there is none of it the
+            // function that is called is nothing, on nothing.
+            Expr::Paren(inner) if matches!(**inner, Expr::Chain(_)) => {
+                let Expr::Chain(e) = &**inner else {
+                    return Ok(());
+                };
+                self.s().chains.push(Vec::new());
+                self.callee(e)?;
+                self.end_chain(&[Op::Undef, Op::Undef]);
             }
             Expr::Name(name, at) if !self.withs.is_empty() => {
                 let found = self.ask_withs(*name, Op::WithCall(*name));
@@ -2356,7 +2380,7 @@ impl Compiler<'_> {
             Expr::Chain(e) => {
                 self.s().chains.push(Vec::new());
                 self.delete(e)?;
-                self.end_chain(Op::True);
+                self.end_chain(&[Op::True]);
             }
             Expr::Name(name, _) if matches!(self.find(*name), Found::Global) => {
                 self.emit(Op::LdGlobal(n::global_this));

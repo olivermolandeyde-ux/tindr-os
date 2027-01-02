@@ -11,6 +11,7 @@ extern crate alloc;
 
 mod ast;
 mod base;
+mod big;
 mod code;
 mod compile;
 mod lex;
@@ -35,6 +36,7 @@ mod value;
 mod vm;
 
 pub use base::{gather, inspect, items, maker, tag};
+pub use big::Big;
 pub use module::Wanted;
 pub use names::{Name, n};
 pub use text::Text;

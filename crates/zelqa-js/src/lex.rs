@@ -495,7 +495,9 @@ impl<'s> Lexer<'s> {
                             meant.extend(units);
                         }
                     } else {
+                        // What stands after it is read as it is written.
                         meant = None;
+                        self.at = from + 2;
                     }
                     let raw = self.src[from..self.at].replace("\r\n", "\n");
                     written.extend(raw.replace('\r', "\n").encode_utf16());

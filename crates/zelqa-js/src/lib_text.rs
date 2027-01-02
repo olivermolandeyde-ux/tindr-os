@@ -7,6 +7,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::base::{maker, show, tag};
+use super::big::Big;
 use super::lib_list::iter;
 use super::names::n;
 use super::number;
@@ -695,7 +696,7 @@ fn num(vm: &mut Vm, a: Args) -> Res {
     let v = match (a.len, vm.arg(a, 0)) {
         (0, _) => 0.0,
         (_, v) => match vm.to_numeric(&v)? {
-            Value::Big(b) => *b as f64,
+            Value::Big(b) => b.near(),
             Value::Num(v) => v,
             _ => f64::NAN,
         },
@@ -810,7 +811,29 @@ fn set_up_numbers(vm: &mut Vm) {
     });
 }
 
-fn this_big(vm: &mut Vm, a: Args) -> Res<Rc<i128>> {
+impl Vm {
+    /// What is asked of a value where only a whole number of any length will do.
+    pub fn to_big(&mut self, v: &Value) -> Res<Rc<Big>> {
+        let v = self.to_prim(v, "number")?;
+        match &v {
+            Value::Big(b) => Ok(b.clone()),
+            Value::Bool(b) => Ok(Rc::new(Big::from(i32::from(*b)))),
+            Value::Str(text) => {
+                let text = text.read();
+                match number::big_from(&text) {
+                    Some(b) => Ok(b),
+                    None => self.fail(Err::Syntax, &format!("Cannot convert {text} to a BigInt")),
+                }
+            }
+            _ => {
+                let v = show(self, &v);
+                self.type_error(&format!("Cannot convert {v} to a BigInt"))
+            }
+        }
+    }
+}
+
+fn this_big(vm: &mut Vm, a: Args) -> Res<Rc<Big>> {
     match vm.this(a) {
         Value::Big(b) => return Ok(b),
         Value::Obj(id) => {
@@ -832,27 +855,18 @@ fn set_up_bigs(vm: &mut Vm) {
         |vm, a| {
             let v = vm.arg(a, 0);
             let v = vm.to_prim(&v, "number")?;
-            let big = match &v {
-                Value::Big(b) => Some(b.clone()),
-                Value::Bool(b) => Some(Rc::new(i128::from(*b))),
-                Value::Str(text) => match number::big_from(&text.read()) {
-                    Some(b) => Some(b),
-                    None => {
-                        let text = text.read();
-                        return vm.fail(Err::Syntax, &format!("Cannot convert {text} to a BigInt"));
-                    }
-                },
-                Value::Num(v) => {
-                    (v.is_finite() && super::math::trunc(*v) == *v).then(|| Rc::new(*v as i128))
-                }
-                _ => return vm.type_error("Cannot convert value to a BigInt"),
+            let Value::Num(v) = v else {
+                return vm.to_big(&v).map(Value::Big);
             };
-            match big {
-                Some(b) => Ok(Value::Big(b)),
-                None => vm.fail(
-                    Err::Range,
-                    "The number cannot be converted to a BigInt because it is not an integer",
-                ),
+            match Big::whole(v) {
+                Some(b) => Ok(Value::Big(Rc::new(b))),
+                None => {
+                    let v = show(vm, &Value::Num(v));
+                    vm.fail(
+                        Err::Range,
+                        &format!("The number {v} cannot be converted to a BigInt because it is not an integer"),
+                    )
+                }
             }
         },
         proto,
@@ -863,19 +877,15 @@ fn set_up_bigs(vm: &mut Vm) {
         let b = this_big(vm, a)?;
         let base = match vm.arg(a, 0) {
             Value::Undef => 10,
-            v => vm.to_i32(&v)?.clamp(2, 36) as u128,
+            v => match vm.to_whole(&v)? {
+                base @ 2.0..=36.0 => base as u32,
+                _ => {
+                    let why = "toString() radix must be between 2 and 36";
+                    return vm.fail(Err::Range, why);
+                }
+            },
         };
-        let mut left = b.unsigned_abs();
-        let mut out: Vec<char> = Vec::new();
-        while left > 0 || out.is_empty() {
-            out.push(char::from_digit((left % base) as u32, base as u32).unwrap_or('0'));
-            left /= base;
-        }
-        if *b < 0 {
-            out.push('-');
-        }
-        let text: String = out.into_iter().rev().collect();
-        Ok(vm.text(&text))
+        Ok(vm.text(&b.written(base)))
     });
     vm.method(proto, "toLocaleString", 0, |vm, a| {
         let b = this_big(vm, a)?;
@@ -887,19 +897,22 @@ fn set_up_bigs(vm: &mut Vm) {
 
 fn wrap(vm: &mut Vm, a: Args, signed: bool) -> Res {
     let (bits, v) = (vm.arg(a, 0), vm.arg(a, 1));
-    let bits = vm.to_whole(&bits)?.clamp(0.0, 127.0) as u32;
-    let Value::Big(b) = v else {
-        return vm.type_error("Cannot convert value to a BigInt");
-    };
-    if bits == 0 {
-        return Ok(Value::Big(Rc::new(0)));
+    let bits = vm.to_whole(&bits)?;
+    if !(0.0..=9_007_199_254_740_991.0).contains(&bits) {
+        return vm.fail(
+            Err::Range,
+            "Invalid value: not (convertible to) a safe integer",
+        );
     }
-    let size = 1i128 << bits.min(126);
-    let mut v = b.rem_euclid(size);
-    if signed && v >= size / 2 {
-        v -= size;
+    let b = vm.to_big(&v)?;
+    let long = b.bits() as f64 + 1.0;
+    if bits > long && (signed || !b.is_below()) {
+        return Ok(Value::Big(b));
     }
-    Ok(Value::Big(Rc::new(v)))
+    if bits > super::big::MOST_BITS as f64 {
+        return vm.fail(Err::Range, "Maximum BigInt size exceeded");
+    }
+    Ok(Value::Big(Rc::new(b.lowest(bits as usize, signed))))
 }
 
 pub fn set_up(vm: &mut Vm) {

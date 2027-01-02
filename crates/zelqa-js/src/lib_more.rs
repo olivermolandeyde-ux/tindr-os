@@ -30,7 +30,7 @@ fn hash(v: &Value) -> u32 {
         Value::Obj(id) => mix(*id ^ 0x3c6e_f372),
         Value::Sym(s) => mix(*s ^ 0x1b56_c4e9),
         Value::Bool(b) => 7 + u32::from(*b),
-        Value::Big(b) => mix(**b as u32),
+        Value::Big(b) => mix(b.low64() as u32),
         Value::Null => 5,
         _ => 3,
     }
@@ -617,7 +617,8 @@ fn typed(vm: &mut Vm, a: Args, num: Num) -> Res {
     let made = match &of {
         Value::Obj(id) if matches!(vm.heap.obj(*id).kind, Kind::Buffer(_)) => {
             let (from, len) = (vm.arg(a, 1), vm.arg(a, 2));
-            let from = vm.to_length(&from)?;
+            const WRONG: &str = "Invalid typed array length or offset";
+            let from = to_index(vm, &from, WRONG)?;
             let size = match &vm.heap.obj(*id).kind {
                 Kind::Buffer(b) => b.len(),
                 _ => 0,
@@ -625,13 +626,13 @@ fn typed(vm: &mut Vm, a: Args, num: Num) -> Res {
             let whole = matches!(len, Value::Undef);
             let len = match whole {
                 true => size.saturating_sub(from) / num.size(),
-                false => vm.to_length(&len)?,
+                false => to_index(vm, &len, WRONG)?,
             };
             if !from.is_multiple_of(num.size())
-                || from + len * num.size() > size
+                || len.saturating_mul(num.size()).saturating_add(from) > size
                 || (whole && !(size - from).is_multiple_of(num.size()))
             {
-                return vm.fail(Err::Range, "Invalid typed array length or offset");
+                return vm.fail(Err::Range, WRONG);
             }
             let t = Typed {
                 buffer: *id,
@@ -640,6 +641,23 @@ fn typed(vm: &mut Vm, a: Args, num: Num) -> Res {
                 len,
             };
             vm.make(proto, Kind::Typed(t))
+        }
+        Value::Obj(id) if matches!(vm.heap.obj(*id).kind, Kind::Typed(_)) => {
+            let Kind::Typed(from) = vm.heap.obj(*id).kind else {
+                return Ok(of);
+            };
+            let big = |num| matches!(num, Num::I64 | Num::U64);
+            if big(from.num) != big(num) {
+                return vm
+                    .type_error("Cannot mix BigInt and other types, use explicit conversions");
+            }
+            let (id, t) = new_typed(vm, num, from.len)?;
+            if !copy_row(vm, from, t, 0) {
+                for (at, v) in row(vm, from).iter().enumerate() {
+                    vm.typed_set(t, at, v)?;
+                }
+            }
+            id
         }
         Value::Obj(_) => {
             let goes = vm.get_method(&of, Key::Sym(sym::ITERATOR))?.is_some();
@@ -675,6 +693,57 @@ fn this_typed(vm: &mut Vm, a: Args) -> Res<(Value, Typed)> {
     vm.type_error("this is not a typed array.")
 }
 
+/// What makes more of the same kind as `this`, when that is not what all others are made by.
+fn own_maker(vm: &mut Vm, this: &Value, t: Typed) -> Res<Option<Value>> {
+    let usual = vm.p.typed[t.num as usize];
+    if matches!(this, Value::Obj(id) if vm.heap.obj(*id).proto == usual) {
+        return Ok(None);
+    }
+    let by = vm.get_name(this, n::constructor)?;
+    if let Value::Undef = by {
+        return Ok(None);
+    }
+    let by = vm.get(&by, Key::Sym(sym::SPECIES))?;
+    if let Value::Undef | Value::Null = by {
+        return Ok(None);
+    }
+    match vm.is_maker(&by) {
+        true => Ok(Some(by)),
+        false => vm.type_error("object.constructor[Symbol.species] is not a constructor"),
+    }
+}
+
+/// A row of these, of the same kind as `this`.
+fn typed_like(vm: &mut Vm, this: &Value, t: Typed, all: &[Value]) -> Res {
+    let Some(by) = own_maker(vm, this, t)? else {
+        return typed_from(vm, t.num, all);
+    };
+    let made = vm.construct(&by, &[Value::Num(all.len() as f64)], &by)?;
+    let Value::Obj(id) = made else {
+        return Ok(made);
+    };
+    let Kind::Typed(to) = vm.heap.obj(id).kind else {
+        return vm.type_error("this is not a typed array.");
+    };
+    if to.len < all.len() {
+        return vm
+            .type_error("Derived TypedArray constructor created an array which was too small");
+    }
+    for (at, v) in all.iter().enumerate() {
+        vm.typed_set(to, at, v)?;
+    }
+    Ok(made)
+}
+
+/// Where something in a buffer begins: a whole number that is no less than nought.
+fn to_index(vm: &mut Vm, v: &Value, what: &str) -> Res<usize> {
+    let at = vm.to_whole(v)?;
+    if !(0.0..=9_007_199_254_740_991.0).contains(&at) {
+        return vm.fail(Err::Range, what);
+    }
+    Ok(at as usize)
+}
+
 fn row(vm: &Vm, t: Typed) -> Vec<Value> {
     (0..t.len).filter_map(|at| vm.typed_get(t, at)).collect()
 }
@@ -687,31 +756,40 @@ fn typed_from(vm: &mut Vm, num: Num, all: &[Value]) -> Res {
     Ok(Value::Obj(id))
 }
 
+/// Puts one row of numbers in another from `at` on, when they are of the same kind.
+fn copy_row(vm: &mut Vm, from: Typed, to: Typed, at: usize) -> bool {
+    if from.num != to.num {
+        return false;
+    }
+    let size = to.num.size();
+    let part = match &vm.heap.obj(from.buffer).kind {
+        Kind::Buffer(b) => b[from.from..from.from + from.len * size].to_vec(),
+        _ => Vec::new(),
+    };
+    if let Kind::Buffer(b) = &mut vm.heap.obj_mut(to.buffer).kind {
+        let start = to.from + at * size;
+        b[start..start + part.len()].copy_from_slice(&part);
+    }
+    true
+}
+
 fn typed_put(vm: &mut Vm, a: Args) -> Res {
     let (_, t) = this_typed(vm, a)?;
     let (of, at) = (vm.arg(a, 0), vm.arg(a, 1));
-    let at = vm.to_length(&at)?;
+    let at = to_index(vm, &at, "offset is out of bounds")?;
     if let Value::Obj(id) = of
         && let Kind::Typed(from) = vm.heap.obj(id).kind
         && from.num == t.num
     {
-        if from.len + at > t.len {
+        if from.len.saturating_add(at) > t.len {
             return vm.fail(Err::Range, "offset is out of bounds");
         }
-        let size = t.num.size();
-        let part = match &vm.heap.obj(from.buffer).kind {
-            Kind::Buffer(b) => b[from.from..from.from + from.len * size].to_vec(),
-            _ => Vec::new(),
-        };
-        if let Kind::Buffer(b) = &mut vm.heap.obj_mut(t.buffer).kind {
-            let to = t.from + at * size;
-            b[to..to + part.len()].copy_from_slice(&part);
-        }
+        copy_row(vm, from, t, at);
         return Ok(Value::Undef);
     }
     let of = Value::Obj(vm.to_obj(&of)?);
     let all = super::base::items(vm, &of)?;
-    if all.len() + at > t.len {
+    if all.len().saturating_add(at) > t.len {
         return vm.fail(Err::Range, "offset is out of bounds");
     }
     for (i, v) in all.iter().enumerate() {
@@ -728,24 +806,26 @@ fn view(vm: &mut Vm, a: Args) -> Res {
         return vm.type_error("First argument to DataView constructor must be an ArrayBuffer");
     };
     let size = b.len();
-    let from = vm.to_length(&from)?;
+    const OUTSIDE: &str = "Start offset is outside the bounds of the buffer";
+    if let Value::Undef = vm.new_target {
+        return vm.type_error("Constructor DataView requires 'new'");
+    }
+    let from = to_index(vm, &from, OUTSIDE)?;
     let len = match len {
         Value::Undef => size.saturating_sub(from),
-        v => vm.to_length(&v)?,
+        v => to_index(vm, &v, "Invalid DataView length")?,
     };
-    if from + len > size {
-        return vm.fail(
-            Err::Range,
-            "Start offset is outside the bounds of the buffer",
-        );
+    if from.saturating_add(len) > size {
+        return vm.fail(Err::Range, OUTSIDE);
     }
+    let proto = vm.new_proto(vm.p.view)?;
     let t = Typed {
         buffer: id,
         num: Num::U8,
         from,
         len,
     };
-    Ok(Value::Obj(vm.make(vm.p.view, Kind::View(t))))
+    Ok(Value::Obj(vm.make(proto, Kind::View(t))))
 }
 
 fn view_at(vm: &mut Vm, a: Args, num: Num, sets: bool) -> Res {
@@ -756,7 +836,8 @@ fn view_at(vm: &mut Vm, a: Args, num: Num, sets: bool) -> Res {
         return vm.type_error("not a DataView");
     };
     let at = vm.arg(a, 0);
-    let at = vm.to_length(&at)?;
+    const OUTSIDE: &str = "Offset is outside the bounds of the DataView";
+    let at = to_index(vm, &at, OUTSIDE)?;
     let size = num.size();
     let bytes = match sets {
         true => {
@@ -765,8 +846,8 @@ fn view_at(vm: &mut Vm, a: Args, num: Num, sets: bool) -> Res {
         }
         false => [0; 8],
     };
-    if at + size > t.len {
-        return vm.fail(Err::Range, "Offset is outside the bounds of the DataView");
+    if at.saturating_add(size) > t.len {
+        return vm.fail(Err::Range, OUTSIDE);
     }
     let little = vm.truthy(&vm.arg(a, if sets { 2 } else { 1 }));
     let Kind::Buffer(all) = &mut vm.heap.obj_mut(t.buffer).kind else {
@@ -861,6 +942,7 @@ fn set_up_rows(vm: &mut Vm) {
         "values",
         "copyWithin",
         "toString",
+        "toLocaleString",
     ] {
         let key = vm.key(name);
         if let Some(slot) = vm.heap.obj(vm.p.list).props.get(key) {
@@ -902,7 +984,7 @@ fn set_up_rows(vm: &mut Vm) {
     );
     vm.method(common, "set", 1, typed_put);
     vm.method(common, "subarray", 2, |vm, a| {
-        let (_, t) = this_typed(vm, a)?;
+        let (this, t) = this_typed(vm, a)?;
         let (from, to) = (vm.arg(a, 0), vm.arg(a, 1));
         let from = vm.to_place(&from, t.len, 0)?;
         let to = vm.to_place(&to, t.len, t.len)?.max(from);
@@ -911,21 +993,37 @@ fn set_up_rows(vm: &mut Vm) {
             len: to - from,
             ..t
         };
+        if let Some(by) = own_maker(vm, &this, t)? {
+            let told = [
+                Value::Obj(part.buffer),
+                Value::Num(part.from as f64),
+                Value::Num(part.len as f64),
+            ];
+            return vm.construct(&by, &told, &by);
+        }
         Ok(Value::Obj(
             vm.make(vm.p.typed[t.num as usize], Kind::Typed(part)),
         ))
     });
     vm.method(common, "slice", 2, |vm, a| {
-        let (_, t) = this_typed(vm, a)?;
+        let (this, t) = this_typed(vm, a)?;
         let (from, to) = (vm.arg(a, 0), vm.arg(a, 1));
         let from = vm.to_place(&from, t.len, 0)?;
         let to = vm.to_place(&to, t.len, t.len)?.max(from);
         let all = row(vm, t);
-        typed_from(vm, t.num, &all[from..to])
+        typed_like(vm, &this, t, &all[from..to])
     });
     vm.method(common, "map", 1, |vm, a| {
         let (this, t) = this_typed(vm, a)?;
         let (f, me) = (vm.arg(a, 0), vm.arg(a, 1));
+        if own_maker(vm, &this, t)?.is_some() {
+            let mut all = row(vm, t);
+            for (at, v) in all.iter_mut().enumerate() {
+                let given = [v.clone(), Value::Num(at as f64), this.clone()];
+                *v = vm.call(&f, &me, &given)?;
+            }
+            return typed_like(vm, &this, t, &all);
+        }
         let (id, to) = new_typed(vm, t.num, t.len)?;
         for (at, v) in row(vm, t).into_iter().enumerate() {
             let v = vm.call(&f, &me, &[v, Value::Num(at as f64), this.clone()])?;
@@ -943,21 +1041,53 @@ fn set_up_rows(vm: &mut Vm) {
                 all.push(v);
             }
         }
+        typed_like(vm, &this, t, &all)
+    });
+    fn in_order(vm: &mut Vm, t: Typed, f: &Value) -> Res<Vec<Value>> {
+        if !matches!(f, Value::Undef) && !vm.is_callable(f) {
+            return vm.type_error("The comparison function must be either a function or undefined");
+        }
+        let mut all = row(vm, t);
+        if !matches!(f, Value::Undef) {
+            return sorted(vm, all, f);
+        }
+        all.sort_by(|a, b| match (a, b) {
+            (Value::Num(a), Value::Num(b)) => a.total_cmp(b),
+            (Value::Big(a), Value::Big(b)) => a.cmp(b),
+            _ => core::cmp::Ordering::Equal,
+        });
+        Ok(all)
+    }
+    vm.method(common, "toSorted", 1, |vm, a| {
+        let t = this_typed(vm, a)?.1;
+        let all = in_order(vm, t, &vm.arg(a, 0))?;
+        typed_from(vm, t.num, &all)
+    });
+    vm.method(common, "toReversed", 0, |vm, a| {
+        let t = this_typed(vm, a)?.1;
+        let mut all = row(vm, t);
+        all.reverse();
+        typed_from(vm, t.num, &all)
+    });
+    vm.method(common, "with", 2, |vm, a| {
+        let t = this_typed(vm, a)?.1;
+        let (at, v) = (vm.arg(a, 0), vm.arg(a, 1));
+        let at = vm.to_whole(&at)?;
+        let at = if at < 0.0 { at + t.len as f64 } else { at };
+        let v = match t.num {
+            Num::I64 | Num::U64 => Value::Big(vm.to_big(&v)?),
+            _ => Value::Num(vm.to_num(&v)?),
+        };
+        if at < 0.0 || at >= t.len as f64 {
+            return vm.fail(Err::Range, "Invalid typed array index");
+        }
+        let mut all = row(vm, t);
+        all[at as usize] = v;
         typed_from(vm, t.num, &all)
     });
     vm.method(common, "sort", 1, |vm, a| {
         let (this, t) = this_typed(vm, a)?;
-        let f = vm.arg(a, 0);
-        let mut all = row(vm, t);
-        if let Value::Undef = f {
-            all.sort_by(|a, b| match (a, b) {
-                (Value::Num(a), Value::Num(b)) => a.total_cmp(b),
-                (Value::Big(a), Value::Big(b)) => a.cmp(b),
-                _ => core::cmp::Ordering::Equal,
-            });
-        } else {
-            all = sorted(vm, all, &f)?;
-        }
+        let all = in_order(vm, t, &vm.arg(a, 0))?;
         for (at, v) in all.iter().enumerate() {
             vm.typed_set(t, at, v)?;
         }
@@ -986,8 +1116,13 @@ fn set_up_rows(vm: &mut Vm) {
         vm.define(f, key, size.clone(), 0);
         vm.define(proto, key, size, 0);
     }
+    super::base::species(vm, above);
     vm.method(above, "from", 1, |vm, a| {
-        let (this, of, f) = (vm.this(a), vm.arg(a, 0), vm.arg(a, 1));
+        let (this, of, f, me) = (vm.this(a), vm.arg(a, 0), vm.arg(a, 1), vm.arg(a, 2));
+        if !matches!(f, Value::Undef) && !vm.is_callable(&f) {
+            let f = super::base::show(vm, &f);
+            return vm.type_error(&format!("{f} is not a function"));
+        }
         let goes = vm.get_method(&of, Key::Sym(sym::ITERATOR))?.is_some();
         let mut all = match goes {
             true => gather(vm, &of)?,
@@ -995,7 +1130,7 @@ fn set_up_rows(vm: &mut Vm) {
         };
         if vm.is_callable(&f) {
             for (at, v) in all.iter_mut().enumerate() {
-                *v = vm.call(&f, &Value::Undef, &[v.clone(), Value::Num(at as f64)])?;
+                *v = vm.call(&f, &me, &[v.clone(), Value::Num(at as f64)])?;
             }
         }
         let all = vm.list(all);

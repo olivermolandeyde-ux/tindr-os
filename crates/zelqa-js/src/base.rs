@@ -116,11 +116,17 @@ pub fn item(vm: &mut Vm, of: &Value, at: usize) -> Res {
 }
 
 /// All of what is like a list.
+/// More than this in one list is not for a page to have.
+const MOST_ITEMS: usize = 1 << 26;
+
 pub fn items(vm: &mut Vm, of: &Value) -> Res<Vec<Value>> {
     if !matches!(of, Value::Obj(_)) {
         return vm.type_error("CreateListFromArrayLike called on non-object");
     }
     let len = vm.length_of(of)?;
+    if len > MOST_ITEMS {
+        return vm.fail(Err::Range, "Invalid array length");
+    }
     (0..len).map(|at| item(vm, of, at)).collect()
 }
 

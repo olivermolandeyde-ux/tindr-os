@@ -3454,3 +3454,7 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
 - **Bevis:** ny prøve `countries` med 900 linjer der hvert svar er likt Chromium. De offisielle prøvene
   (test262, `intl402`): 1140 av 1272. Resten er mest andre kalendere, gamle språkkoder og dagdeler.
 - Motorfeil funnet på veien: `get [navn]() {}` fikk ikke «get» i navnet.
+- **`BigInt` av enhver lengde** (før 128 bit, for lite for kryptering i skript). 340 000 tilfeldige regnestykker
+  er like Node, og de offisielle prøvene er 76 av 76.
+- `import.meta` er ett objekt per modul og har `resolve`, `(a?.b)()` husker hva den spør, rader av tall
+  har `toSorted`, `toReversed` og `with` og holder på klassen sin, og en umulig lengde gir feil i stedet for å velte.

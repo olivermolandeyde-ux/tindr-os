@@ -10,7 +10,9 @@ use alloc::vec::Vec;
 use super::code::{Code, Links, Script};
 use super::names::{Name, n};
 use super::text::Text;
-use super::value::{Args, Fault, Id, Key, Kind, LIST, Marker, NONE, Res, State, Value, WRITE};
+use super::value::{
+    Args, Fault, Id, Key, Kind, LIST, Marker, NONE, Native, Res, State, Value, WRITE,
+};
 use super::vm::{Err, Vm, sym};
 
 #[derive(Debug)]
@@ -412,10 +414,27 @@ pub fn import(vm: &mut Vm, name: &Value, from: &Text) -> Res {
 
 /// `import.meta`
 pub fn meta(vm: &mut Vm, url: &Text) -> Res {
-    let id = vm.object();
+    if let Some(known) = vm.metas.iter().find(|m| m.0 == *url) {
+        return Ok(vm.held[known.1 as usize].clone());
+    }
+    let id = vm.heap.make(NONE, Kind::Plain);
+    let held = vm.hold(Value::Obj(id));
+    vm.metas.push((url.clone(), held));
     // Those written in the page itself are told apart by a number after this.
     let url = url.read();
     let url = vm.text(url.split("#\u{1}").next().unwrap_or(""));
-    vm.put(id, n::url, url);
+    vm.put(id, n::url, url.clone());
+    // As `new URL` would read it from here.
+    let run: Native = |vm, a| {
+        let (to, from) = (vm.arg(a, 0), vm.kept_of(a, 0));
+        let to = Value::Str(vm.to_text(&to)?);
+        let key = vm.key("URL");
+        let of = vm.get(&Value::Obj(vm.global), key)?;
+        let made = vm.construct(&of, &[to, from], &of)?;
+        let key = vm.key("href");
+        vm.get(&made, key)
+    };
+    let f = vm.own_with(Text::from("resolve"), 1, run, false, Vec::from([url]));
+    vm.put_text(id, "resolve", Value::Obj(f));
     Ok(Value::Obj(id))
 }

@@ -217,7 +217,7 @@ fn modules_are_tied_together_and_run_once_each_in_order() {
     let mut vm = Vm::new(Box::new(said.clone()));
     let all = [
         ("main", "import d, { n, up as raise } from 'part'; import * as all from 'part'; import 'side';
-                  console.log(d(), n, Object.keys(all).join()); raise(); console.log(n, all.n);
+                  console.log(d(), n, Object.keys(all).join()); raise(); import.meta.env = 1; if (import.meta.env !== 1) console.log('new meta'); console.log(n, all.n);
                   export { n as again } from 'part'; console.log((await Promise.resolve(import.meta.url)));"),
         ("part", "import 'side'; export let n = 1; export const up = () => { n++; };
                   export default function () { return 'def'; } console.log('part');"),
@@ -265,4 +265,53 @@ fn what_is_known_of_languages_is_not_read_before_it_is_asked_for() {
         .run_script("Intl.mine + (1234.5).toLocaleString('en')", "s")
         .expect("a value");
     assert_eq!(vm.to_string(&v).expect("words"), "11,234.5");
+}
+
+#[test]
+fn whole_numbers_are_as_long_as_they_need_to_be() {
+    let said = run(
+        "const p = (1n << 521n) - 1n; const power = (b, e, m) => { let o = 1n; for (b %= m; e; e >>= 1n) { if (e & 1n) o = o * b % m; b = b * b % m; } return o; };\
+         console.log(power(3n, p - 1n, p), String(7n ** 77n), (-7n) / 2n, (-7n) % 2n, -7n >> 1n, ~5n, -12n & 7n, (1n << 200n).toString(36));\
+         console.log(BigInt(1e21), 2n ** 64n > 1.8446744073709552e19, 10n ** 30n == 1e30, BigInt.asUintN(64, -1n), BigInt.asIntN(8, 255n), Number(2n ** 1024n), Number(2n ** 53n + 1n));\
+         for (const f of [() => 1n / 0n, () => 2n ** -1n, () => 1n << (1n << 40n), () => 1n + 1, () => BigInt(1.5), () => BigInt('1x')]) try { f(); } catch (e) { console.log(e.name); }",
+    );
+    let all: Vec<&str> = said.lines().collect();
+    assert_eq!(
+        all[0],
+        "1n 118181386580595879976868414312001964434038548836769923458287039207 -3n -1n -4n -6n 4n bnklg118comha6gqury14067gur54n8won6guf4"
+    );
+    assert_eq!(
+        all[1],
+        "1000000000000000000000n false false 18446744073709551615n -1n Infinity 9007199254740992"
+    );
+    assert_eq!(
+        all[2..],
+        [
+            "RangeError",
+            "RangeError",
+            "RangeError",
+            "TypeError",
+            "RangeError",
+            "SyntaxError"
+        ]
+    );
+}
+
+#[test]
+fn what_is_asked_through_brackets_and_rows_of_a_class_keep_their_kind() {
+    let said = run(
+        "const a = { b() { return this.c; }, c: 42, n: null }; console.log((a?.b)(), (a.b)?.(), (a.n?.b)?.(), (a?.['b'])());\
+         console.log(String.raw`\\u00\\xg${1}\\u{`, (s => s)`\\u`);\
+         class Mine extends Uint8Array { first() { return this[0]; } } const m = new Mine([3, 1, 2]);\
+         console.log(m.subarray(1).first(), m.slice(2).first(), m.map(v => v * 2).first(), m.filter(v => v < 3).first());\
+         console.log(m.toSorted().join(), m.with(0, 9).join(), m.toReversed().join(), new Float32Array(m).join(), m instanceof Mine);\
+         for (const f of [() => new DataView(new ArrayBuffer(2), -1), () => new Uint8Array({ length: 2 ** 53 }), () => m.with(5, 1)]) try { f(); } catch (e) { console.log(e.name); }\
+         const g = function own() { (() => { own = 1; })(); return typeof own; }; console.log(g());\
+         const k = 'x'; const o = { get [k]() { return 1; } }; console.log(Object.getOwnPropertyDescriptor(o, k).get.name);",
+    );
+    assert_eq!(
+        said,
+        "42 42 undefined 42\n\\u00\\xg1\\u{ [ undefined ]\n1 2 6 1\n1,2,3 9,1,2 2,1,3 3,1,2 true\n\
+         RangeError\nRangeError\nRangeError\nfunction\nget x"
+    );
 }

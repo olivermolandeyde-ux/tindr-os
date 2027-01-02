@@ -10,6 +10,7 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use super::ast::Kind as FuncKind;
+use super::big::Big;
 use super::code::{Code, Op};
 use super::math;
 use super::names::n;
@@ -666,7 +667,7 @@ impl Vm {
                         } else {
                             let v = self.stack[base + at as usize].clone();
                             let v = match tri!(self.to_numeric(&v)) {
-                                Value::Big(b) => Value::Big(Rc::new(*b + 1)),
+                                Value::Big(b) => Value::Big(Rc::new(b.plus(&Big::from(1)))),
                                 Value::Num(v) => Value::Num(v + 1.0),
                                 v => v,
                             };
@@ -1095,7 +1096,7 @@ impl Vm {
                     Op::Neg => {
                         let v = self.top(0).clone();
                         let v = match tri!(self.to_numeric(&v)) {
-                            Value::Big(b) => Value::Big(Rc::new(-*b)),
+                            Value::Big(b) => Value::Big(Rc::new(b.minus())),
                             Value::Num(v) => Value::Num(-v),
                             v => v,
                         };
@@ -1104,7 +1105,7 @@ impl Vm {
                     Op::BitNot => {
                         let v = self.top(0).clone();
                         let v = match tri!(self.to_numeric(&v)) {
-                            Value::Big(b) => Value::Big(Rc::new(!*b)),
+                            Value::Big(b) => Value::Big(Rc::new(b.plus(&Big::from(1)).minus())),
                             Value::Num(v) => Value::Num(f64::from(!to_i32(v))),
                             v => v,
                         };
@@ -1129,7 +1130,7 @@ impl Vm {
                         } else {
                             let v = self.top(0).clone();
                             let v = match tri!(self.to_numeric(&v)) {
-                                Value::Big(b) => Value::Big(Rc::new(*b + by as i128)),
+                                Value::Big(b) => Value::Big(Rc::new(b.plus(&Big::from(by as i32)))),
                                 Value::Num(v) => Value::Num(v + by),
                                 v => v,
                             };
@@ -2065,7 +2066,7 @@ impl Vm {
         }
         match (self.to_numeric(&a)?, self.to_numeric(&b)?) {
             (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a + b)),
-            (Value::Big(a), Value::Big(b)) => self.big(a.checked_add(*b)),
+            (Value::Big(a), Value::Big(b)) => self.big(Some(a.plus(&b))),
             _ => self.mixed(),
         }
     }
@@ -2074,8 +2075,8 @@ impl Vm {
         self.type_error("Cannot mix BigInt and other types, use explicit conversions")
     }
 
-    fn big(&mut self, v: Option<i128>) -> Res {
-        match v {
+    fn big(&mut self, v: Option<Big>) -> Res {
+        match v.filter(|v| v.bits() <= super::big::MOST_BITS) {
             Some(v) => Ok(Value::Big(Rc::new(v))),
             None => self.fail(Err::Range, "Maximum BigInt size exceeded"),
         }
@@ -2102,35 +2103,26 @@ impl Vm {
                     _ => f64::from((to_i32(a) as u32) >> (to_i32(b) as u32 & 31)),
                 }));
             }
-            (Value::Big(a), Value::Big(b)) => (*a, *b),
+            (Value::Big(a), Value::Big(b)) => (a, b),
             _ => return self.mixed(),
         };
-        if b == 0 && matches!(op, Op::Div | Op::Mod) {
+        if b.is_zero() && matches!(op, Op::Div | Op::Mod) {
             return self.fail(Err::Range, "Division by zero");
         }
-        let shift = |a: i128, by: i128| match by {
-            0..=126 => a.checked_mul(1 << by),
-            by if by > 0 && a != 0 => None,
-            by if by > 0 => Some(0),
-            by => Some(a >> (-by).min(127)),
-        };
         let v = match op {
-            Op::Sub => a.checked_sub(b),
-            Op::Mul => a.checked_mul(b),
-            Op::Div => a.checked_div(b),
-            Op::Mod => a.checked_rem(b),
-            Op::Pow => match u32::try_from(b) {
-                Ok(b) => a.checked_pow(b),
-                Err(_) if b < 0 => {
-                    return self.fail(Err::Range, "Exponent must be non-negative");
-                }
-                Err(_) => None,
-            },
-            Op::BitAnd => Some(a & b),
-            Op::BitOr => Some(a | b),
-            Op::Xor => Some(a ^ b),
-            Op::Shl => shift(a, b),
-            Op::Shr => shift(a, -b),
+            Op::Sub => Some(a.plus(&b.minus())),
+            Op::Mul => (a.bits() + b.bits() <= super::big::MOST_BITS + 1).then(|| a.times(&b)),
+            Op::Div => a.parted(&b).map(|v| v.0),
+            Op::Mod => a.parted(&b).map(|v| v.1),
+            Op::Pow if b.is_below() => {
+                return self.fail(Err::Range, "Exponent must be non-negative");
+            }
+            Op::Pow => a.power(&b),
+            Op::BitAnd => Some(a.bit_by_bit(&b, |a, b| a & b)),
+            Op::BitOr => Some(a.bit_by_bit(&b, |a, b| a | b)),
+            Op::Xor => Some(a.bit_by_bit(&b, |a, b| a ^ b)),
+            Op::Shl => a.moved(&b, false),
+            Op::Shr => a.moved(&b, true),
             _ => return self.type_error("BigInts have no unsigned right shift, use >> instead"),
         };
         self.big(v)
@@ -2167,11 +2159,11 @@ impl Vm {
             }
             (Value::Big(a), b) => {
                 let b = self.to_num(b)?;
-                (**a as f64).partial_cmp(&b)
+                a.against(b)
             }
             (a, Value::Big(b)) => {
                 let a = self.to_num(a)?;
-                a.partial_cmp(&(**b as f64))
+                b.against(a).map(Ordering::reverse)
             }
             (a, b) => {
                 let a = self.to_num(a)?;

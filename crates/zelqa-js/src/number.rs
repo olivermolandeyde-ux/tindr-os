@@ -6,6 +6,7 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::big::Big;
 use super::math;
 use super::text::Text;
 
@@ -389,14 +390,16 @@ pub fn read_whole(text: &Text, base: i32) -> f64 {
     sign * from_digits(&rest[..end], base)
 }
 
-pub fn big_from(text: &str) -> Option<Rc<i128>> {
+pub fn big_from(text: &str) -> Option<Rc<Big>> {
     let text = text.trim();
     if text.is_empty() {
-        return Some(Rc::new(0));
+        return Some(Rc::new(Big::default()));
     }
     let big = match base_of(text) {
-        Some(base) => i128::from_str_radix(&text[2..], base),
-        None => text.parse(),
+        // No sign stands after `0x`.
+        Some(_) if text[2..].starts_with(['-', '+']) => None,
+        Some(base) => Big::read(&text[2..], base),
+        None => Big::read(text, 10),
     };
-    big.ok().map(Rc::new)
+    big.map(Rc::new)
 }

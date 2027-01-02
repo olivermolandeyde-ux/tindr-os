@@ -10,6 +10,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::ast::Kind as FuncKind;
+use super::big::Big;
 use super::code::Script;
 use super::names::{Name, Names, n};
 use super::number;
@@ -167,6 +168,8 @@ pub struct Vm {
     pub fuel: u64,
     /// What `intl.js` gave, when a page has asked for any of it.
     pub intl: Option<u32>,
+    /// The `import.meta` of each module that has asked for it, by its address.
+    pub metas: Vec<(Text, u32)>,
     pub templates: BTreeMap<u32, Id>,
     pub template_count: u32,
     pub modules: Vec<super::module::Module>,
@@ -225,6 +228,7 @@ impl Vm {
             new_target: Value::Undef,
             fuel: u64::MAX,
             intl: None,
+            metas: Vec::new(),
             templates: BTreeMap::new(),
             template_count: 0,
             modules: Vec::new(),
@@ -585,10 +589,7 @@ impl Vm {
     pub fn num_bytes(&mut self, num: Num, v: &Value) -> Res<[u8; 8]> {
         let mut out = [0; 8];
         if matches!(num, Num::I64 | Num::U64) {
-            let Value::Big(big) = self.to_numeric(v)? else {
-                return self.type_error("Cannot convert a number to a BigInt");
-            };
-            return Ok((*big as i64).to_le_bytes());
+            return Ok(self.to_big(v)?.low64().to_le_bytes());
         }
         let v = self.to_num(v)?;
         match num {
@@ -991,7 +992,7 @@ impl Vm {
             Value::Bool(b) => *b,
             Value::Num(v) => *v != 0.0 && !v.is_nan(),
             Value::Str(text) => !text.is_empty(),
-            Value::Big(b) => **b != 0,
+            Value::Big(b) => !b.is_zero(),
             _ => true,
         }
     }
@@ -1083,6 +1084,11 @@ impl Vm {
             && let Kind::List(all) = &self.heap.obj(*id).kind
         {
             return Ok(all.len());
+        }
+        if let Value::Obj(id) = v
+            && let Kind::Typed(t) = &self.heap.obj(*id).kind
+        {
+            return Ok(t.len);
         }
         let len = self.get_name(v, n::length)?;
         self.to_length(&len)
@@ -1207,7 +1213,10 @@ impl Vm {
             (Value::Big(a), Value::Str(b)) | (Value::Str(b), Value::Big(a)) => {
                 number::big_from(&b.read()).is_some_and(|b| b == *a)
             }
-            (Value::Big(a), b) | (b, Value::Big(a)) => self.to_num(b)? == **a as f64,
+            (Value::Big(a), b) | (b, Value::Big(a)) => {
+                let b = self.to_num(b)?;
+                a.against(b) == Some(core::cmp::Ordering::Equal)
+            }
             (a, b) => self.to_num(a)? == self.to_num(b)?,
         })
     }
@@ -1565,8 +1574,8 @@ pub fn read_num(num: Num, bytes: &[u8], little: bool) -> Value {
         Num::U32 => f64::from(u32::from_le_bytes(four)),
         Num::F32 => f64::from(f32::from_le_bytes(four)),
         Num::F64 => f64::from_le_bytes(b),
-        Num::I64 => return Value::Big(Rc::new(i128::from(i64::from_le_bytes(b)))),
-        Num::U64 => return Value::Big(Rc::new(i128::from(u64::from_le_bytes(b)))),
+        Num::I64 => return Value::Big(Rc::new(Big::from(i64::from_le_bytes(b)))),
+        Num::U64 => return Value::Big(Rc::new(Big::from(u64::from_le_bytes(b)))),
     })
 }
 
