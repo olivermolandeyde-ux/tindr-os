@@ -824,7 +824,7 @@ pub struct Window {
 pub fn looked(
     el: &Element,
     parent: &Look,
-    said: &[&[Decl]],
+    said: &[&Rc<[Decl]>],
     own: &[Decl],
     window: &Window,
 ) -> Look {
@@ -837,7 +837,7 @@ pub fn looked(
     let all = || {
         drawn
             .iter()
-            .chain(said.iter().copied().flatten())
+            .chain(said.iter().flat_map(|s| s.iter()))
             .chain(own)
     };
     // Some names begin anew in each element.

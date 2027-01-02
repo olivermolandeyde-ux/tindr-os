@@ -455,7 +455,7 @@ impl Marker {
 impl Heap {
     pub fn new() -> Self {
         Heap {
-            patience: 60_000,
+            patience: 120_000,
             ..Heap::default()
         }
     }
@@ -559,7 +559,8 @@ impl Heap {
         }
         self.bytes = m.bytes;
         self.made = 0;
-        self.patience = (self.live() / 2).max(60_000);
+        // As much again as there is: looking through all of it takes its time.
+        self.patience = self.live().max(120_000);
     }
 
     fn spread(&mut self, m: &mut Marker) {

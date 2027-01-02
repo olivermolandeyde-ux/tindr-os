@@ -133,6 +133,9 @@ pub struct Fields {
 pub struct Known {
     boxes: BTreeMap<u32, (f32, Rc<str>)>,
     widths: BTreeMap<u32, i32>,
+    /// How its elements looked, and how elements look before the page says anything.
+    pub(super) looks: super::looks::Looks,
+    plain: Option<Rc<super::sheet::Sheets>>,
 }
 
 /// What is known changes nothing of how the page comes out, only how soon.
@@ -145,6 +148,25 @@ impl PartialEq for Known {
 impl Eq for Known {}
 
 impl Known {
+    /// The browser's own sheet, read once.
+    pub fn plain(&mut self) -> Rc<super::sheet::Sheets> {
+        let read = || Rc::new(super::sheet::Sheets::of_browser(super::boxes::PLAIN));
+        self.plain.get_or_insert_with(read).clone()
+    }
+
+    /// Takes in what was found as the page was laid out.
+    pub fn learn(&mut self, dom: &Dom<'_>, boxes: Option<&Boxes>, widths: &BTreeMap<usize, i32>) {
+        // An element of a page without scripts has no number, and is not remembered.
+        let key = |at: &usize| Some(dom.nodes[*at].el.key).filter(|key| *key != 0);
+        let boxes = boxes.into_iter().flatten();
+        let boxes = boxes.filter_map(|(at, known)| Some((key(at)?, known.clone())));
+        self.boxes = boxes.collect();
+        let widths = widths
+            .iter()
+            .filter_map(|(at, known)| Some((key(at)?, *known)));
+        self.widths = widths.collect();
+    }
+
     /// The same by where they stand on the page now.
     pub fn on(&self, dom: &Dom<'_>) -> (Boxes, BTreeMap<usize, i32>) {
         let (mut boxes, mut widths) = (BTreeMap::new(), BTreeMap::new());
@@ -156,21 +178,6 @@ impl Known {
             }
         }
         (boxes, widths)
-    }
-
-    /// An element of a page without scripts has no number, and is not remembered.
-    pub fn of(dom: &Dom<'_>, boxes: Option<&Boxes>, widths: &BTreeMap<usize, i32>) -> Self {
-        let key = |at: &usize| Some(dom.nodes[*at].el.key).filter(|key| *key != 0);
-        let boxes = boxes.into_iter().flatten();
-        Known {
-            boxes: boxes
-                .filter_map(|(at, known)| Some((key(at)?, known.clone())))
-                .collect(),
-            widths: widths
-                .iter()
-                .filter_map(|(at, known)| Some((key(at)?, *known)))
-                .collect(),
-        }
     }
 }
 

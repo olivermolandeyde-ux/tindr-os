@@ -5790,3 +5790,56 @@ fn the_shelf_does_not_keep_what_a_page_no_longer_says() {
         );
     }
 }
+
+#[test]
+fn what_is_kept_of_how_elements_look_changes_nothing() {
+    // The same fields from one time to the next, as in the app, and none kept at all.
+    let fields = Fields::default();
+    let fonts = Rc::default();
+    let pictures = Pictures::default();
+    let sheets_of = |more: &str| {
+        let mut shelf = super::sheet::Shelf::default();
+        let own = Rc::<str>::from(
+            "p { color: #010000; margin: 2px } .a { --w: 9px; padding-left: var(--w) } .a i { color: inherit; font-size: 1.5em }\
+             .b { color: #020000; font-size: 20px } p:nth-child(3n) { border-left: 1em solid #030000 } td { padding: 1px }",
+        );
+        shelf.together([put(&own, &[], ""), put(&Rc::from(more), &[], "")])
+    };
+    let mut seed = 11u32;
+    let mut dice = |n: usize| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (seed >> 16) as usize % n
+    };
+    for round in 0..60 {
+        let mut body = String::new();
+        for _ in 0..30 {
+            let class = ["a", "b", "a b", ""][dice(4)];
+            let style = ["", " style='color: #040000'", " style='width: 50%'"][dice(3)];
+            let way = ["", " dir=rtl", " align=center"][dice(3)];
+            body += &format!(
+                "<p class='{class}'{style}{way}>x <i>y</i></p><table border={} width={}><tr><td class='{class}'>z</table>",
+                dice(3),
+                100 + 50 * dice(2)
+            );
+        }
+        let root = parse_page(&format!(
+            "<!doctype html><body class='{}'>{body}",
+            ["a", "b"][dice(2)]
+        ))
+        .root;
+        let more = [
+            "",
+            ".a { --w: 12px }",
+            "@media (max-width: 700px) { p { color: #050000 } }",
+            "html { font-size: 2em } td { margin: 1rem; width: 9vw }",
+        ][dice(4)];
+        let sheets = sheets_of(more);
+        let wide = [800, 600][dice(2)];
+        let paints = |fields: &Fields| {
+            let shown =
+                super::out::show_filled(&root, &sheets, (&fonts, &pictures, fields), wide, 600);
+            format!("{:?}", shown.layout.paints)
+        };
+        assert_eq!(paints(&fields), paints(&Fields::default()), "{round}");
+    }
+}

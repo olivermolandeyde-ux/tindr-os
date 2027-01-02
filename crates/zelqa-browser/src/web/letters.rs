@@ -7,7 +7,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use zelqa_gfx::{Style, TextFace, Typeface};
 use zelqa_woff::{Cut, Face, Font};
@@ -233,6 +233,8 @@ type Cutting = (Option<Cuts>, Option<Lettering>);
 #[derive(Debug, Default)]
 pub struct Fonts {
     held: RefCell<BTreeMap<Name, State>>,
+    /// How many have come.
+    round: Cell<u32>,
     wanted: RefCell<Vec<Name>>,
     made: RefCell<BTreeMap<(String, u16, bool), Vec<Cutting>>>,
     /// Letters for all languages in one weight, behind those of a page or none.
@@ -260,7 +262,13 @@ impl Fonts {
         self.held.borrow_mut().insert(name.clone(), state);
         self.made.borrow_mut().clear();
         self.world.borrow_mut().clear();
+        self.round.set(self.round.get() + 1);
         came
+    }
+
+    /// How many fonts have come: when it is another, words may be in other letters.
+    pub fn round(&self) -> u32 {
+        self.round.get()
     }
 
     /// The font by this name, which is asked for when it is not here.

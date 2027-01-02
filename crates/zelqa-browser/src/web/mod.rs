@@ -18,6 +18,7 @@ mod joined;
 pub mod letters;
 mod lines;
 pub mod look;
+mod looks;
 pub mod moves;
 pub mod out;
 pub mod pictures;

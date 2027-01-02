@@ -12,10 +12,10 @@ use core::cell::{Cell, RefCell};
 use zelqa_design::Color;
 use zelqa_gfx::FP;
 
-use super::boxes::{Bx, Maker, PLAIN, face_of};
+use super::boxes::{Bx, Maker, face_of};
 use super::dom::Dom;
 use super::drawing::{self, MOST_PAGE_STEPS};
-use super::fields::{self, Control, Fields, Known};
+use super::fields::{self, Control, Fields};
 use super::flow::{Flow, Frag, Mark};
 use super::letters::Fonts;
 use super::look::{
@@ -2061,7 +2061,7 @@ fn show_once(
         }
         let widths = if widths.is_empty() { widths } else { real };
         let mut known = fields.known.borrow_mut();
-        *known = Known::of(&dom, holding.boxes(), &widths);
+        known.learn(&dom, holding.boxes(), &widths);
         return shown;
     }
 }
@@ -2091,7 +2091,11 @@ fn pass(
     (widths, boxes): (&BTreeMap<usize, i32>, Option<&mut Boxes>),
     paints: bool,
 ) -> (Shown, bool) {
-    let plain = Sheets::of_browser(PLAIN);
+    let plain = {
+        let mut known = fields.known.borrow_mut();
+        known.looks.begin(&sheets.faces, fonts.round());
+        known.plain()
+    };
     let top = dom
         .nodes
         .iter()

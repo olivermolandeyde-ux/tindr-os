@@ -913,7 +913,7 @@ impl Sheets {
         at: usize,
         holding: &Holding,
         beside: Option<Beside>,
-    ) -> Vec<&'a [Decl]> {
+    ) -> Vec<&'a Rc<[Decl]>> {
         let el = dom.nodes[at].el;
         let none: &[(u32, u16)] = &[];
         let list = |found: Option<&'a Vec<(u32, u16)>>| found.map_or(none, Vec::as_slice);
@@ -1033,9 +1033,9 @@ impl Sheets {
         }
         found.sort_unstable();
         // The same rule by its lighter selectors is only said again.
-        let mut all: Vec<&[Decl]> = found
+        let mut all: Vec<&Rc<[Decl]>> = found
             .iter()
-            .map(|f| self.rules[f.3 as usize].decls.as_ref())
+            .map(|f| &self.rules[f.3 as usize].decls)
             .collect();
         // Of what is `!important` the first layer, and the innermost shadow, count most. All
         // of it is said once more in that order, where the order is another.
@@ -1043,7 +1043,7 @@ impl Sheets {
         if found.iter().any(|f| (f.0, f.1) != (found[0].0, found[0].1)) {
             found.sort_by_key(|f| (Reverse((f.0, f.1)), f.2, f.3));
             let heavy = found.iter().map(|f| &self.rules[f.3 as usize].heavy);
-            all.extend(heavy.flatten().map(|h| h.as_ref()));
+            all.extend(heavy.flatten());
         }
         all
     }

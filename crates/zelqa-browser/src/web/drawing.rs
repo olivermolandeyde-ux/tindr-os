@@ -241,7 +241,7 @@ impl Reader<'_, '_> {
         let el = self.dom().nodes[at].el;
         let own = el.attr("style").map(declarations).unwrap_or_default();
         let value = |name: &str| -> Option<String> {
-            let all = said.iter().copied().flatten().chain(&own);
+            let all = said.iter().flat_map(|s| s.iter()).chain(&own);
             let mut found: Option<&Decl> = None;
             for d in all.filter(|d| d.name == name) {
                 if found.is_none_or(|f| d.important || !f.important) {
@@ -263,8 +263,7 @@ impl Reader<'_, '_> {
         // The older way to say the colour, where no rule says it.
         let ruled = said
             .iter()
-            .copied()
-            .flatten()
+            .flat_map(|s| s.iter())
             .chain(&own)
             .any(|d| d.name == "color");
         if ruled {
@@ -384,7 +383,12 @@ impl Reader<'_, '_> {
             look = self.maker.look(here, &look, None);
             let el = self.dom().nodes[here].el;
             let style = el.attr("style").map(declarations).unwrap_or_default();
-            let ruled = self.maker.said(here).into_iter().flatten().chain(&style);
+            let ruled = self
+                .maker
+                .said(here)
+                .into_iter()
+                .flat_map(|s| s.iter())
+                .chain(&style);
             if ruled.into_iter().any(|d| d.name == "color") {
                 color = None;
             } else if let Some(said) = el
@@ -495,7 +499,7 @@ impl Reader<'_, '_> {
             let said = self.maker.said(*inner);
             let style = el.attr("style").map(declarations).unwrap_or_default();
             let value = |name: &str| {
-                let mut all = said.iter().copied().flatten().chain(&style);
+                let mut all = said.iter().flat_map(|s| s.iter()).chain(&style);
                 let found = all.rfind(|d| d.name == name);
                 let text = found.map(|d| d.value.as_str()).or_else(|| el.attr(name))?;
                 match text.contains("var(") {
@@ -815,7 +819,7 @@ impl Reader<'_, '_> {
         let said = self.maker.said(at);
         let own = el.attr("style").map(declarations).unwrap_or_default();
         let value = |name: &str| {
-            let mut found = said.iter().copied().flatten().chain(&own);
+            let mut found = said.iter().flat_map(|s| s.iter()).chain(&own);
             let found = found.rfind(|d| d.name == name);
             found.map(|d| d.value.as_str()).or_else(|| el.attr(name))
         };

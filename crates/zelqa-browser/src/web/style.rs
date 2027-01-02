@@ -10,7 +10,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use super::boxes::{Maker, PLAIN};
+use super::boxes::Maker;
 use super::dom::Dom;
 use super::fields::Fields;
 use super::letters::Fonts;
@@ -1089,7 +1089,7 @@ pub fn looked_at(
     if dom.nodes.is_empty() {
         return Vec::new();
     }
-    let plain = Sheets::of_browser(PLAIN);
+    let plain = fields.known.borrow_mut().plain();
     let holding = sheets.holding(wide as f32, high as f32);
     let (pictures, widths) = (Pictures::default(), BTreeMap::new());
     fields.moves = moves.clone();
@@ -1169,7 +1169,11 @@ fn step(maker: &Maker<'_>, n: usize, beside: Option<Beside>, around: &Styled) ->
     let own_style = dom.nodes[n].el.attr("style").filter(|_| beside.is_none());
     let own_style = own_style.map(declarations).unwrap_or_default();
     for heavy in [false, true] {
-        let all = all.iter().copied().flatten().chain(&own_style).chain(&more);
+        let all = all
+            .iter()
+            .flat_map(|s| s.iter())
+            .chain(&own_style)
+            .chain(&more);
         for d in all.filter(|d| d.important == heavy && !d.name.starts_with("--")) {
             let v = match d.value.contains("var(") {
                 true => filled(&d.value, &look.names).unwrap_or_default(),

@@ -3500,3 +3500,8 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
 - **Plantede feil, runde 2:** 6 av 8 fanget; de to andre (containere og knapper) dekkes nå av oppsettprøvene.
 - **Ligaturer:** ikonskrifter som Material Icons skriver navnet på ikonet («menu», «search») som vanlig tekst og gjør det
   til ett tegn. Nå forstår Nett det, og «fi» og «fj» tegnes sammen der skriften har det. Teksten selv er uendret.
+- **Fart:** Nett husker hvordan elementer så ut fra én gang siden legges ut til den neste (samme regler, samme forelder).
+  Å regne ut stil gikk fra 15–20 % til 5 % av tiden på Finn. En tilfeldig prøve viser at det som huskes, aldri endrer bildet.
+  Skript rydder minnet halvparten så ofte.
+- Kjente hull etter granskingen: skrå skrift etter vinkel, avkryssingsbokser som strekkes i rutenett, pynten i hjørnene av
+  prikkede kanter, `srcdoc`-rammer som skript vil lese i, kodeskrifter som `=>` som ett tegn, og sortering for noen språk.

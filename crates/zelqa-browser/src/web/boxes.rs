@@ -328,10 +328,20 @@ impl Maker<'_> {
             sized
         });
         let el = sized.as_ref().unwrap_or(el);
+        let asked = super::looks::Asked::of(el, &said, &own, &window, beside);
+        let known = asked.as_ref().and_then(|asked| {
+            let mut known = self.fields.known.borrow_mut();
+            known.looks.find(asked, parent)
+        });
+        if let Some(known) = known {
+            return (known, Vec::new());
+        }
         let mut look = looked(el, parent, &said, &own, &window);
         let mut more = Vec::new();
+        // One that moves looks another way each time.
+        let look_is_still = look.moving.is_none();
         if look.moving.is_some() {
-            let all = || said.iter().copied().flatten().chain(&own);
+            let all = || said.iter().flat_map(|s| s.iter()).chain(&own);
             let say = |name: &str| {
                 let own = all().filter(|d| d.name == name);
                 let d = own.max_by_key(|d| d.important)?;
@@ -370,7 +380,12 @@ impl Maker<'_> {
             let middle = over + (high - over - under).div_euclid(2) - high / 2;
             look.raised = parent.raised + super::value::round(parent.middle()) - middle;
         }
-        (self.shared(look), more)
+        let (look, still) = (self.shared(look), look_is_still);
+        if let Some(asked) = asked.filter(|_| still) {
+            let mut known = self.fields.known.borrow_mut();
+            known.looks.keep(asked, parent, &look);
+        }
+        (look, more)
     }
 
     /// The width of the box `at` stands in that others measure themselves by.
@@ -467,7 +482,7 @@ impl Maker<'_> {
         if matches!(el.tag.as_str(), "progress" | "meter") && !look.bare {
             let own = el.attr("style").map(valid_declarations).unwrap_or_default();
             let said = self.sheets.matching(self.dom, at, self.holding, None);
-            let mut said = said.into_iter().flatten().chain(&own);
+            let mut said = said.into_iter().flat_map(|s| s.iter()).chain(&own);
             if said.any(|d| d.name.starts_with("background") || d.name.starts_with("border")) {
                 Rc::make_mut(&mut look).bare = true;
             }
@@ -787,7 +802,7 @@ impl Maker<'_> {
     }
 
     /// What the rules say of element `at`, for what its look does not hold.
-    pub fn said(&self, at: usize) -> Vec<&[super::sheet::Decl]> {
+    pub fn said(&self, at: usize) -> Vec<&Rc<[super::sheet::Decl]>> {
         let mut said = self.plain.matching(self.dom, at, &Holding::default(), None);
         said.extend(self.sheets.matching(self.dom, at, self.holding, None));
         said
