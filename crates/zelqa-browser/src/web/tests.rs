@@ -4510,6 +4510,35 @@ fn of_a_set_by_widths_one_wide_enough_is_taken() {
     // Sets that say how sharp, not how wide, leave `src` to be taken.
     assert_eq!(of("src=plain srcset='sharp 2x'").as_deref(), Some("plain"));
     assert_eq!(of("srcset='one 1x, two 2x'").as_deref(), Some("one"));
+    assert_eq!(of("src=plain srcset='two 2x, one'").as_deref(), Some("one"));
+}
+
+#[test]
+fn a_picture_with_more_sources_takes_the_first_that_fits() {
+    let of = |inner: &str| {
+        let fresh = Pictures::default();
+        pictured("", &format!("<picture>{inner}</picture>"), &fresh);
+        fresh.wants().unwrap_or_default().clone()
+    };
+    for (inner, taken) in [
+        // A kind that cannot be read is passed over, and so is one for other windows.
+        (
+            "<source srcset=a.avif type=image/avif><source srcset=b.webp type=image/webp><img src=c.png>",
+            "b.webp",
+        ),
+        (
+            "<source media='(max-width: 500px)' srcset=a.png><source media='(min-width: 501px)' srcset='b.png 2x, c.png'><img src=d.png>",
+            "c.png",
+        ),
+        ("<img src=a.png><source srcset=b.png>", "a.png"),
+        ("<source type=image/png><img src=a.png>", "a.png"),
+        (
+            "<source srcset='a.png 300w, b.png 2000w' sizes='(min-width: 400px) 200px, 100vw'><img src=c.png srcset='d.png 2x'>",
+            "a.png",
+        ),
+    ] {
+        assert_eq!(of(inner), taken, "{inner}");
+    }
 }
 
 #[test]

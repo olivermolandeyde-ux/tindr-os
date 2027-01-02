@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use zelqa_browser::encodings::{self, Encoding};
+use zelqa_browser::web::pictures;
 use zelqa_js::{Args, Fault, Id, Kind, NONE, Native, Res, Text, Value, Vm};
 
 use crate::hook;
@@ -256,6 +257,14 @@ const ALL: &[(&str, u32, Native)] = &[
         let name = string_arg(vm, a, 0)?;
         let v = page(vm).variables.get(&name).cloned();
         Ok(v.map_or(Value::Null, |v| Value::Str(Text::from(v))))
+    }),
+    // The file that an `<img>` shows, out of all it may.
+    ("chosen", 1, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let window = page(vm).window;
+        let el = nodes::pictured(vm, id);
+        let chosen = el.as_ref().and_then(|el| pictures::source(el, window));
+        Ok(chosen.map_or(Value::Null, |v| Value::Str(Text::from(v))))
     }),
     ("pixels", 1, |vm, a| {
         let id = node_of(vm, a, 0);

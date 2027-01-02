@@ -18,7 +18,7 @@ use super::look::{
     Across, Counts, Display, EVEN, Hang, INTER, Letters, LineHeight, Look, Piece, Position, SERIF,
     Sign, Spaces, Window, family, looked,
 };
-use super::pictures::{Pictures, said_wide, source, waits};
+use super::pictures::{Pictures, chosen, said_wide, source, waits};
 use super::sheet::{Beside, Decl, Holding, Sheets, valid_declarations};
 use super::value::{Ink, Len, filled};
 use super::{signs, ways};
@@ -597,7 +597,8 @@ impl Maker<'_> {
         // One that a script would put in, with the same picture for those without it
         // right after, is that one.
         let window = (self.window.wide, self.window.high);
-        let from = source(el, window);
+        let taken = chosen(self.dom, at, window);
+        let from = source(taken, window);
         let later = el.attr("data-src").is_some() && from == el.attr("data-src");
         if later && self.followed_by_noscript(at) {
             return;
@@ -609,7 +610,7 @@ impl Maker<'_> {
         });
         // As wide as the page says it is shown, where the file was one of a set.
         let set = from.filter(|_| from != el.attr("src") && !later);
-        let said_wide = set.and_then(|_| said_wide(el, window));
+        let said_wide = set.and_then(|_| said_wide(taken, window));
         let own = Rc::make_mut(&mut look);
         let in_line = own.display == Display::Inline;
         if in_line {
@@ -653,7 +654,8 @@ impl Maker<'_> {
             .map_or(0, |pix| said_wide.map_or(pix.wide, |w| w as i32));
         // Until it is here, the page may still have said what shape it has.
         let said = |name: &str| {
-            let v = el.attr(name)?.trim().parse::<f32>().ok()?;
+            let v = taken.attr(name).or(el.attr(name))?;
+            let v = v.trim().parse::<f32>().ok()?;
             (v >= 1.0).then_some(v)
         };
         let shape = said("width").zip(said("height")).map(|(w, h)| w / h);
@@ -700,7 +702,9 @@ impl Maker<'_> {
                     kids.push(self.words(name.trim(), &inner, link));
                 }
                 // One in a line with a name is no more than its words then.
-                if in_line && gone && !quiet && el.tag == "img" {
+                // Pages of the older kind keep the room they have said for it.
+                let kept = own.old && !own.width.is_auto() && !own.height.is_auto();
+                if in_line && gone && !quiet && !kept && el.tag == "img" {
                     (own.width, own.height) = (Len::Auto, Len::Auto);
                     own.ratio = None;
                     own.cut = false;

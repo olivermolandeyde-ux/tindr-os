@@ -21,7 +21,7 @@ use super::letters::Fonts;
 use super::look::{
     Again, Drawn, Fit, Framed, Look, Part as BoxPart, Position, Rule, Spread, Window,
 };
-use super::pictures::{Pictures, Pix, source};
+use super::pictures::{Pictures, Pix, chosen, source};
 use super::sheet::{Beside, Boxes, Holding, Sheets};
 use super::value::{Ink, Len};
 use crate::html::Element;
@@ -248,6 +248,7 @@ impl<'a> Painter<'a> {
         }
         if el.tag == "img" && super::pictures::waits(el) && self.layout.waiting.len() < 4000 {
             let window = (self.maker.window.wide, self.maker.window.high);
+            let el = chosen(self.dom, at, window);
             let source = source(el, window).filter(|s| self.pictures.is_here(s).is_none());
             if let Some(source) = source {
                 self.layout.waiting.push((rect.y, source.to_string()));
@@ -280,7 +281,7 @@ impl<'a> Painter<'a> {
             Some(_) => None,
             None => {
                 let window = (self.maker.window.wide, self.maker.window.high);
-                source(el, window).and_then(|s| self.pictures.have(s))
+                source(chosen(self.dom, at, window), window).and_then(|s| self.pictures.have(s))
             }
         };
         let Some(pix) = pix else {

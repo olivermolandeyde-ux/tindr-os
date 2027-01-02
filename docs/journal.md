@@ -3458,3 +3458,7 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
   er like Node, og de offisielle prøvene er 76 av 76.
 - `import.meta` er ett objekt per modul og har `resolve`, `(a?.b)()` husker hva den spør, rader av tall
   har `toSorted`, `toReversed` og `with` og holder på klassen sin, og en umulig lengde gir feil i stedet for å velte.
+- **`<picture>` med flere kilder** ble aldri brukt: vi tok alltid reservebildet. Nå velges den første kilden
+  som passer vinduet og er av en type vi kan lese, og `srcset` med `2x` velges etter skjermen. `currentSrc` og
+  `naturalWidth` sier det som er sant. Hjelpetekst i felter følger fargen og skriften siden ber om.
+- Full QEMU-prøve av ba2744a på ARM: 135 av 135.

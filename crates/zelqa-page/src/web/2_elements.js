@@ -368,12 +368,12 @@
   links('href', kind('HTMLAreaElement', 'area', urlParts));
   const img = kind('HTMLImageElement', 'img', {
     // How large it is, when the page has it; until then as the page says.
-    get naturalWidth() { return N.pixels(this)?.[0] ?? (made.hasAttribute.call(this, 'src') ? parseInt(made.getAttribute.call(this, 'width')) || 1 : 0); },
-    get naturalHeight() { return N.pixels(this)?.[1] ?? (made.hasAttribute.call(this, 'src') ? parseInt(made.getAttribute.call(this, 'height')) || 1 : 0); },
+    get naturalWidth() { return N.pixels(this)?.[0] ?? (mine(this).good ? parseInt(made.getAttribute.call(this, 'width')) || 1 : 0); },
+    get naturalHeight() { return N.pixels(this)?.[1] ?? (mine(this).good ? parseInt(made.getAttribute.call(this, 'height')) || 1 : 0); },
     get complete() { return !mine(this).busy; },
     get width() { return parseInt(made.getAttribute.call(this, 'width')) || this.offsetWidth || this.naturalWidth; }, set width(v) { made.setAttribute.call(this, 'width', v); },
     get height() { return parseInt(made.getAttribute.call(this, 'height')) || this.offsetHeight || this.naturalHeight; }, set height(v) { made.setAttribute.call(this, 'height', v); },
-    get currentSrc() { return this.src; },
+    get currentSrc() { const one = N.chosen(this); try { return one ? new URL(one, document.baseURI).href : ''; } catch { return one; } },
     get src() { return url(this, 'src'); }, set src(v) { made.setAttribute.call(this, 'src', v); wants(this); },
     decode() { const m = mine(this); return m.busy ? new Promise((...both) => { (m.waits ??= []).push(both); }) : m.asked && !m.good ? Promise.reject(new DOMException('There is no picture.', 'EncodingError')) : Promise.resolve(); },
   });

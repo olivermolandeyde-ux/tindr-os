@@ -1649,6 +1649,35 @@ pub fn set_up(vm: &mut Vm, helper: Id) {
 }
 
 /// The page as it is now, for it to be laid out: `None` for what is not drawn.
+/// An `<img>` or what else shows a picture, without what is in it, with the set of files
+/// that the `<source>` before it in a `<picture>` has where that is the one to use.
+pub fn pictured(vm: &Vm, id: Id) -> Option<html::Element> {
+    let bare = |id: Id| {
+        let n = node(vm, id)?;
+        let attrs = n.attrs.iter();
+        Some(html::Element {
+            key: id,
+            tag: n.tag.to_string(),
+            attrs: attrs.map(|a| (a.0.to_string(), a.1.to_string())).collect(),
+            children: Vec::new(),
+        })
+    };
+    let mut el = bare(id)?;
+    let up = node(vm, id)?.parent;
+    if el.tag == "img" && node(vm, up).is_some_and(|n| &*n.tag == "picture") {
+        let window = page_of(vm).window;
+        let before = children(vm, up).into_iter().take_while(|one| *one != id);
+        let mut before = before.filter_map(bare);
+        if let Some(set) = before.find(|el| pictures::is_taken(el, window)) {
+            let of_set = |name: &str| matches!(name, "srcset" | "sizes");
+            el.attrs.retain(|a| a.0 != "src" && !of_set(&a.0));
+            el.attrs
+                .extend(set.attrs.into_iter().filter(|a| of_set(&a.0)));
+        }
+    }
+    Some(el)
+}
+
 pub fn picture_of(vm: &Vm, id: Id, depth: u32) -> Option<html::Node> {
     let n = node(vm, id)?;
     if depth > DEEPEST {

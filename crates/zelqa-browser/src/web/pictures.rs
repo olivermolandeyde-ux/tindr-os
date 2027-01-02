@@ -8,6 +8,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
+use super::dom::{Child, Dom};
 use super::sheet::{split_top, window_is};
 use super::value::{Units, length};
 use crate::html::Element;
@@ -234,29 +235,33 @@ pub fn told(value: &str, from: &str) -> String {
 /// of most pages, and no more to unpack than it need be.
 const TAKEN_AT: u32 = 640;
 
-/// From a set that says how wide each is: the narrowest that is as wide as `wanted`,
-/// and else the widest. `None` for a set that does not say.
-fn wide_enough(set: &str, wanted: u32) -> Option<&str> {
+/// The addresses in a set, and what each is said to be: `900w`, `2x` or nothing.
+fn in_set(set: &str) -> impl Iterator<Item = (&str, &str)> {
     let mut rest = set;
-    let mut best: Option<(u32, &str)> = None;
-    loop {
+    core::iter::from_fn(move || {
         rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
         if rest.is_empty() {
-            break;
+            return None;
         }
         // An address may hold commas and no space; what it is said to be ends at one.
         let end = rest.find(|c: char| c.is_ascii_whitespace());
         let (address, after) = rest.split_at(end.unwrap_or(rest.len()));
         if address.ends_with(',') {
             rest = after;
-            continue;
+            return Some((address.trim_end_matches(','), ""));
         }
         let (said, after) = after.split_once(',').unwrap_or((after, ""));
         rest = after;
-        let width = said
-            .trim()
-            .strip_suffix('w')
-            .and_then(|n| n.parse::<u32>().ok());
+        Some((address, said.trim()))
+    })
+}
+
+/// From a set that says how wide each is: the narrowest that is as wide as `wanted`,
+/// and else the widest. `None` for a set that does not say.
+fn wide_enough(set: &str, wanted: u32) -> Option<&str> {
+    let mut best: Option<(u32, &str)> = None;
+    for (address, said) in in_set(set) {
+        let width = said.strip_suffix('w').and_then(|n| n.parse::<u32>().ok());
         // What is written into the address itself stands for a picture to come.
         let Some(width) = width.filter(|_| !address.starts_with("data:")) else {
             continue;
@@ -269,6 +274,27 @@ fn wide_enough(set: &str, wanted: u32) -> Option<&str> {
         });
     }
     best.map(|b| b.1)
+}
+
+/// From a set that says how sharp each is: the least sharp that is no less so than the
+/// screen, which has one pixel to each, and else the sharpest.
+fn sharp_enough(set: &str) -> Option<(f32, &str)> {
+    let mut best: Option<(f32, &str)> = None;
+    for (address, said) in in_set(set) {
+        let sharp = match said.strip_suffix('x') {
+            Some(sharp) => sharp.parse::<f32>().ok(),
+            None => said.is_empty().then_some(1.0),
+        };
+        let Some(sharp) = sharp.filter(|s| *s > 0.0 && !address.starts_with("data:")) else {
+            continue;
+        };
+        best = Some(match best {
+            Some(was) if was.0 >= 1.0 && (sharp < 1.0 || sharp >= was.0) => was,
+            Some(was) if was.0 < 1.0 && sharp <= was.0 => was,
+            _ => (sharp, address),
+        });
+    }
+    best
 }
 
 /// How wide a picture from a set by widths is, by its `sizes`: that, and not the pixels
@@ -334,6 +360,52 @@ pub fn is_pictured(el: &Element) -> bool {
         && (said || from.starts_with("data:image/") || ENDS.iter().any(|e| end.ends_with(e)))
 }
 
+/// Whether a `<source>` before an `<img>` in a `<picture>` is for this window, and of a kind
+/// that can be read here.
+pub fn is_taken(el: &Element, (wide, high): (f32, f32)) -> bool {
+    const KNOWN: [&str; 9] = [
+        "png",
+        "jpeg",
+        "jpg",
+        "gif",
+        "webp",
+        "svg+xml",
+        "bmp",
+        "x-icon",
+        "vnd.microsoft.icon",
+    ];
+    let set = el.attr("srcset").unwrap_or("").trim();
+    if el.tag != "source" || set.is_empty() {
+        return false;
+    }
+    let kind = el.attr("type").unwrap_or("").trim().to_ascii_lowercase();
+    let kind = kind.split(';').next().unwrap_or("").trim_end();
+    let known = match kind.strip_prefix("image/") {
+        Some(kind) => KNOWN.contains(&kind),
+        None => kind.is_empty() && !set.to_ascii_lowercase().contains(".avif"),
+    };
+    let media = el.attr("media").unwrap_or("").trim();
+    known && (media.is_empty() || window_is(media, wide, high))
+}
+
+/// The element that says which file the picture of `<img>` is: itself, or the first
+/// `<source>` before it that fits.
+pub fn chosen<'a>(dom: &Dom<'a>, at: usize, window: (f32, f32)) -> &'a Element {
+    let own = dom.nodes[at].el;
+    let around = dom.nodes[at].parent.map(|up| &dom.nodes[up]);
+    let Some(around) = around.filter(|up| own.tag == "img" && up.el.tag == "picture") else {
+        return own;
+    };
+    let before = around.children.iter().filter_map(|c| match c {
+        Child::Element(one) => Some(*one),
+        Child::Text(_) => None,
+    });
+    let mut before = before
+        .take_while(|one| *one != at)
+        .map(|one| dom.nodes[one].el);
+    before.find(|el| is_taken(el, window)).unwrap_or(own)
+}
+
 /// Where the picture of `<img>` is. Pages that put it in later by script keep it in
 /// `data-src`, and some name only a set to choose from.
 pub fn source(el: &Element, window: (f32, f32)) -> Option<&str> {
@@ -359,11 +431,11 @@ pub fn source(el: &Element, window: (f32, f32)) -> Option<&str> {
         return Some(chosen);
     }
     let own = said("src");
+    // `src` is as one that is as sharp as the screen.
+    let sharp = said("srcset").and_then(sharp_enough);
+    if let Some((_, chosen)) = sharp.filter(|s| own.is_none() || s.0 <= 1.0) {
+        return Some(chosen);
+    }
     let later = said("data-src").filter(|_| own.is_none_or(|s| s.starts_with("data:")));
-    later.or(own).or_else(|| {
-        // An address may hold commas; a candidate ends where a space or the comma after
-        // it is.
-        let first = said("srcset")?.split_ascii_whitespace().next()?;
-        Some(first.trim_end_matches(','))
-    })
+    later.or(own)
 }

@@ -281,19 +281,9 @@ impl Scripts {
     /// Pictures that scripts wait for: each element, without what is in it.
     pub fn wants(&mut self) -> Vec<Element> {
         let all = core::mem::take(&mut page(&mut self.vm).wants);
-        let each = all.into_iter().filter_map(|id| {
-            let n = nodes::node(&self.vm, id)?;
-            Some(Element {
-                key: id,
-                tag: n.tag.to_string(),
-                attrs: n
-                    .attrs
-                    .iter()
-                    .map(|a| (a.0.to_string(), a.1.to_string()))
-                    .collect(),
-                children: Vec::new(),
-            })
-        });
+        let each = all
+            .into_iter()
+            .filter_map(|id| nodes::pictured(&self.vm, id));
         each.collect()
     }
 
