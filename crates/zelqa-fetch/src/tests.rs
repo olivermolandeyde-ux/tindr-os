@@ -330,6 +330,7 @@ fn what_is_asked_of_the_server_is_as_a_server_expects() {
     let asked = text(&page);
     assert!(asked.contains("\r\nHost: kjede.test\r\n"), "{asked}");
     assert!(asked.contains("Accept-Encoding: gzip, br"), "{asked}");
+    assert!(asked.contains("Accept-Language: nb-NO,nb;"), "{asked}");
     let page = run("http://kjede.test/uten", ROOT).unwrap();
     assert_eq!(text(&page), "slutt ved lukking");
 }

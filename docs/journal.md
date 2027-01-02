@@ -3462,3 +3462,5 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
   som passer vinduet og er av en type vi kan lese, og `srcset` med `2x` velges etter skjermen. `currentSrc` og
   `naturalWidth` sier det som er sant. Hjelpetekst i felter følger fargen og skriften siden ber om.
 - Full QEMU-prøve av ba2744a på ARM: 135 av 135.
+- Nett sier nå til nettsidene hvilket språk leseren vil ha (`Accept-Language`, norsk først). YouTube, React, MDN
+  og Vue er holdt opp mot Chromium på nytt: YouTube ser lik ut, med norsk tekst, ikoner og meny.

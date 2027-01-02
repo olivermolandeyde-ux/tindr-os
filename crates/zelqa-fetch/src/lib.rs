@@ -21,6 +21,9 @@ use zelqa_net::dns;
 use zelqa_net::http::{Request, Response, ResponseParser, build_request};
 use zelqa_net::tls::{Client as Tls, TlsError};
 
+/// The languages of the one who reads, the best first.
+const LANGUAGES: &str = "nb-NO,nb;q=0.9,no;q=0.8,nn;q=0.7,en;q=0.6";
+
 pub use pool::Pool;
 pub use url::Url;
 pub use zelqa_net::tls::Anchor;
@@ -462,6 +465,10 @@ impl Fetch {
         headers.push(("Connection", "keep-alive"));
         if !has("user-agent") {
             headers.push(("User-Agent", "ZELQA/1.0"));
+        }
+        // Pages are written in more than one language, and ask for the one to be used.
+        if !has("accept-language") {
+            headers.push(("Accept-Language", LANGUAGES));
         }
         if !has("accept") {
             headers.push(("Accept", "text/html,text/plain,*/*"));
