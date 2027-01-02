@@ -513,15 +513,31 @@
   // ----- forms -----
 
   const formOf = el => { const id = made.getAttribute.call(el, 'form'); return id ? document.getElementById(id) : el.closest('form'); };
+  // What is wrong with what is written in a field: the rules for it are in the machine.
+  class ValidityState { constructor(el) { Object.defineProperty(this, state, { value: el }); } }
+  const wrongs = { valueMissing: 1, typeMismatch: 2, patternMismatch: 4, tooLong: 8, tooShort: 16, rangeUnderflow: 32, rangeOverflow: 64, stepMismatch: 128, badInput: 256, customError: 512 };
+  const wrongIn = el => N.faults(el)?.[0] ?? 0;
+  for (const [name, bit] of Object.entries(wrongs)) Object.defineProperty(ValidityState.prototype, name, { get() { return !!(wrongIn(this[state]) & bit); }, enumerable: true, configurable: true });
+  Object.defineProperty(ValidityState.prototype, 'valid', { get() { return !wrongIn(this[state]); }, enumerable: true, configurable: true });
+  H.ValidityState = ValidityState;
+  const blame = el => { el.focus(); N.tell(el, el.validationMessage); };
   const field = {
     get form() { return formOf(this); },
     get labels() { return document.querySelectorAll('label').filter(l => l.control === this); },
-    get validity() { const bare = !!this.required && !this.value; return { valid: !bare, valueMissing: bare, customError: false, typeMismatch: false, patternMismatch: false }; },
-    get validationMessage() { return ''; }, get willValidate() { return !this.disabled; },
-    checkValidity() { return this.validity.valid || (this.dispatchEvent(new Event('invalid', { cancelable: true })), false); },
-    reportValidity() { return this.checkValidity(); }, setCustomValidity() { },
+    get validity() { return hold(this, 'validity', () => new ValidityState(this)); },
+    get validationMessage() { const f = N.faults(this); return !f || !f[0] ? '' : f[0] & 512 ? mine(this).blamed : f[1]; }, get willValidate() { return !!N.faults(this); },
+    checkValidity() { return !N.faults(this)?.[0] || (this.dispatchEvent(new Event('invalid', { cancelable: true })), false); },
+    reportValidity() {
+      if (!N.faults(this)?.[0]) return true;
+      if (this.dispatchEvent(new Event('invalid', { cancelable: true }))) blame(this);
+      return false;
+    },
+    setCustomValidity(v) { v = String(v); mine(this).blamed = v; N.blame(this, v); },
   };
   const isTick = el => el.type === 'checkbox' || el.type === 'radio';
+  // What is marked in a field: at the end of what a script wrote, or at the start of what the page says.
+  const isWritten = el => el.localName === 'textarea' || /^(text|search|url|tel|password)$/.test(el.type);
+  const spot = el => { const most = el.value.length, at = N.caret(el); return at ? at.map(v => Math.min(v, most)) : N.value(el) === null ? [0, 0] : [most, most]; };
   const typed = {
     get defaultValue() { return this.localName === 'textarea' ? this.textContent : made.getAttribute.call(this, 'value') || ''; },
     set defaultValue(v) { if (this.localName === 'textarea') this.textContent = v; else made.setAttribute.call(this, 'value', v); },
@@ -530,10 +546,28 @@
       if (/^(checkbox|radio|hidden|submit|button|reset)$/.test(this.type)) made.setAttribute.call(this, 'value', v);
       else N.setValue(this, v === null ? '' : String(v));
     },
-    select() { this.focus(); }, setSelectionRange() { }, setRangeText(v) { this.value = v; },
-    get selectionStart() { return this.value.length; }, set selectionStart(v) { },
-    get selectionEnd() { return this.value.length; }, set selectionEnd(v) { },
-    selectionDirection: 'none', get textLength() { return this.value.length; },
+    select() { if (isWritten(this)) N.setCaret(this, 0, this.value.length); this.dispatchEvent(new Event('select', { bubbles: true })); },
+    setSelectionRange(from, to, way) {
+      if (!isWritten(this)) throw new DOMException(`Failed to execute 'setSelectionRange' on 'HTMLInputElement': The input element's type ('${this.type}') does not support selection.`, 'InvalidStateError');
+      const most = this.value.length;
+      to = Math.min(to >>> 0, most);
+      from = Math.min(from >>> 0, to);
+      mine(this).way = way === 'backward' && from < to ? way : 'forward';
+      N.setCaret(this, from, to);
+    },
+    setRangeText(v, from = this.selectionStart, to = this.selectionEnd, how = 'preserve') {
+      v = String(v);
+      const old = this.value, [a, b] = spot(this);
+      if (from > to) throw new DOMException("Failed to execute 'setRangeText': The start index is larger than the end index.", 'IndexSizeError');
+      from = Math.min(from, old.length); to = Math.min(to, old.length);
+      this.value = old.slice(0, from) + v + old.slice(to);
+      const end = from + v.length, more = v.length - (to - from), moved = (at, close) => at > to ? at + more : at > from ? close : at;
+      this.setSelectionRange(...({ select: [from, end], start: [from, from], end: [end, end] }[how] ?? [moved(a, from), moved(b, end)]));
+    },
+    get selectionStart() { return isWritten(this) ? spot(this)[0] : null; }, set selectionStart(v) { this.setSelectionRange(v, Math.max(v, this.selectionEnd)); },
+    get selectionEnd() { return isWritten(this) ? spot(this)[1] : null; }, set selectionEnd(v) { this.setSelectionRange(Math.min(this.selectionStart, v), v); },
+    get selectionDirection() { return isWritten(this) ? mine(this).way ?? 'forward' : null; }, set selectionDirection(v) { this.setSelectionRange(this.selectionStart, this.selectionEnd, v); },
+    get textLength() { return this.value.length; },
   };
   const input = kind('HTMLInputElement', 'input', {
     get type() { return (made.getAttribute.call(this, 'type') || 'text').toLowerCase(); }, set type(v) { made.setAttribute.call(this, 'type', v); },
@@ -701,7 +735,13 @@
         N.setTicked(e, null);
       }
     },
-    checkValidity() { return this.elements.every(e => !e.checkValidity || e.checkValidity()); }, reportValidity() { return this.checkValidity(); },
+    checkValidity() { return this.elements.filter(e => e.checkValidity && !e.checkValidity()).length === 0; },
+    reportValidity() {
+      // All are told, and the reader of the first.
+      const wrong = this.elements.filter(e => e.checkValidity && N.faults(e)?.[0]), open = wrong.filter(e => e.dispatchEvent(new Event('invalid', { cancelable: true })));
+      if (open.length) blame(open[0]);
+      return !wrong.length;
+    },
   });
   text('name target enctype autocomplete acceptCharset', form);
   flag('noValidate', form);
@@ -714,7 +754,7 @@
     },
   }));
   const submit = (form, by) => {
-    if (!form || !form.noValidate && !form.checkValidity()) return;
+    if (!form || !form.noValidate && !by?.hasAttribute('formnovalidate') && !form.reportValidity()) return;
     if (form.dispatchEvent(new eventKinds.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: by }))) N.send(form, by);
   };
 
@@ -773,7 +813,7 @@
       if (to && does && typeof to[does] === 'function') to[does]();
     } else if (/^(submit|image)$/.test(field.type)) {
       const form = formOf(field), how = field.getAttribute('formmethod') ?? form?.getAttribute('method');
-      if (form && /^dialog$/i.test(how ?? '')) { if (form.noValidate || form.checkValidity()) form.closest('dialog')?.close(field.value || undefined); } else submit(form, field);
+      if (form && /^dialog$/i.test(how ?? '')) { if (form.noValidate || field.hasAttribute('formnovalidate') || form.reportValidity()) form.closest('dialog')?.close(field.value || undefined); } else submit(form, field);
     }
     else if (field.type === 'reset') formOf(field)?.reset();
   };

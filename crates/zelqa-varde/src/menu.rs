@@ -17,6 +17,32 @@ pub(crate) fn room_for_name(wide: i32, k: i32) -> i32 {
     wide - EDGES * k
 }
 
+/// Something the reader is told about a field of a web page, until they do something.
+#[derive(Debug, Clone)]
+pub(crate) struct Tip {
+    /// The node of the web page, the place of the field in that page, and where it is in
+    /// the window.
+    pub node: i32,
+    pub at: usize,
+    pub field: Rect,
+    pub words: String,
+}
+
+impl Tip {
+    /// Where it stands in a window `w` by `h`, when its words are `wide`: under the field,
+    /// or over it where there is no room.
+    pub fn frame(&self, wide: i32, (w, h, k): (i32, i32, i32)) -> Rect {
+        let (wide, high) = ((wide + 48 * k).min(w - 16 * k), 36 * k);
+        let below = self.field.y + self.field.h + 6 * k;
+        let y = match below + high + 8 * k <= h {
+            true => below,
+            false => self.field.y - high - 6 * k,
+        };
+        let x = self.field.x.min(w - wide - 8 * k).max(8 * k);
+        Rect::new(x, y, wide, high)
+    }
+}
+
 /// An open list of choices.
 #[derive(Debug, Clone)]
 pub(crate) struct Menu {

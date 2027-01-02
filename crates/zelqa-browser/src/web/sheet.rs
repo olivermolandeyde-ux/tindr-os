@@ -12,6 +12,7 @@ use core::cell::Cell;
 use core::cmp::Reverse;
 
 use super::dom::{Dom, Marks, mark};
+use super::faults::{OVER, UNDER};
 use super::letters;
 
 /// The most rules kept of all of a page's sheets.
@@ -125,6 +126,9 @@ enum Asks {
     Enabled,
     Valid,
     Invalid,
+    /// What is written is between the ends the page sets, or is not.
+    Within,
+    Outside,
     Unsettled,
 }
 
@@ -1780,6 +1784,8 @@ fn pseudo(name: &str, inside: Option<&str>, depth: usize) -> Option<Simple> {
         "read-only" => Simple::Field(Asks::ReadOnly),
         "valid" => Simple::Field(Asks::Valid),
         "invalid" => Simple::Field(Asks::Invalid),
+        "in-range" => Simple::Field(Asks::Within),
+        "out-of-range" => Simple::Field(Asks::Outside),
         "indeterminate" => Simple::Field(Asks::Unsettled),
         "defined" => Simple::Defined,
         "open" => Simple::Open,
@@ -2118,11 +2124,8 @@ impl Live for Dom<'_> {
             .as_ref()
             .is_some_and(|t| t.contains(&(at as usize)))
     }
-    fn is_empty(&self, at: u32) -> bool {
-        match &self.ticked {
-            Some(_) => self.empty.contains(&(at as usize)),
-            None => self.attr(at, "value").is_none_or(str::is_empty),
-        }
+    fn faults(&self, at: u32) -> Option<u16> {
+        self.faults.get(&(at as usize)).copied()
     }
     fn focused(&self) -> Option<u32> {
         self.focused.map(|f| f as u32)
@@ -2161,7 +2164,7 @@ fn leads(join: Join, live: &dyn Live, at: u32, anchor: u32) -> bool {
 }
 
 /// The element after `at` in a page, inside `top`; past what is in `at` when not `down`.
-fn onward(live: &dyn Live, top: u32, at: u32, down: bool) -> Option<u32> {
+pub(super) fn onward(live: &dyn Live, top: u32, at: u32, down: bool) -> Option<u32> {
     if down && let Some(first) = live.first(at) {
         return Some(first);
     }
@@ -2314,19 +2317,7 @@ fn field_is(asks: Asks, live: &dyn Live, at: u32) -> bool {
             false
         }
     };
-    let wrong = |one: u32| {
-        let has = |name: &str| live.attr(one, name).is_some();
-        let tag = live.tag(one);
-        if !matches!(tag, "input" | "select" | "textarea") || has("disabled") || has("readonly") {
-            return false;
-        }
-        let kind = live.attr(one, "type").unwrap_or("").to_ascii_lowercase();
-        match kind.as_str() {
-            "checkbox" | "radio" => has("required") && !live.ticked(one),
-            "submit" | "button" | "reset" | "image" | "hidden" => false,
-            _ => has("required") && live.is_empty(one),
-        }
-    };
+    let wrong = |one: u32| live.faults(one).is_some_and(|f| f != 0);
     let any_wrong = || match tag.as_str() {
         "form" | "fieldset" => {
             let mut next = live.first(at);
@@ -2350,8 +2341,23 @@ fn field_is(asks: Asks, live: &dyn Live, at: u32) -> bool {
             (is_field || matches!(tag.as_str(), "button" | "option" | "optgroup" | "fieldset"))
                 && !is_off()
         }
-        Asks::Valid => checked && !any_wrong(),
+        Asks::Valid => {
+            checked
+                && !any_wrong()
+                && (tag == "form" || tag == "fieldset" || live.faults(at).is_some())
+        }
         Asks::Invalid => checked && any_wrong(),
+        Asks::Within | Asks::Outside => {
+            let ends = match kind.as_str() {
+                "range" => true,
+                "number" | "date" | "month" | "week" | "time" | "datetime-local" => {
+                    has("min") || has("max")
+                }
+                _ => false,
+            };
+            let out = live.faults(at).map(|f| f & (UNDER | OVER) != 0);
+            tag == "input" && ends && out == Some(asks == Asks::Outside)
+        }
         Asks::Unsettled => tag == "progress" && !has("value"),
     }
 }
@@ -2403,9 +2409,9 @@ pub trait Live {
     fn over_all(&self, at: u32) -> u8;
     /// What `:scope` is.
     fn scope(&self) -> Option<u32>;
-    /// Whether nothing is written or chosen in a field.
-    fn is_empty(&self, at: u32) -> bool {
-        self.attr(at, "value").is_none_or(str::is_empty)
+    /// What is wrong with what is written in a field; nothing for one that is left alone.
+    fn faults(&self, _: u32) -> Option<u16> {
+        None
     }
     /// The name of the place in the page that was gone to.
     fn target(&self) -> &str {

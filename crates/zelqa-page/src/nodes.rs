@@ -11,6 +11,8 @@ use alloc::vec::Vec;
 
 use zelqa_browser::html::{self, COMMENT, OLD_WAYS, Of, parse_inside, parse_whole};
 use zelqa_browser::html5::read_xml;
+use zelqa_browser::web::faults::{self, WRONG};
+use zelqa_browser::web::fields::{ON, VALUE};
 use zelqa_browser::web::pictures::{self, BOARD};
 use zelqa_browser::web::sheet::{
     HOST, Live, MODAL, POPPED, SHADE, Selector, UNKNOWN, live_fits, read_selectors,
@@ -42,6 +44,10 @@ pub struct Node {
     pub text: Text,
     /// Rules put in a `<style>` one by one.
     pub rules: String,
+    /// The user has written in it, and no script since.
+    pub typed: bool,
+    /// What is marked in it, in units of its text; the caret is at the end.
+    pub caret: Option<(u32, u32)>,
     pub parent: Id,
     pub first: Id,
     pub last: Id,
@@ -73,6 +79,8 @@ impl Node {
             attrs: Vec::new(),
             text: Text::empty(),
             rules: String::new(),
+            typed: false,
+            caret: None,
             parent: NONE,
             first: NONE,
             last: NONE,
@@ -1128,6 +1136,73 @@ impl Live for Seen<'_> {
     fn scope(&self) -> Option<u32> {
         self.scope
     }
+    fn faults(&self, at: u32) -> Option<u16> {
+        as_field(self.vm, at, faults::faults)?
+    }
+}
+
+/// What is written in the field `at` now, or the value of what is chosen in it.
+fn written_in(seen: &Seen<'_>, at: Id) -> String {
+    let Some(n) = node(seen.vm, at) else {
+        return String::new();
+    };
+    if &*n.tag == "select" {
+        let mut options = Vec::new();
+        let mut next = onward(seen.vm, at, at);
+        while next != NONE {
+            if node(seen.vm, next).is_some_and(|n| &*n.tag == "option") {
+                options.push(next);
+            }
+            next = onward(seen.vm, at, next);
+        }
+        let taken = n
+            .value
+            .as_ref()
+            .and_then(|v| v.read().parse::<usize>().ok());
+        let has = |o: &&Id, name: &str| seen.attr(**o, name).is_some();
+        let many = n.attr("multiple").is_some();
+        let chosen = match taken {
+            _ if many => options.iter().find(|o| seen.ticked(**o)),
+            Some(taken) => options.get(taken),
+            None => options
+                .iter()
+                .rev()
+                .find(|o| has(o, "selected"))
+                .or_else(|| options.iter().find(|o| !has(o, "disabled"))),
+        };
+        return chosen.map_or_else(String::new, |&o| match seen.attr(o, "value") {
+            Some(v) => v.to_string(),
+            None => said_in(seen.vm, o).trim().to_string(),
+        });
+    }
+    match &n.value {
+        Some(v) => v.read(),
+        None if &*n.tag == "textarea" => said_in(seen.vm, at),
+        None => n.attr("value").unwrap_or("").to_string(),
+    }
+}
+
+/// Asks something of the field `at` as it is now.
+pub fn as_field<T>(vm: &Vm, at: Id, ask: impl Fn(&faults::Held<'_>) -> T) -> Option<T> {
+    let n = node(vm, at)?;
+    if !matches!(&*n.tag, "input" | "select" | "textarea" | "button") {
+        return None;
+    }
+    let seen = Seen {
+        vm,
+        scope: None,
+        page: page_of(vm),
+    };
+    let text = written_in(&seen, at);
+    let of = n.attr("pattern").filter(|_| &*n.tag == "input");
+    Some(ask(&faults::Held {
+        live: &seen,
+        at,
+        text: &text,
+        changed: n.typed,
+        custom: !n.rules.is_empty(),
+        odd: of.is_some_and(|of| !text.is_empty() && !zelqa_js::is_all(&text, of)),
+    }))
 }
 
 /// The selectors a script has written, which are read once.
@@ -1732,6 +1807,22 @@ pub fn picture_of(vm: &Vm, id: Id, depth: u32) -> Option<html::Node> {
     }
     if &*n.tag == "canvas" && page_of(vm).boards.contains_key(&id) {
         el.attrs.push((BOARD.to_string(), pictures::board(id)));
+    }
+    if matches!(&*n.tag, "input" | "select" | "textarea" | "button")
+        && (!n.rules.is_empty() || n.typed || n.attr("pattern").is_some())
+        && let Some(wrong) = as_field(vm, id, |held| {
+            let all = [(held.custom, 'c'), (held.odd, 'p'), (held.changed, 't')];
+            let of = all.into_iter().filter(|w| w.0);
+            of.map(|w| w.1).collect::<String>()
+        })
+    {
+        el.attrs.push((WRONG.to_string(), wrong));
+    }
+    if let Some(text) = n.value.as_ref().filter(|_| &*n.tag != "option") {
+        el.attrs.push((VALUE.to_string(), text.read()));
+    }
+    if let Some(on) = n.on {
+        el.attrs.push((ON.to_string(), u8::from(on).to_string()));
     }
     match &*n.tag {
         // Nothing of these is drawn, but that they are there may count.

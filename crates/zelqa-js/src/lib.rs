@@ -39,6 +39,7 @@ pub use base::{gather, inspect, items, maker, tag};
 pub use big::Big;
 pub use module::Wanted;
 pub use names::{Name, n};
+pub use regex::is_all;
 pub use text::Text;
 pub use value::{
     ALL, Args, CHANGE, Fault, HIDDEN, Id, Key, Kind, LIST, Marker, NONE, Native, Res, State, Thing,

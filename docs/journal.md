@@ -3491,3 +3491,10 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
 - Finn bilsøk: lengste hakk fra 8–10 s til 3,7 s. Sider med «container queries» legges ut én gang, ikke tre–fire.
 - **Plantede feil:** 7 av 8 ble fanget i første runde, og den åttende har fått sin prøve. Den tilfeldige prøven granskeren
   foreslo (400 tilfeldige sammensetninger av ark) er nå fast.
+- **Felt kontrolleres på ordentlig:** e-post, nettadresse, mønster, minst og mest, trinn, dato, uke og klokke. `:invalid`,
+  `:in-range` og skriptets `validity` bruker de samme reglene, og 78 svar er like Chromium (`fields.html`). Et skjema som
+  ikke kan sendes, viser en boble under feltet som sier hvorfor, også på sider uten skript. Skript kan se og flytte markøren.
+- `getComputedStyle` kjenner nå det som er skrevet og krysset av.
+- **Høyre til venstre** følger hele regelen (UAX #9), med parenteser, prosent og tall: 1226 linjer er like et uavhengig program.
+- 256 håndskrevne oppsett med fasit fra Chromium er flyttet inn i repoet og kjøres hver gang (`testdata/boxes`).
+- **Plantede feil, runde 2:** 6 av 8 fanget; de to andre (containere og knapper) dekkes nå av oppsettprøvene.

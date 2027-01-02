@@ -107,6 +107,10 @@ pub enum Wish {
     Send(String, bool, String),
     /// A field that is to have the keyboard, or none.
     Focus(Id),
+    /// Where in the text of a field the next letter is to come, in units.
+    Caret(Id, u32),
+    /// Something the reader is to be told about a field.
+    Tell(Id, String),
 }
 
 pub struct Page {

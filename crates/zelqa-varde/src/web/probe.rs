@@ -169,6 +169,54 @@ mod tests {
         out
     }
 
+    /// Each line of `cases.txt` is a piece of a page, and the same of `want.txt` where a
+    /// grown browser puts all of its boxes; none may stand more than this off.
+    #[test]
+    fn boxes_stand_where_they_do_in_a_browser() {
+        const OFF: f64 = 1.6;
+        let cases = include_str!("../../testdata/boxes/cases.txt");
+        let want = include_str!("../../testdata/boxes/want.txt");
+        let all: Vec<String> = cases
+            .lines()
+            .enumerate()
+            .map(|(n, c)| alloc::format!("<div class=c id=c{n}>{c}</div>"))
+            .collect();
+        let page = include_str!("../../testdata/boxes/page.html").replace("CASES", &all.join("\n"));
+        let font = include_bytes!("../../../../assets/fonts/inter/Inter-Regular.otf");
+        let mut out = Vec::new();
+        let mut fetch = |ask: &Ask| {
+            let here = ask.url.ends_with("/inter.otf");
+            here.then(|| (200, Vec::new(), font.to_vec()))
+        };
+        let mut probe = Probe::new(&page, "http://x.test/a", (1280, 800));
+        probe.run(6000.0, &mut fetch, &mut |level, line| {
+            if level == "log" && line != "OVER" {
+                out.push(line.to_string());
+            }
+            line == "OVER"
+        });
+        assert_eq!(out.len(), want.lines().count());
+        let numbers = |line: &str| -> Vec<f64> {
+            let parts = line.split(' ').skip(1);
+            let each = parts.flat_map(|p| p.rsplit(':').next().unwrap_or(p).split(','));
+            each.filter_map(|v| v.parse().ok()).collect()
+        };
+        let mut wrong = Vec::new();
+        for ((own, want), case) in out.iter().zip(want.lines()).zip(cases.lines()) {
+            let (a, b) = (numbers(own), numbers(want));
+            let near = a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= OFF);
+            if !near || a.len() != b.len() {
+                wrong.push(alloc::format!("{case}\n  own  {own}\n  want {want}"));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+
     /// What `page` writes when the web has these files.
     fn lines_with(page: &str, files: &[(&str, &str)], most: f64) -> Vec<String> {
         let mut out = Vec::new();
@@ -255,17 +303,29 @@ mod tests {
     /// The pages of `zelqa-page` that are about how things look say here, where there is
     /// something to look at, the same as in a grown browser.
     #[test]
-    fn sheets_that_scripts_change_say_and_do_as_in_a_browser() {
-        let page = include_str!("../../../zelqa-page/testdata/sheets.html");
-        let want = include_str!("../../../zelqa-page/testdata/sheets.txt");
-        let said = lines(page, 700.0).join("\n");
-        if let Ok(to) = std::env::var("DUMP") {
-            std::fs::write(to, &said).unwrap();
+    fn sheets_and_fields_say_and_do_as_in_a_browser() {
+        let all = [
+            (
+                "sheets",
+                include_str!("../../../zelqa-page/testdata/sheets.html"),
+                include_str!("../../../zelqa-page/testdata/sheets.txt"),
+            ),
+            (
+                "fields",
+                include_str!("../../../zelqa-page/testdata/fields.html"),
+                include_str!("../../../zelqa-page/testdata/fields.txt"),
+            ),
+        ];
+        for (name, page, want) in all {
+            let said = lines(page, 700.0).join("\n");
+            if let Ok(to) = std::env::var("DUMP") {
+                std::fs::write(std::format!("{to}{name}.txt"), &said).unwrap();
+            }
+            for (n, (said, want)) in said.lines().zip(want.lines()).enumerate() {
+                assert_eq!(said, want, "line {} of {name}", n + 1);
+            }
+            assert_eq!(said.lines().count(), want.lines().count());
         }
-        for (n, (said, want)) in said.lines().zip(want.lines()).enumerate() {
-            assert_eq!(said, want, "line {}", n + 1);
-        }
-        assert_eq!(said.lines().count(), want.lines().count());
     }
 
     #[test]

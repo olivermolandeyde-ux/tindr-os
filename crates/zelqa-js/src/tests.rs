@@ -315,3 +315,17 @@ fn what_is_asked_through_brackets_and_rows_of_a_class_keep_their_kind() {
          RangeError\nRangeError\nRangeError\nfunction\nget x"
     );
 }
+
+#[test]
+fn a_field_is_as_its_pattern_says_from_end_to_end() {
+    for (text, pattern, fits) in [
+        ("abc", "[a-z]{3}", true),
+        ("abcd", "[a-z]{3}", false),
+        ("bcd", "a|bc", false),
+        ("bc", "a|bc", true),
+        ("x", "[", true),
+        ("æ1", r"\p{L}\d", true),
+    ] {
+        assert_eq!(super::is_all(text, pattern), fits, "{text} {pattern}");
+    }
+}

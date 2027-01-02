@@ -10,8 +10,14 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use super::dom::Dom;
+use super::faults::{Held, WRONG, faults, told};
 use super::sheet::Boxes;
 use crate::html::{Element, windows_1252};
+
+/// Attributes no page can write: what is written in a field, and whether it is ticked, when
+/// that is not as the page says.
+pub const VALUE: &str = "\u{1}value";
+pub const ON: &str = "\u{1}on";
 
 /// The longest text a field takes, and the most that is sent, in bytes.
 pub const MOST_WRITTEN: usize = 256 * 1024;
@@ -431,11 +437,32 @@ impl Fields {
         }
     }
 
+    /// As scripts left the fields of a page, told in its elements.
+    pub fn of_page(dom: &Dom<'_>) -> Self {
+        let mut fields = Self::default();
+        for (at, n) in dom.nodes.iter().enumerate() {
+            if let Some(text) = n.el.attr(VALUE) {
+                match control(n.el) {
+                    Some(Control::Choice) => {
+                        let chosen = text.parse().unwrap_or(usize::MAX);
+                        fields.chosen.insert(at, chosen);
+                    }
+                    _ => {
+                        fields.written.insert(at, text.to_string());
+                    }
+                }
+            }
+            if let Some(on) = n.el.attr(ON) {
+                fields.ticked.insert(at, on == "1");
+            }
+        }
+        fields
+    }
+
     /// Tells `dom` what is ticked, chosen and not yet written, for the page's style.
     pub fn show_in(&self, dom: &mut Dom<'_>) {
         let mut ticked = BTreeSet::new();
         let mut unwritten = BTreeSet::new();
-        let mut empty = BTreeSet::new();
         for at in 0..dom.nodes.len() {
             let el = dom.nodes[at].el;
             match control(el) {
@@ -449,18 +476,12 @@ impl Fields {
                         ticked.extend(all.into_iter().filter(is));
                     } else if let Some(n) = self.choice(dom, at) {
                         ticked.insert(all[n]);
-                        if value_of(dom, all[n]).is_empty() {
-                            empty.insert(at);
-                        }
-                    } else {
-                        empty.insert(at);
                     }
                 }
-                Some(Control::Line(_) | Control::Area) if self.text(dom, at).is_empty() => {
-                    empty.insert(at);
-                    if el.attr("placeholder").is_some() {
-                        unwritten.insert(at);
-                    }
+                Some(Control::Line(_) | Control::Area)
+                    if el.attr("placeholder").is_some() && self.text(dom, at).is_empty() =>
+                {
+                    unwritten.insert(at);
                 }
                 _ => {}
             }
@@ -473,8 +494,57 @@ impl Fields {
         };
         dom.ticked = Some(ticked);
         dom.unwritten = unwritten;
-        dom.empty = empty;
         dom.target.clone_from(&self.target);
+        for at in 0..dom.nodes.len() {
+            if let Some(found) = self.faults(dom, at) {
+                dom.faults.insert(at, found);
+            }
+        }
+    }
+
+    /// The field at `at` as it is now, for what is asked of it.
+    fn held<T>(&self, dom: &Dom<'_>, at: usize, ask: impl Fn(&Held<'_>) -> T) -> Option<T> {
+        let el = dom.nodes[at].el;
+        let text = match control(el)? {
+            Control::Choice => {
+                let chosen = self.choice(dom, at).map(|n| options(dom, at)[n]);
+                chosen.map_or_else(String::new, |o| value_of(dom, o))
+            }
+            _ => self.text(dom, at),
+        };
+        let wrong = el.attr(WRONG).unwrap_or("");
+        Some(ask(&Held {
+            live: dom,
+            at: at as u32,
+            text: &text,
+            changed: match el.attr(VALUE) {
+                Some(_) => wrong.contains('t'),
+                None => self.written.contains_key(&at),
+            },
+            custom: wrong.contains('c'),
+            odd: wrong.contains('p'),
+        }))
+    }
+
+    /// What is wrong with what is written in the field at `at`; nothing for one that is
+    /// left alone.
+    pub fn faults(&self, dom: &Dom<'_>, at: usize) -> Option<u16> {
+        self.held(dom, at, faults)?
+    }
+
+    /// The first field that keeps the form of `by` from being sent, and why.
+    pub fn in_the_way(&self, dom: &Dom<'_>, by: usize) -> Option<(usize, String)> {
+        let form = form_of(dom, by)?;
+        let lets = |at: usize, name: &str| dom.nodes[at].el.attr(name).is_some();
+        if lets(form, "novalidate") || lets(by, "formnovalidate") {
+            return None;
+        }
+        (0..dom.nodes.len()).find_map(|at| {
+            control(dom.nodes[at].el)?;
+            let wrong = self.faults(dom, at).filter(|f| *f != 0)?;
+            let why = self.held(dom, at, |held| told(held, wrong));
+            (form_of(dom, at) == Some(form)).then_some((at, why?))
+        })
     }
 
     /// Puts all in the form of `at` back to what the page says.

@@ -60,8 +60,8 @@ pub struct Dom<'a> {
     /// chosen, and what shows its placeholder. Unset, the page's own words count.
     pub(super) ticked: Option<BTreeSet<usize>>,
     pub(super) unwritten: BTreeSet<usize>,
-    /// The fields nothing is written in.
-    pub(super) empty: BTreeSet<usize>,
+    /// What is wrong with what is written in its fields.
+    pub(super) faults: BTreeMap<usize, u16>,
     /// The name of the place in the page that was gone to.
     pub(super) target: alloc::string::String,
     /// Whether anything on the page casts a shadow, and whose shadow the rule that is now
@@ -83,7 +83,7 @@ impl<'a> Dom<'a> {
             winners: OnceCell::new(),
             ticked: None,
             unwritten: BTreeSet::new(),
-            empty: BTreeSet::new(),
+            faults: BTreeMap::new(),
             target: alloc::string::String::new(),
             shaded: false,
             now: Cell::new(0),

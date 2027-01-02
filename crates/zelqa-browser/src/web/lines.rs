@@ -13,7 +13,7 @@ use super::boxes::{Bx, Kind, Word, wide};
 use super::flow::{Flow, Frag, Mark};
 use super::look::{Across, Display, Hang, Look};
 use super::value::{Len, PARTS, in_parts};
-use super::ways::{self, Way};
+use super::ways;
 
 /// How far the letters go over and under their line, and half the room around them.
 fn letters(look: &Look) -> (i32, i32) {
@@ -87,8 +87,20 @@ impl Put<'_> {
 /// What is on a line, where some of it goes to the left, in the order it stands there.
 #[inline(never)]
 fn turned(row: Vec<Put<'_>>, left: bool) -> Vec<Put<'_>> {
+    // All of the line as letters, where what is no letter is a sign of its own.
+    let mut letters: Vec<char> = Vec::new();
+    for put in &row {
+        match put {
+            Put::Word { text, .. } => letters.extend(text.chars()),
+            Put::Space(_) => letters.push(' '),
+            Put::Whole { .. } => letters.push('\u{fffc}'),
+            _ => {}
+        }
+    }
+    let levels = ways::levels(&letters, left);
     let mut all: Vec<Put<'_>> = Vec::with_capacity(row.len());
-    let mut own: Vec<Option<Way>> = Vec::with_capacity(row.len());
+    let mut own: Vec<u8> = Vec::with_capacity(row.len());
+    let (mut at, mut last) = (0, u8::from(left));
     for put in row {
         let Put::Word {
             b,
@@ -97,63 +109,47 @@ fn turned(row: Vec<Put<'_>>, left: bool) -> Vec<Put<'_>> {
             soft,
         } = put
         else {
+            own.push(match put {
+                Put::Space(_) | Put::Whole { .. } => {
+                    at += 1;
+                    levels[at - 1]
+                }
+                // What opens does so where that begins which comes in it.
+                Put::Open(..) => levels.get(at).copied().unwrap_or(last),
+                _ => last,
+            });
+            last = *own.last().unwrap_or(&last);
             all.push(put);
-            own.push(None);
             continue;
         };
-        // The room before a word, and the signs at its ends, may go another way than it.
-        let is_way = |c: char| ways::way(c).is_some();
-        let from = text.find(is_way);
-        let end = text.char_indices().rfind(|c| is_way(c.1));
-        let end = end.map_or(text.len(), |(at, c)| at + c.len_utf8());
-        let spaces = text.len() - text.trim_start_matches(' ').len();
-        let from = match from {
-            Some(from) if ways::goes_left(&text) => from,
-            _ => spaces,
-        };
-        let end = if ways::goes_left(&text) {
-            end
-        } else {
-            text.len()
-        };
-        let parts = [
-            &text[..spaces],
-            &text[spaces..from],
-            &text[from..end],
-            &text[end..],
-        ];
-        let mut room = whole;
-        let last = parts.iter().rposition(|p| !p.is_empty());
-        for (n, part) in parts.into_iter().enumerate().filter(|(_, p)| !p.is_empty()) {
+        // Parts of a word may go another way than the rest.
+        let (mut room, mut rest) = (whole, &text[..]);
+        while let Some(&level) = levels.get(at).filter(|_| !rest.is_empty()) {
+            let count = rest.chars().count();
+            let same = levels[at..at + count].iter().position(|l| *l != level);
+            let end = same.and_then(|n| rest.char_indices().nth(n));
+            let (part, after) = rest.split_at(end.map_or(rest.len(), |e| e.0));
             // Together they are as wide as they were.
-            let own_room = if Some(n) == last {
-                room
-            } else {
-                wide(part, &b.look)
+            let own_room = match after.is_empty() {
+                true => room,
+                false => wide(part, &b.look),
             };
             room -= own_room;
-            // A number goes with what is written before it.
-            let before = own.iter().rev().find_map(|w| *w);
-            let before = before.unwrap_or(if left { Way::Left } else { Way::Right });
-            let way = match ways::first_way(part) {
-                None if part.contains(ways::is_digit) => Some(before),
-                way => way,
+            (at, rest, last) = (at + part.chars().count(), after, level);
+            own.push(level);
+            let text = match level % 2 {
+                1 => ways::from_the_left(part),
+                _ => String::from(part),
             };
-            own.push(way);
             all.push(Put::Word {
                 b,
-                text: String::from(part),
+                text,
                 wide: own_room,
                 soft,
             });
         }
     }
-    let (order, own) = ways::order(&own, left);
-    for (put, way) in all.iter_mut().zip(own) {
-        if let (Put::Word { text, .. }, Way::Left) = (put, way) {
-            *text = ways::from_the_left(text);
-        }
-    }
+    let order = ways::order(&own);
     // What opens still does so before what closes it.
     let mut place: Vec<usize> = (0..all.len()).map(|_| 0).collect();
     for (at, n) in order.iter().enumerate() {

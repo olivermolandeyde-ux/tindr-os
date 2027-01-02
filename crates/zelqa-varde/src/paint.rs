@@ -8,7 +8,7 @@ use crate::layout::{
     BOX, Layout, SWITCH, WALLPAPERS, arrow, cross, face, fitted, label_style, lines, picked, plays,
     style_of, theme, width_of, write,
 };
-use crate::menu::{Menu, room_for_name};
+use crate::menu::{Menu, Tip, room_for_name};
 use crate::tree::{Kind, Look, Node, Tree, prop};
 use crate::web::Stop;
 use alloc::borrow::Cow;
@@ -66,6 +66,8 @@ pub(crate) struct Scene<'a> {
     pub open: Option<(i32, usize)>,
     /// The open list of a choice on a web page.
     pub menu: Option<&'a Menu>,
+    /// What is told of a field on a web page.
+    pub tip: Option<&'a Tip>,
     /// The link of a web page the keyboard is on.
     pub link: Option<(i32, usize)>,
     /// What is dragged, and where the pointer is.
@@ -137,6 +139,9 @@ impl Scene<'_> {
         }
         if let Some(menu) = self.menu {
             self.menu_list(c, menu);
+        }
+        if let Some(tip) = self.tip {
+            self.told(c, tip);
         }
         if let Some((id, x, y)) = self.dragged
             && let Some(i) = self.tree.find(id)
@@ -1054,6 +1059,26 @@ impl Scene<'_> {
                 scene.words(c, &n.text, row, place, edit, baseline(place, &style));
             }
         });
+    }
+
+    /// What the reader is told about a field, with a sign that it is to be seen to.
+    fn told(&self, c: &mut Canvas<'_>, tip: &Tip) {
+        let k = self.k;
+        let p = Appearance::Light.with_contrast(self.p.is_high()).palette();
+        let (style, _) = style_of(Look::Normal, k);
+        let wide = crate::layout::width_of(&tip.words, &style);
+        let r = tip.frame(wide, (c.width(), c.height(), k));
+        overlay(c, p, r, k);
+        c.fill_round_rect(r, 10 * k, p.surface_raised, 255);
+        let sign = Rect::new(r.x + 10 * k, r.y + (r.h - 18 * k) / 2, 18 * k, 18 * k);
+        c.fill_round_rect(sign, 9 * k, p.signal, 255);
+        let mark = Rect::new(sign.x + 8 * k, sign.y + 4 * k, 2 * k, 6 * k);
+        c.fill_round_rect(mark, k, p.on_signal, 255);
+        let dot = Rect::new(mark.x, mark.y + 8 * k, 2 * k, 2 * k);
+        c.fill_round_rect(dot, k, p.on_signal, 255);
+        let room = r.w - 48 * k;
+        let at = (sign.x + sign.w + 8 * k, baseline(r, &style));
+        write(c, &fit(&tip.words, &style, room), at, &style, p.text);
     }
 
     /// The open list of a choice on a web page.

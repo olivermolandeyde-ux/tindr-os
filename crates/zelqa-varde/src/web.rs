@@ -124,6 +124,8 @@ pub(crate) enum Did {
     Nothing,
     /// The page looks otherwise.
     Changed,
+    /// The reader is to be told something about the field at this place of the page.
+    Tell(usize, String),
     /// A form was sent: where to, and what goes along when it is not in the address.
     Sent {
         url: String,
@@ -227,7 +229,7 @@ impl zelqa_page::Measure for Measured {
     }
 
     fn part_places(&self, root: &Element) -> Stands {
-        let mut fields = Fields::default();
+        let mut fields = Fields::of_page(&Dom::new(root));
         fields.moves = self.moves.clone();
         fields.known = self.known.clone();
         if !self.rolled.is_empty() {
@@ -965,6 +967,31 @@ impl Page {
                     let did = self.sent(Sending { action, post, body });
                     out.push(Wished::Did(did));
                 }
+                Wish::Tell(key, words) => {
+                    let doc = self.doc();
+                    let dom = Dom::new(&doc.root);
+                    let at = dom.nodes.iter().position(|n| n.el.key == key);
+                    out.extend(at.map(|at| Wished::Did(Did::Tell(at, words))));
+                }
+                Wish::Caret(key, to) => {
+                    let doc = self.doc();
+                    let dom = Dom::new(&doc.root);
+                    let mut fields = self.fields.borrow_mut();
+                    if let Some((at, _)) = fields.focus
+                        && dom.nodes.get(at).is_some_and(|n| n.el.key == key)
+                    {
+                        let text = fields.text(&dom, at);
+                        let mut units = 0;
+                        let past = text.char_indices().find(|(_, c)| {
+                            units += c.len_utf16();
+                            units > to as usize
+                        });
+                        fields.focus = Some((at, past.map_or(text.len(), |p| p.0)));
+                        fields.follow = true;
+                        drop(fields);
+                        out.push(Wished::Did(self.changed()));
+                    }
+                }
                 Wish::Focus(key) => {
                     let doc = self.doc();
                     let dom = Dom::new(&doc.root);
@@ -1129,6 +1156,7 @@ impl Page {
         if let Some(scripts) = &mut *self.scripts.borrow_mut() {
             scripts.write(n.el.key, text.as_deref(), None);
         }
+        self.tell_caret();
         self.told(n.el.key, "input", &[], now);
         if choice {
             self.told(n.el.key, "change", &[], now);
@@ -1706,6 +1734,11 @@ impl Page {
             Some(Control::Choice) => held.step(&dom, at, 1),
             Some(Control::Reset) => held.reset(&dom, at),
             Some(Control::Submit) => {
+                if let Some(did) = self.in_the_way(&mut held, &dom, at) {
+                    drop(held);
+                    self.changed();
+                    return did;
+                }
                 let sending = held.send(&dom, at);
                 return sending.map_or(Did::Nothing, |s| self.sent(s));
             }
@@ -1740,6 +1773,11 @@ impl Page {
             Key::Char(c) if !c.is_control() => put = Some(c),
             Key::Enter if area => put = Some('\n'),
             Key::Enter => {
+                if let Some(did) = self.in_the_way(&mut held, &dom, at) {
+                    drop(held);
+                    self.changed();
+                    return Some(did);
+                }
                 let sending = held.send(&dom, at);
                 drop(held);
                 return Some(sending.map_or(Did::Nothing, |s| self.sent(s)));
@@ -1780,7 +1818,37 @@ impl Page {
             held.focus = Some((at, caret));
         }
         drop(held);
+        self.tell_caret();
         Some(self.changed())
+    }
+
+    /// Tells its scripts where the caret is now.
+    fn tell_caret(&self) {
+        let held = self.fields.borrow();
+        let (Some((at, caret)), Some(scripts)) = (held.focus, &mut *self.scripts.borrow_mut())
+        else {
+            return;
+        };
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
+        if let Some(n) = dom.nodes.get(at) {
+            let text = held.text(&dom, at);
+            let before = text.get(..caret.min(text.len())).unwrap_or(&text);
+            scripts.caret_is(n.el.key, before.encode_utf16().count() as u32);
+        }
+    }
+
+    /// What keeps the form of `by` from being sent, as it is told the reader.
+    fn in_the_way(&self, held: &mut Fields, dom: &Dom<'_>, by: usize) -> Option<Did> {
+        let (at, words) = held.in_the_way(dom, by)?;
+        if matches!(
+            fields::control(dom.nodes[at].el),
+            Some(Control::Line(_) | Control::Area)
+        ) {
+            held.focus = Some((at, held.text(dom, at).len()));
+            held.follow = true;
+        }
+        Some(Did::Tell(at, words))
     }
 
     /// Puts `new` where the caret is, as when it is pasted.

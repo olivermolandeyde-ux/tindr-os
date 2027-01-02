@@ -65,30 +65,13 @@ fn mirrored(c: char) -> char {
     }
 }
 
-/// A word that goes to the left, with its letters in the order they stand from the left:
-/// its digits, and letters of other languages in it, still go to the right.
+/// A part of a line that goes to the left, with its letters in the order they stand from the
+/// left.
 pub fn from_the_left(text: &str) -> String {
     let all: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut end = all.len();
     while end > 0 {
-        let last = all[end - 1];
-        if is_digit(last) || way(last) == Some(Way::Right) {
-            // All of the number or the word, with the signs inside it.
-            let mut from = end - 1;
-            for at in (0..end - 1).rev() {
-                if is_digit(all[at]) || way(all[at]) == Some(Way::Right) {
-                    from = at;
-                } else if !matches!(all[at], '.' | ',' | ':' | '/' | '-' | '\'' | '’' | '%')
-                    && !is_mark(all[at])
-                {
-                    break;
-                }
-            }
-            out.extend(&all[from..end]);
-            end = from;
-            continue;
-        }
         // The marks of a letter come after it all the same.
         let mut from = end - 1;
         while from > 0 && is_mark(all[from]) {
@@ -98,6 +81,184 @@ pub fn from_the_left(text: &str) -> String {
         out.extend(&all[from + 1..end]);
         end = from;
     }
+    out
+}
+
+/// What a letter or a sign is to the rule for which way writing goes (UAX #9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// Goes to the right, or to the left as Hebrew and as Arabic does.
+    L,
+    R,
+    Al,
+    /// A digit as we write it, and as Arabic does.
+    En,
+    An,
+    /// What may stand between digits: signs, what goes with a number, and separators.
+    Es,
+    Et,
+    Cs,
+    Mark,
+    Space,
+    Other,
+}
+
+fn class(c: char) -> Class {
+    use Class::{Al, An, Cs, En, Es, Et, L, Mark, Other, R, Space};
+    if is_mark(c) {
+        return Mark;
+    }
+    match c {
+        '0'..='9' | '\u{6f0}'..='\u{6f9}' | '²' | '³' | '¹' => En,
+        '\u{660}'..='\u{669}' | '\u{66b}' | '\u{66c}' | '\u{600}'..='\u{605}' | '\u{6dd}' => An,
+        '+' | '-' | '\u{2212}' => Es,
+        '#'
+        | '$'
+        | '%'
+        | '¢'..='¥'
+        | '°'
+        | '±'
+        | '\u{66a}'
+        | '\u{2030}'..='\u{2034}'
+        | '\u{20a0}'..='\u{20bf}' => Et,
+        ',' | '.' | '/' | ':' | '\u{a0}' | '\u{60c}' | '\u{202f}' | '\u{2044}' => Cs,
+        c if c.is_whitespace() => Space,
+        _ => match way(c) {
+            Some(Way::Right) => L,
+            Some(Way::Left) => match c as u32 {
+                0x600..=0x7bf | 0x860..=0x8ff | 0xfb50..=0xfeff => Al,
+                _ => R,
+            },
+            None => Other,
+        },
+    }
+}
+
+/// The bracket that closes what `c` opens.
+fn closes(c: char) -> Option<char> {
+    Some(match c {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        '\u{2329}' | '\u{3008}' => '\u{3009}',
+        _ => return None,
+    })
+}
+
+/// How far in each letter of a line stands: what is on an even level goes to the right and
+/// what is on an odd one to the left. `left` is the way of the whole paragraph.
+pub fn levels(text: &[char], left: bool) -> Vec<u8> {
+    use Class::{Al, An, Cs, En, Es, Et, L, Mark, Other, R, Space};
+    let whole = if left { R } else { L };
+    let said: Vec<Class> = text.iter().map(|c| class(*c)).collect();
+    let mut own = said.clone();
+    // What numbers are, by what stands before them.
+    let (mut last, mut strong) = (whole, whole);
+    for c in &mut own {
+        if *c == Mark {
+            *c = last;
+        }
+        last = *c;
+        match *c {
+            L | R | Al => strong = *c,
+            En if strong == Al => *c = An,
+            _ => {}
+        }
+    }
+    for n in 1..own.len().saturating_sub(1) {
+        let (before, after) = (own[n - 1], own[n + 1]);
+        let joins = match own[n] {
+            Es => before == En,
+            Cs => matches!(before, En | An),
+            _ => false,
+        };
+        if joins && before == after {
+            own[n] = before;
+        }
+    }
+    let mut from = 0;
+    while from < own.len() {
+        let end = own[from..].iter().position(|c| *c != Et);
+        let end = end.map_or(own.len(), |n| from + n);
+        if end > from && (from > 0 && own[from - 1] == En || own.get(end) == Some(&En)) {
+            own[from..end].fill(En);
+        }
+        from = end + 1;
+    }
+    strong = whole;
+    for c in &mut own {
+        match *c {
+            Al => *c = R,
+            Es | Et | Cs => *c = Other,
+            En if strong == L => *c = L,
+            _ => {}
+        }
+        if matches!(*c, L | R) {
+            strong = *c;
+        }
+    }
+    // Two brackets go the same way: that of what is in them.
+    let to = |c: Class| match c {
+        L => Some(L),
+        R | En | An => Some(R),
+        _ => None,
+    };
+    let mut open: Vec<(char, usize)> = Vec::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (n, c) in text.iter().enumerate().filter(|(n, _)| own[*n] == Other) {
+        if let Some(close) = closes(*c) {
+            if open.len() == 63 {
+                break;
+            }
+            open.push((close, n));
+        } else if let Some(at) = open.iter().rposition(|o| o.0 == *c) {
+            pairs.push((open[at].1, n));
+            open.truncate(at);
+        }
+    }
+    pairs.sort_unstable();
+    for (a, b) in pairs {
+        let mut inside = own[a + 1..b].iter().filter_map(|c| to(*c)).peekable();
+        if inside.peek().is_none() {
+            continue;
+        }
+        let goes = if inside.any(|c| c == whole) {
+            whole
+        } else {
+            // All in them goes the other way; so do they, when what is before does too.
+            own[..a].iter().rev().find_map(|c| to(*c)).unwrap_or(whole)
+        };
+        for at in [a, b] {
+            own[at] = goes;
+            let marks = said[at + 1..].iter().take_while(|c| **c == Mark).count();
+            own[at + 1..=at + marks].fill(goes);
+        }
+    }
+    // What has no way of its own goes as that on both sides of it, or else as all does.
+    let mut from = 0;
+    while from < own.len() {
+        let end = own[from..].iter().position(|c| !matches!(c, Other | Space));
+        let end = end.map_or(own.len(), |n| from + n);
+        if end > from {
+            let before = own[..from]
+                .iter()
+                .rev()
+                .find_map(|c| to(*c))
+                .unwrap_or(whole);
+            let after = own.get(end).and_then(|c| to(*c)).unwrap_or(whole);
+            own[from..end].fill(if before == after { before } else { whole });
+        }
+        from = end + 1;
+    }
+    let level = |c: &Class| match (left, c) {
+        (false, R) | (true, R) => 1,
+        (false, En | An) | (true, _) => 2,
+        (false, _) => 0,
+    };
+    let mut out: Vec<u8> = own.iter().map(level).collect();
+    // The room at the end of the line stands at its end.
+    let end = said.iter().rposition(|c| *c != Space).map_or(0, |n| n + 1);
+    out[end..].fill(u8::from(left));
     out
 }
 
@@ -214,71 +375,53 @@ pub fn joined(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// What stands on a line, by the way each goes, in the order it stands from the left.
-/// `left` is the way of the whole paragraph. Also the way each comes to go.
-pub fn order(ways: &[Option<Way>], left: bool) -> (Vec<usize>, Vec<Way>) {
-    let whole = if left { Way::Left } else { Way::Right };
-    let mut own = Vec::with_capacity(ways.len());
-    let mut last = whole;
-    for (n, w) in ways.iter().enumerate() {
-        // Between two that go one way it goes that way too, or else as all of it does.
-        own.push(match w {
-            Some(w) => *w,
-            None => {
-                let next = ways[n..].iter().find_map(|w| *w).unwrap_or(whole);
-                if next == last { next } else { whole }
-            }
-        });
-        if let Some(w) = w {
-            last = *w;
-        }
-    }
-    let mut out: Vec<usize> = (0..ways.len()).collect();
-    // Those that go against the others are turned by themselves, and then all if need be.
-    let mut from = 0;
-    while from < own.len() {
-        let end = own[from..].iter().position(|w| *w != own[from]);
-        let end = end.map_or(own.len(), |n| from + n);
-        if own[from] != whole {
+/// What stands on a line, by how far in each is, in the order it stands from the left.
+pub fn order(levels: &[u8]) -> Vec<usize> {
+    let mut out: Vec<usize> = (0..levels.len()).collect();
+    for level in (1..=levels.iter().copied().max().unwrap_or(0)).rev() {
+        let mut from = 0;
+        while from < out.len() {
+            let end = levels[from..].iter().position(|l| *l < level);
+            let end = end.map_or(levels.len(), |n| from + n);
+            // Those that were turned before are in this part too, each at its place.
             out[from..end].reverse();
+            from = end + 1;
         }
-        from = end;
     }
-    if left {
-        out.reverse();
-    }
-    (out, own)
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The line as it is seen.
+    fn seen(text: &str, left: bool) -> String {
+        let all: Vec<char> = text.chars().collect();
+        let levels = levels(&all, left);
+        let order = order(&levels);
+        let at = |n: usize| match levels[n] % 2 {
+            1 => mirrored(all[n]),
+            _ => all[n],
+        };
+        order.into_iter().map(at).collect()
+    }
+
     #[test]
     fn letters_and_words_that_go_to_the_left_are_turned() {
-        for (said, seen) in [
-            ("שלום", "םולש"),
-            ("(אב)", "(בא)"),
-            ("א12.5ב", "ב12.5א"),
-            ("אabcב", "בabcא"),
-            // A mark stays with its letter.
-            ("בָּא", "אבָּ"),
-        ] {
-            assert_eq!(from_the_left(said), seen);
+        // A mark stays with its letter.
+        assert_eq!(from_the_left("בָּא"), "אבָּ");
+        assert_eq!(order(&[0, 0, 1, 1, 1, 2, 1, 0]), [0, 1, 6, 5, 4, 3, 2, 7]);
+        assert_eq!(order(&[1, 2, 2, 1]), [3, 1, 2, 0]);
+        assert_eq!(order(&[]), [0usize; 0]);
+        // Each line of the file is which way the paragraph goes, a line, and how that is
+        // seen, as another program for the same rule has it.
+        for line in include_str!("../../testdata/ways.txt").lines() {
+            let mut parts = line.split('\t');
+            let (way, text, want) = (parts.next(), parts.next(), parts.next());
+            let (text, want) = (text.expect("a line"), want.expect("how it is seen"));
+            assert_eq!(seen(text, way == Some("R")), want, "{way:?} {text}");
         }
-        use Way::{Left, Right};
-        let (l, r) = (Some(Left), Some(Right));
-        assert_eq!(
-            order(&[r, None, l, None, l, None, r], false).0,
-            [0, 1, 4, 3, 2, 5, 6]
-        );
-        assert_eq!(
-            order(&[l, None, r, None, r, None, l], true).0,
-            [6, 5, 2, 3, 4, 1, 0]
-        );
-        assert_eq!(order(&[l, None], false).0, [0, 1]);
-        assert_eq!(order(&[l, None], true).0, [1, 0]);
-        assert_eq!(order(&[], true).0, [0usize; 0]);
     }
 
     #[test]

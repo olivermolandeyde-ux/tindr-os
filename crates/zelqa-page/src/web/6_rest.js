@@ -267,7 +267,7 @@
   for (const n of ['Mark', 'Measure', 'ResourceTiming', 'PaintTiming', 'ObserverEntryList']) known('Performance' + n, n === 'ObserverEntryList' ? Object : PerformanceEntry);
   known('PerformanceNavigationTiming', G.PerformanceResourceTiming); known('PerformanceTiming'); known('PerformanceNavigation');
   known('MutationRecord'); known('ResizeObserverEntry'); known('ResizeObserverSize'); known('DOMStringMap'); known('DOMStringList'); known('IdleDeadline');
-  known('ValidityState'); known('ElementInternals'); known('CustomStateSet', Set); known('FileList'); known('PluginArray'); known('MimeTypeArray'); known('Permissions'); known('PermissionStatus', EventTarget); known('Geolocation'); known('MediaDevices', EventTarget); known('Clipboard', EventTarget); known('StorageManager'); known('LockManager');
+  G.ValidityState = H.ValidityState; known('ElementInternals'); known('CustomStateSet', Set); known('FileList'); known('PluginArray'); known('MimeTypeArray'); known('Permissions'); known('PermissionStatus', EventTarget); known('Geolocation'); known('MediaDevices', EventTarget); known('Clipboard', EventTarget); known('StorageManager'); known('LockManager');
   known('FontFace', Object, function (family, source, how) { return Object.assign(Object.create(G.FontFace.prototype), { family, style: 'normal', weight: 'normal', stretch: 'normal', unicodeRange: 'U+0-10FFFF', display: 'auto', ...how, status: 'loaded', load() { return Promise.resolve(this); }, get loaded() { return Promise.resolve(this); } }); });
   Object.setPrototypeOf(G.DOMMatrix.prototype, Object.prototype);
   known('DOMRectList', Array); known('DOMPointReadOnly', G.DOMPoint, (...a) => new G.DOMPoint(...a)); hide(G.DOMPoint, { fromPoint: p => new G.DOMPoint(p.x, p.y, p.z, p.w) });

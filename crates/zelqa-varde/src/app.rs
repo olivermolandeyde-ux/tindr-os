@@ -5,7 +5,7 @@ use crate::canvas::{self, Picture};
 use crate::edit::{Edit, Move, closest, row_of, rows};
 use crate::host::{HostState, System};
 use crate::layout::{Arrange, Layout, inside, style_of};
-use crate::menu::Menu;
+use crate::menu::{Menu, Tip};
 use crate::package;
 use crate::paint::{self, CHOICE_H, FIELD_PAD, Scene, bar_of, list_of, range};
 use crate::tree::{Kind, Look, event, prop};
@@ -160,6 +160,8 @@ pub struct App {
     open: Option<(i32, usize)>,
     /// The list of a choice on a web page, while it is open.
     pub(crate) menu: Option<Menu>,
+    /// What the reader is told about a field.
+    pub(crate) tip: Option<Tip>,
     /// What was last cut or copied here.
     clipboard: String,
     /// The size each canvas that asks for it was last told.
@@ -213,6 +215,7 @@ impl App {
             pictures: Vec::new(),
             open: None,
             menu: None,
+            tip: None,
             clipboard: String::new(),
             told: Vec::new(),
         })
@@ -256,7 +259,7 @@ impl App {
                 self.pictures.clear();
             }
             self.size = size;
-            self.menu = None;
+            (self.menu, self.tip) = (None, None);
             self.arrange();
             self.settle();
         }
@@ -429,7 +432,7 @@ impl App {
                 return;
             }
             self.host.changed = false;
-            self.menu = None;
+            (self.menu, self.tip) = (None, None);
             let new = core::mem::take(&mut self.host.new_pages);
             // A new page is read from its top.
             for (id, _) in &new {
@@ -730,6 +733,7 @@ impl App {
             link: self.link,
             open: self.open,
             menu: self.menu.as_ref(),
+            tip: self.tip.as_ref(),
             dragged,
         }
     }
@@ -984,6 +988,7 @@ impl App {
     fn down(&mut self, x: i32, y: i32) {
         self.by_keys = false;
         self.stale = true;
+        self.tip = None;
         if let Some(menu) = &mut self.menu
             && let Some(steps) = menu.bar_at((x, y), self.size)
         {
@@ -1482,6 +1487,9 @@ impl App {
 
     fn key(&mut self, key: Key, mods: Mods) {
         self.caret = true;
+        if self.tip.take().is_some() {
+            self.stale = true;
+        }
         if self.menu.is_some() {
             if !mods.ctrl && !mods.alt {
                 self.key_in_menu(key);
@@ -2007,18 +2015,9 @@ impl App {
         };
         let did = page.enter(at);
         self.did(id, did);
-        let Some(field) = self.field_at(id, at) else {
-            return;
-        };
         // A field that has been turned away from is brought back before its list.
-        let (r, (_, h, k)) = (self.layout.rects[i], self.size);
-        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
-        let (top, foot) = (field.y - r.y, field.y - r.y + field.h);
-        if top < 0 {
-            self.scroll_to(id, gone + top - 8 * k);
-        } else if foot > r.h {
-            self.scroll_to(id, gone + foot - r.h + 8 * k);
-        }
+        let (_, h, k) = self.size;
+        self.turn_to_field(id, at);
         let Some(field) = self.field_at(id, at) else {
             return;
         };
@@ -2040,6 +2039,21 @@ impl App {
         self.stale = true;
     }
 
+    /// Turns the page in node `id` so that the field at `at` is seen.
+    fn turn_to_field(&mut self, id: i32, at: usize) {
+        let (Some(i), Some(field)) = (self.host.tree.find(id), self.field_at(id, at)) else {
+            return;
+        };
+        let (r, k) = (self.layout.rects[i], self.size.2);
+        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+        let (top, foot) = (field.y - r.y, field.y - r.y + field.h);
+        if top < 0 {
+            self.scroll_to(id, gone + top - 8 * k);
+        } else if foot > r.h {
+            self.scroll_to(id, gone + foot - r.h + 8 * k);
+        }
+    }
+
     /// Where in the window the field at `at` of the page in node `id` stands.
     fn field_at(&self, id: i32, at: usize) -> Option<Rect> {
         let i = self.host.tree.find(id)?;
@@ -2052,8 +2066,15 @@ impl App {
         Some(Rect::new(r.x + place.x * k, y, place.w * k, place.h * k))
     }
 
-    /// Keeps an open list at its field, when the page has been laid out anew.
+    /// Keeps an open list, and what is told of a field, at their fields when the page has
+    /// been laid out anew.
     fn follow_menu(&mut self) {
+        if let Some(mut tip) = self.tip.take()
+            && let Some(field) = self.field_at(tip.node, tip.at)
+        {
+            tip.field = field;
+            self.tip = Some(tip);
+        }
         let Some((id, at)) = self.menu.as_ref().map(|m| (m.node, m.at)) else {
             return;
         };
@@ -2134,6 +2155,19 @@ impl App {
                 // The page may be higher than before, and so scroll.
                 self.arrange();
                 self.stale = true;
+            }
+            Did::Tell(at, words) => {
+                self.arrange();
+                self.stale = true;
+                self.turn_to_field(id, at);
+                if let Some(field) = self.field_at(id, at) {
+                    self.tip = Some(Tip {
+                        node: id,
+                        at,
+                        field,
+                        words,
+                    });
+                }
             }
             Did::Sent { url, body } => {
                 self.returning = false;

@@ -240,8 +240,11 @@ input[type=color] { box-sizing: border-box; padding: 5px; width: 50px; height: 2
 input[type=hidden] { display: none }
 input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible {
   outline: 2px solid #0b57d0; outline-offset: 1px }
-input:disabled, textarea:disabled, select:disabled, button:disabled { color: #8a8a8a; background: #f4f4f4;
+input:disabled, textarea:disabled { color: #545454; background: rgba(239, 239, 239, .3);
   border-color: #c9c9c9 }
+button:disabled, input[type=submit]:disabled, input[type=button]:disabled, input[type=reset]:disabled {
+  color: rgba(16, 16, 16, .3); background: #efefef; border-color: #c9c9c9 }
+select:disabled { opacity: .7 }
 ";
 
 #[derive(Debug)]

@@ -8,6 +8,7 @@ pub mod canvas;
 mod columns;
 pub mod dom;
 mod drawing;
+pub mod faults;
 pub mod fields;
 pub mod finish;
 pub mod flow;

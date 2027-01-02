@@ -1064,7 +1064,9 @@ pub fn looked_at(
     which: Which,
     moves: &Rc<Moves>,
 ) -> Vec<(u32, Styled)> {
-    let dom = Dom::new(root);
+    let mut dom = Dom::new(root);
+    let mut fields = Fields::of_page(&dom);
+    fields.show_in(&mut dom);
     let mut path = Vec::new();
     if let Which::One(key, _) = which {
         let Some(at) = dom.nodes.iter().position(|n| n.el.key == key) else {
@@ -1089,7 +1091,7 @@ pub fn looked_at(
     }
     let plain = Sheets::of_browser(PLAIN);
     let holding = sheets.holding(wide as f32, high as f32);
-    let (pictures, mut fields, widths) = (Pictures::default(), Fields::default(), BTreeMap::new());
+    let (pictures, widths) = (Pictures::default(), BTreeMap::new());
     fields.moves = moves.clone();
     let drawings = RefCell::default();
     let mut maker = Maker {

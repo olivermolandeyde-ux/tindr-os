@@ -1584,3 +1584,16 @@ impl Search<'_> {
         }
     }
 }
+
+/// Whether all of `text` is as `pattern` says, as a field of a form asks; so is all when the
+/// pattern cannot be read.
+pub fn is_all(text: &str, pattern: &str) -> bool {
+    let whole = Text::from(alloc::format!("^(?:{pattern})$"));
+    match program(&whole, &Text::from("v")) {
+        // One that takes too long to find out is let through.
+        Ok(program) => program
+            .find(&Text::from(text), 0, false)
+            .is_none_or(|found| found.is_some()),
+        Err(_) => true,
+    }
+}

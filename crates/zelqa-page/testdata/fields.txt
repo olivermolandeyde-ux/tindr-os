@@ -1,0 +1,78 @@
+ok | true |  | true | false | true | true
+{"required":""} | valueMissing | true | 1, 0,auto | false | true | false | false
+{"required":"","v":"x"} | ok | true | 0, 1,auto | true | false | false | false
+{"required":"","v":" "} | ok | true | 0, 1,auto | true | false | false | false
+{"required":"","disabled":""} | ok | false | 84, 8auto | false | false | false | false
+{"required":"","readonly":""} | ok | false | 0, 0,auto | false | false | false | false
+{"type":"email","v":"bad"} | typeMismatch | true | 1, 0,auto | false | true | false | false
+{"type":"email","v":"a@b"} | ok | true | 0, 1,auto | true | false | false | false
+{"type":"email","v":"a@b.no"} | ok | true | 0, 1,auto | true | false | false | false
+{"type":"email","v":"a@-b.no"} | typeMismatch | true | 1, 0,auto | false | true | false | false
+{"type":"email","v":"a b@c.no"} | typeMismatch | true | 1, 0,auto | false | true | false | false
+{"type":"email","multiple":"","v":"a@b.no, c@d.no"} | ok | true | 0, 1,auto | true | false | false | false
+{"type":"email","multiple":"","v":"a@b.no, c"} | typeMismatch | true | 1, 0,auto | false | true | false | false
+{"type":"url","v":"vg.no"} | typeMismatch | true | 1, 0,auto | false | true | false | false
+{"type":"url","v":"https://vg.no"} | ok | true | 0, 1,auto | true | false | false | false
+{"type":"url","v":"mailto:x"} | ok | true | 0, 1,auto | true | false | false | false
+{"type":"url","v":"https://"} | typeMismatch | true | 1, 0,auto | false | true | false | false
+{"pattern":"[a-z]{3}","v":"abc"} | ok | true | 0, 1,auto | true | false | false | false
+{"pattern":"[a-z]{3}","v":"abcd"} | patternMismatch | true | 1, 0,auto | false | true | false | false
+{"pattern":"a|bc","v":"bcd"} | patternMismatch | true | 1, 0,auto | false | true | false | false
+{"pattern":"[","v":"x"} | ok | true | 0, 1,auto | true | false | false | false
+{"pattern":"[a-z]{3}","v":""} | ok | true | 0, 1,auto | true | false | false | false
+{"type":"number","pattern":"x","v":"3"} | ok | true | 0, 1,auto | true | false | false | false
+{"type":"number","min":2,"v":"1"} | rangeUnderflow | true | 1, 0,1px | false | true | false | true
+{"type":"number","min":2,"max":9,"v":"10"} | rangeOverflow | true | 1, 0,1px | false | true | false | true
+{"type":"number","min":2,"max":9,"v":"5"} | ok | true | 0, 1,2px | true | false | true | false
+{"type":"number","v":"1.5"} | stepMismatch | true | 1, 0,auto | false | true | false | false
+{"type":"number","step":0.1,"v":"0.3"} | ok | true | 0, 1,auto | true | false | false | false
+{"type":"number","step":"any","v":"1.23"} | ok | true | 0, 1,auto | true | false | false | false
+{"type":"number","step":3,"min":1,"v":"7"} | ok | true | 0, 1,2px | true | false | true | false
+{"type":"number","step":3,"min":1,"v":"8"} | stepMismatch | true | 1, 0,2px | false | true | true | false
+{"type":"number","step":0,"v":"1.5"} | stepMismatch | true | 1, 0,auto | false | true | false | false
+{"type":"number","value":".5","v":"1.5"} | ok | true | 0, 1,auto | true | false | false | false
+{"type":"date","min":"2026-02-01","v":"2026-01-31"} | rangeUnderflow | true | 1, 0,1px | false | true | false | true
+{"type":"date","max":"2026-02-01","v":"2026-02-02"} | rangeOverflow | true | 1, 0,1px | false | true | false | true
+{"type":"date","step":7,"min":"2026-01-01","v":"2026-01-09"} | stepMismatch | true | 1, 0,2px | false | true | true | false
+{"type":"month","min":"2026-02","v":"2026-01"} | rangeUnderflow | true | 1, 0,1px | false | true | false | true
+{"type":"week","max":"2026-W05","v":"2026-W06"} | rangeOverflow | true | 1, 0,1px | false | true | false | true
+{"type":"time","min":"10:00","max":"12:00","v":"12:01"} | rangeOverflow | true | 1, 0,1px | false | true | false | true
+{"type":"time","min":"22:00","max":"06:00","v":"23:00"} | ok | true | 0, 1,2px | true | false | true | false
+{"type":"time","min":"22:00","max":"06:00","v":"12:00"} | rangeUnderflow,rangeOverflow | true | 1, 0,1px | false | true | false | true
+{"type":"time","v":"12:00:30"} | stepMismatch | true | 1, 0,auto | false | true | false | false
+{"type":"datetime-local","min":"2026-01-01T10:00","v":"2026-01-01T09:59"} | rangeUnderflow | true | 1, 0,1px | false | true | false | true
+{"type":"checkbox","required":""} | valueMissing | true | 1, 0,auto | false | true | false | false
+{"type":"checkbox","required":"","checked":""} | ok | true | 0, 1,auto | true | false | false | false
+{"type":"hidden","required":""} | ok | false | 0, 0,auto | false | false | false | false
+{"type":"submit","required":""} | ok | true | 0, 1,auto | true | false | false | false
+{"type":"reset","required":""} | ok | false | 0, 0,auto | false | false | false | false
+{"type":"range","min":5,"max":10,"value":7} | ok | true | 0, 1,2px | true | false | true | false
+{"minlength":5,"v":"abc"} | ok | true | 0, 1,auto | true | false | false | false
+{"maxlength":2,"v":"abc"} | ok | true | 0, 1,auto | true | false | false | false
+customError | Nei! | false | false | 1, 0,auto | 3px | true
+ok | 0, 1,auto | false
+valueMissing | true
+ok | false
+valueMissing
+valueMissing | 1, 0,auto
+ok | 0, 0,auto
+valueMissing
+true | valueMissing | false | false | true
+valueMissing | valueMissing | true
+ok | ok
+false | itruefalse,ttruefalse
+false | false | itruefalse,itruefalse,ttruefalse
+itruefalse,ttruefalse
+submit b
+submit undefined
+submit b
+5 | 5 | forward
+1 | 3 | forward
+hXYZlo | 1 | 4
+qYZlo | 1 | 1
+0 | 5
+2 | 2 | forward
+1 | 2
+0 | 0
+null | InvalidStateError | InvalidStateError
+0 | 0

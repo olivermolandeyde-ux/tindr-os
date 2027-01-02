@@ -192,10 +192,18 @@ impl Scripts {
         if let Some(n) = nodes::node_mut(&mut self.vm, key) {
             if let Some(v) = value {
                 n.value = Some(Text::from(v));
+                n.typed = true;
             }
             if ticked.is_some() {
                 n.on = ticked;
             }
+        }
+    }
+
+    /// Where the caret of a field is now, in units of its text.
+    pub fn caret_is(&mut self, key: u32, at: u32) {
+        if let Some(n) = nodes::node_mut(&mut self.vm, key) {
+            n.caret = Some((at, at));
         }
     }
 

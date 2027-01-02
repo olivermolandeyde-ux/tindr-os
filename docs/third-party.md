@@ -297,3 +297,5 @@ klokka er i alle tidssoner. Den er laget av skriptene i `crates/zelqa-js/testdat
 - Språkene er data fra CLDR (Unicode License v3), spurt gjennom det standardiserte `Intl` i Chromium og Node.
   Det er fakta om språkene, ikke kode. Koden som bruker dem (`intl.js`, `lib_intl.rs`), er vår egen.
 - Tidssonene er fra IANAs tidssonebase, utgave 2026f, som er fri (public domain).
+- `crates/zelqa-browser/testdata/ways.txt` er svar fra **python-bidi** (LGPL, kjørt på verten; ingenting av koden er med) på
+  tilfeldige linjer i begge skriveretninger, for å prøve vår egen utgave av UAX #9.

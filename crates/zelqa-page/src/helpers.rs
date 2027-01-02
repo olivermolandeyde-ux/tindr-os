@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use zelqa_browser::encodings::{self, Encoding};
-use zelqa_browser::web::pictures;
+use zelqa_browser::web::{faults, pictures};
 use zelqa_js::{Args, Fault, Id, Kind, NONE, Native, Res, Text, Value, Vm};
 
 use crate::hook;
@@ -339,10 +339,58 @@ const ALL: &[(&str, u32, Native)] = &[
         };
         if let Some(n) = node_mut(vm, id) {
             n.value = v;
+            n.typed = false;
+            n.caret = None;
             page(vm).written.insert(id);
-            page(vm).changed();
+            nodes::touch(vm, id);
         }
         Ok(Value::Undef)
+    }),
+    // What is wrong with what is written in a field, as the bits of it and as words;
+    // nothing for one that is left alone.
+    ("caret", 1, |vm, a| {
+        let id = node_of(vm, a, 0);
+        Ok(match node(vm, id).and_then(|n| n.caret) {
+            Some((from, to)) => list_of(vm, &[from as f32, to as f32]),
+            None => Value::Null,
+        })
+    }),
+    ("setCaret", 3, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let (from, to) = (vm.arg(a, 1), vm.arg(a, 2));
+        let (from, to) = (vm.to_num(&from)? as u32, vm.to_num(&to)? as u32);
+        if let Some(n) = node_mut(vm, id) {
+            n.caret = Some((from, to));
+        }
+        wish(vm, Wish::Caret(id, to))
+    }),
+    ("faults", 1, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let found = nodes::as_field(vm, id, |held| {
+            let wrong = faults::faults(held)?;
+            Some((wrong, faults::told(held, wrong)))
+        });
+        let Some((wrong, words)) = found.flatten() else {
+            return Ok(Value::Null);
+        };
+        let words = vm.text(&words);
+        Ok(vm.list(Vec::from([Value::Num(f64::from(wrong)), words])))
+    }),
+    // A script finds a fault with a field itself, or takes that back.
+    ("blame", 2, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let why = string_arg(vm, a, 1)?;
+        if let Some(n) = node_mut(vm, id) {
+            n.rules = why;
+        }
+        nodes::touch(vm, id);
+        Ok(Value::Undef)
+    }),
+    // The one who reads the page is told something about a field.
+    ("tell", 2, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let words = string_arg(vm, a, 1)?;
+        wish(vm, Wish::Tell(id, words))
     }),
     ("ticked", 1, |vm, a| {
         let id = node_of(vm, a, 0);
@@ -359,7 +407,7 @@ const ALL: &[(&str, u32, Native)] = &[
         if let Some(n) = node_mut(vm, id) {
             n.on = on;
             page(vm).written.insert(id);
-            page(vm).changed();
+            nodes::touch(vm, id);
         }
         Ok(Value::Undef)
     }),
