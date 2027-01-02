@@ -3471,3 +3471,23 @@ Etter rettelsene: 93,7 % rett, 342 av 421 sider helt like. Ny vurdering er besti
 - Pila på det som kan åpnes (`<details>`) er nå et ekte merke (`disclosure-closed`), så sider kan lage sin egen pil
   ved siden av. Før forsvant pila på MDN. Trekanter av kanter er glatte: avviket fra Chromium i linjeprøven gikk
   fra 175 til 56 punkter, og prøven er strammet til det.
+
+## 2027-01-02: fjerde fersk gransking av Nett
+- **Karakterer (fersk underagent, uten kontekst): sider 4, kode 4, prøver 4.** Kravet er 5, så funnene rettes før ny
+  vurdering. Det viktigste: et skript som endret noe og målte noe annet, fikk gamle tall.
+- Rettet så langt:
+  - Målinger er riktige med en gang, også når en regel eller en nabo er det som er endret.
+  - Skript kan endre stilark skikkelig: regler, nøkkelbilder og regler i regler, `disabled`, `media`,
+    `adoptedStyleSheets.push()`. 47 svar er likt Chromium (`sheets.html`).
+  - `@import` teller rett før arket som ber om det, med vilkårene sine (`media`, `supports`, `layer`). 400 ark i
+    stedet for 40. Lag inne i lag, og `!important` går motsatt vei mellom lag.
+  - Hylla med leste ark kaster gamle utgaver etter størrelse (før 1,6 GB for en side som endret et stort ark).
+  - Finske datoer sa alltid onsdag. Generatoren for språkdata stopper nå på ord den ikke kjenner, og 372 linjer med alle
+    ukedager, måneder og klokkeendringer er likt Chromium (`weekdays.html`).
+  - Knapper som er blokker, er ikke bredere enn teksten. `<details>` uten navn kan åpnes. Containere holder på marger.
+    `load` kommer når bildene er kommet. Bilder i sett med `2x` har riktig størrelse. Pila snur i høyre-til-venstre-tekst.
+  - Lange tall i base 16 og 2 leses og skrives på 1 ms (før 10 s).
+- Rutenett med `subgrid` (kortene på Finn) er likt Chromium, og skript får vite hva sporene ble (`gridTemplateColumns`).
+- Finn bilsøk: lengste hakk fra 8–10 s til 3,7 s. Sider med «container queries» legges ut én gang, ikke tre–fire.
+- **Plantede feil:** 7 av 8 ble fanget i første runde, og den åttende har fått sin prøve. Den tilfeldige prøven granskeren
+  foreslo (400 tilfeldige sammensetninger av ark) er nå fast.

@@ -8217,6 +8217,32 @@ fn scripts_of_a_page_make_it_fetch_and_answer_a_press() {
 }
 
 #[test]
+fn what_a_script_changes_elsewhere_moves_all_it_measures_at_once() {
+    let page = "<style>body { margin: 0 } .b p { width: 70px }</style><div id=a></div><p id=p>x</p>\
+                <div style='display: flex; width: 300px'><i id=i style='width: 100px'></i><b id=b style='flex: 1'></b></div><u></u>\
+                <script>addEventListener('load', () => { const at = id => document.getElementById(id).getBoundingClientRect();\
+                const said = [at('b').width], st = document.createElement('style');\
+                st.textContent = '#p { width: 50px; margin: 0 }'; document.head.append(st); said.push(at('p').width, at('p').top);\
+                document.getElementById('a').style.height = '100px'; said.push(at('p').top);\
+                document.getElementById('i').style.width = '40px'; said.push(at('b').width);\
+                st.sheet.insertRule('#p { width: 60px }', 1); said.push(at('p').width);\
+                const own = new CSSStyleSheet(); own.replaceSync('#p { width: 65px }'); document.adoptedStyleSheets = [own]; said.push(at('p').width);\
+                document.adoptedStyleSheets = []; st.remove(); document.body.className = 'b'; said.push(at('p').width);\
+                document.querySelector('u').textContent = said.join(' '); });</script>";
+    let mut b = nett();
+    let file = (200, page.to_string());
+    b.machine
+        .0
+        .borrow_mut()
+        .pages
+        .insert("https://s.no/flytt".into(), file);
+    visit(&mut b, "s.no/flytt");
+    waited(&mut b, 200);
+    let said = page_text(&b);
+    assert!(said.contains("200 50 0 100 260 60 65 70"), "{said}");
+}
+
+#[test]
 fn scripts_are_told_what_the_tracks_of_a_grid_came_to() {
     let page = "<style>body { margin: 0 } div { display: grid } b { height: 20px }</style>\
                 <div id=a style='width: 500px; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr))'><b></b><b></b><b></b><b></b><b></b></div>\

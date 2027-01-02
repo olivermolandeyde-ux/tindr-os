@@ -9,6 +9,7 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::Cell;
+use core::cmp::Reverse;
 
 use super::dom::{Dom, Marks, mark};
 use super::letters;
@@ -23,13 +24,13 @@ const MOST_STEPS: u32 = 4_000;
 /// speak of the element alone are looked at: the page is plainer, but it comes.
 const MOST_IN_ALL: u32 = 6_000_000;
 
-/// The attribute, which no page can write, of a dialog that keeps from all else.
-/// Told of an element that casts a shadow, and of one that is part of another shadow than
+/// Attributes no page can write. Told of an element that casts a shadow, and of one that is part of another shadow than
 /// what it stands in: the key of what casts it.
 pub const HOST: &str = "\u{1}host";
 pub const SHADE: &str = "\u{1}shade";
 /// Told of an element of the page's own that no script has said what is.
 pub const UNKNOWN: &str = "\u{1}unknown";
+/// Told of a dialog that keeps from all else.
 pub const MODAL: &str = "\u{1}modal";
 /// And of a popover that is shown.
 pub const POPPED: &str = "\u{1}popped";
@@ -175,6 +176,8 @@ struct Rule {
     /// For each selector, the names that must be found around the element.
     needs: Rc<[Marks]>,
     decls: Rc<[Decl]>,
+    /// Those of them that are `!important`, when there are any.
+    heavy: Option<Rc<[Decl]>>,
     media: Vec<u16>,
     layer: u16,
     /// Which shadows it counts in.
@@ -190,16 +193,32 @@ pub struct Shelf {
     round: u32,
 }
 
+/// A sheet as it stands on a page.
+#[derive(Debug, Clone)]
+pub struct Put<'a> {
+    pub text: &'a Rc<str>,
+    pub from: &'a str,
+    /// What casts the shadows it stands in; nothing for one of the page itself.
+    pub hosts: &'a [u32],
+    /// What it counts under, as an `@import` says it, the outermost first.
+    pub within: Vec<&'a str>,
+}
+
+/// How much text the shelf may hold that the page no longer has.
+const MOST_IDLE: usize = 512 << 10;
+
 impl Shelf {
-    /// All of these together, in this order: each with its address and what casts the
-    /// shadows it stands in.
-    pub fn together<'a>(
-        &mut self,
-        all: impl Iterator<Item = (&'a Rc<str>, &'a str, &'a [u32])>,
-    ) -> Sheets {
+    /// All of these together, in this order.
+    pub fn together<'a>(&mut self, all: impl IntoIterator<Item = Put<'a>>) -> Sheets {
         self.round += 1;
         let mut sheets = Sheets::default();
-        for (text, from, hosts) in all {
+        for Put {
+            text,
+            from,
+            hosts,
+            within,
+        } in all
+        {
             let held = self.read.entry((text.clone(), from.to_string()));
             let held = held.or_insert_with(|| {
                 let mut one = Sheets::default();
@@ -208,14 +227,32 @@ impl Shelf {
                 (0, Rc::new(one))
             });
             held.0 = self.round;
-            sheets.join(&held.1, hosts);
+            sheets.join(&held.1, hosts, &within);
         }
-        // What nobody has asked for in a while goes.
-        if self.read.len() > 64 {
-            let round = self.round;
-            self.read.retain(|_, held| round - held.0 < 8);
+        // Of what the page no longer has a little is kept, the last of it first: it may
+        // come back.
+        let mut idle: Vec<(u32, usize)> = self
+            .read
+            .iter()
+            .filter(|(_, held)| held.0 != self.round)
+            .map(|((text, _), held)| (held.0, text.len() + 1024))
+            .collect();
+        idle.sort_unstable_by(|a, b| b.cmp(a));
+        let mut room = MOST_IDLE;
+        let over = idle.into_iter().find(|(_, size)| {
+            let fits = *size <= room;
+            room = room.saturating_sub(*size);
+            !fits
+        });
+        if let Some((round, _)) = over {
+            self.read.retain(|_, held| held.0 > round);
         }
         sheets
+    }
+
+    /// How much text it holds.
+    pub fn held(&self) -> usize {
+        self.read.keys().map(|(text, _)| text.len()).sum()
     }
 }
 
@@ -240,7 +277,10 @@ pub struct Sheets {
     boxed: BTreeMap<u16, String>,
     /// Whether any rule makes a box one to measure by.
     measured: bool,
+    /// The layers by their whole names, `outer.inner`, as they were first spoken of, and
+    /// how much each counts: what is in an inner one counts less than what stands beside it.
     layers: Vec<String>,
+    ranks: Vec<u16>,
     /// Rules by what their last part must have, so that few are tried for each element.
     by_id: BTreeMap<Rc<str>, Vec<(u32, u16)>>,
     by_class: BTreeMap<Rc<str>, Vec<(u32, u16)>>,
@@ -279,6 +319,8 @@ struct Place {
 
 /// Rules in no layer win over those in one.
 const NO_LAYER: u16 = u16::MAX;
+/// What the name of a layer begins with that has none.
+const NAMELESS: char = '\u{1}';
 
 /// Which queries hold for a window of this size.
 #[derive(Debug, Clone, Default)]
@@ -335,7 +377,6 @@ impl Sheets {
         self.rules.is_empty()
     }
 
-    /// Takes in one more sheet, after those before it. Gives the addresses it `@import`s.
     /// The browser's own, which is read each time a page is laid out.
     pub fn of_browser(text: &str) -> Self {
         let mut sheets = Sheets {
@@ -346,14 +387,14 @@ impl Sheets {
         sheets
     }
 
-    pub fn add(&mut self, text: &str) -> Vec<String> {
-        self.add_from(text, "")
+    /// Takes in one more sheet, after those before it.
+    pub fn add(&mut self, text: &str) {
+        self.add_from(text, "");
     }
 
     /// As [`Self::add`], for a sheet at the address `from`, which its fonts are named by.
-    pub fn add_from(&mut self, text: &str, from: &str) -> Vec<String> {
+    pub fn add_from(&mut self, text: &str, from: &str) {
         self.from = from.to_string();
-        let mut imports = Vec::new();
         let place = Place {
             layer: NO_LAYER,
             ..Place::default()
@@ -365,27 +406,51 @@ impl Sheets {
                 text = text.replace(mark, " ");
             }
         }
-        self.block(&text, &place, 0, &mut imports);
-        imports
+        self.block(&text, &place, 0);
     }
 
-    /// As [`Self::add_from`], for a sheet in the shadows of these elements, by their keys.
-    pub fn add_in(&mut self, text: &str, from: &str, hosts: &[u32]) {
-        if self.groups == u16::MAX {
-            return;
+    /// What a sheet stands under that was put in with these words; `None` when it does not
+    /// count at all.
+    fn under(&mut self, within: &[&str]) -> Option<Place> {
+        let mut place = Place {
+            layer: NO_LAYER,
+            ..Place::default()
+        };
+        for when in within {
+            let mut rest = when.trim();
+            if let Some(after) = strip_word(rest, "layer")
+                && !after.starts_with(|c: char| c.is_alphanumeric() || c == '-')
+            {
+                let named = after.strip_prefix('(').and_then(to_close);
+                let (name, after) = named.unwrap_or(("", after));
+                place.layer = self.layer(name.trim(), &place);
+                rest = after.trim();
+            }
+            if let Some((asked, after)) = strip_word(rest, "supports(").and_then(to_close) {
+                let bare = alloc::format!("({asked})");
+                if !super::grammar::holds(asked) && !super::grammar::holds(&bare) {
+                    return None;
+                }
+                rest = after.trim();
+            }
+            if !rest.is_empty() {
+                if self.queries.len() >= usize::from(u16::MAX) {
+                    return None;
+                }
+                place.media.push(self.queries.len() as u16);
+                self.queries.push(query(rest));
+            }
         }
-        self.groups += 1;
-        self.group = self.groups;
-        for host in hosts {
-            self.by_host.entry(*host).or_default().push(self.group);
-        }
-        self.add_from(text, from);
-        self.group = 0;
+        Some(place)
     }
 
     /// Puts a sheet that has been read by itself after those that are here, as if its text
-    /// had been read now: in the shadows of `hosts`, if there are any.
-    pub fn join(&mut self, one: &Self, hosts: &[u32]) {
+    /// had been read now: in the shadows of `hosts`, if there are any, and under what
+    /// `within` asks.
+    pub fn join(&mut self, one: &Self, hosts: &[u32], within: &[&str]) {
+        let Some(place) = self.under(within) else {
+            return;
+        };
         if !hosts.is_empty() {
             if self.groups == u16::MAX {
                 return;
@@ -415,31 +480,40 @@ impl Sheets {
             };
             self.steps.insert(name.clone(), steps.clone());
         }
-        let layers: Vec<u16> = one.layers.iter().map(|name| self.layer(name)).collect();
+        // Those with no name of their own are not those of another sheet.
+        let own = alloc::format!("{NAMELESS}{}_", self.layers.len());
+        let names = one.layers.iter().map(|name| name.replace(NAMELESS, &own));
+        let layers: Vec<u16> = names.map(|name| self.layer(&name, &place)).collect();
         let (queries, rules) = (self.queries.len(), self.rules.len());
-        if queries + one.queries.len() > usize::from(u16::MAX)
-            || rules + one.rules.len() > MOST_RULES
-        {
+        if queries + one.queries.len() > usize::from(u16::MAX) {
             return;
         }
+        // Of more than there is room for the first count.
+        let room = MOST_RULES.saturating_sub(rules);
         self.queries.extend(one.queries.iter().cloned());
         let boxed = one.boxed.iter();
         self.boxed
             .extend(boxed.map(|(at, name)| (at + queries as u16, name.clone())));
         self.measured |= one.measured;
-        self.rules.extend(one.rules.iter().map(|r| {
+        self.rules.extend(one.rules.iter().take(room).map(|r| {
             Rule {
-                media: r.media.iter().map(|m| m + queries as u16).collect(),
+                media: place
+                    .media
+                    .iter()
+                    .copied()
+                    .chain(r.media.iter().map(|m| m + queries as u16))
+                    .collect(),
                 layer: layers
                     .get(usize::from(r.layer))
                     .copied()
-                    .unwrap_or(NO_LAYER),
+                    .unwrap_or(place.layer),
                 group,
                 ..r.clone()
             }
         }));
         let moved = |list: &[(u32, u16)], to: &mut Vec<(u32, u16)>| {
-            to.extend(list.iter().map(|e| (e.0 + rules as u32, e.1)));
+            let fits = list.iter().filter(|e| (e.0 as usize) < room);
+            to.extend(fits.map(|e| (e.0 + rules as u32, e.1)));
         };
         for (from, to) in [
             (&one.by_id, &mut self.by_id),
@@ -464,7 +538,7 @@ impl Sheets {
         self.hovering.extend(one.hovering.iter().cloned());
     }
 
-    fn block(&mut self, text: &str, place: &Place, depth: usize, imports: &mut Vec<String>) {
+    fn block(&mut self, text: &str, place: &Place, depth: usize) {
         if depth > DEEPEST {
             return;
         }
@@ -475,7 +549,7 @@ impl Sheets {
             let head = head.trim();
             let Some(body) = body else {
                 if head.starts_with('@') {
-                    self.statement(head, imports);
+                    self.statement(head, place);
                 } else if place.parent.is_some() {
                     own.extend(declaration(head));
                 }
@@ -495,7 +569,7 @@ impl Sheets {
             // What is said before a rule inside this one comes before it.
             self.own(core::mem::take(&mut own), place);
             if let Some(at) = head.strip_prefix('@') {
-                self.at_block(at, body, place, depth, imports);
+                self.at_block(at, body, place, depth);
                 continue;
             }
             let selector = match &place.parent {
@@ -506,7 +580,7 @@ impl Sheets {
                 parent: Some(selector),
                 ..place.clone()
             };
-            self.block(body, &inner, depth + 1, imports);
+            self.block(body, &inner, depth + 1);
         }
         self.own(own, place);
     }
@@ -528,47 +602,62 @@ impl Sheets {
         }
     }
 
-    fn statement(&mut self, head: &str, imports: &mut Vec<String>) {
+    fn statement(&mut self, head: &str, place: &Place) {
         if let Some(rest) = strip_word(head, "@layer") {
             for name in rest.split(',') {
-                self.layer(name.trim());
-            }
-        } else if let Some(rest) = strip_word(head, "@import") {
-            let rest = rest.trim();
-            let address = match rest.strip_prefix("url(") {
-                Some(inner) => inner.split(')').next().unwrap_or(""),
-                None => rest.split_whitespace().next().unwrap_or(""),
-            };
-            let address = address.trim().trim_matches(['"', '\'']);
-            if !address.is_empty() && imports.len() < 16 {
-                imports.push(address.to_string());
+                self.layer(name.trim(), place);
             }
         }
     }
 
-    fn layer(&mut self, name: &str) -> u16 {
-        let at = match self
-            .layers
-            .iter()
-            .position(|l| l == name && !name.is_empty())
-        {
-            Some(at) => at,
-            None => {
-                self.layers.push(name.to_string());
-                self.layers.len() - 1
-            }
+    /// The layer `name`, which may be one inside others, in that of `place`.
+    fn layer(&mut self, name: &str, place: &Place) -> u16 {
+        let mut whole = match self.layers.get(usize::from(place.layer)) {
+            Some(around) => alloc::format!("{around}."),
+            None => String::new(),
         };
-        at.min(usize::from(NO_LAYER) - 1) as u16
+        match name {
+            "" => whole += &alloc::format!("{NAMELESS}{}", self.layers.len()),
+            name => whole += name,
+        }
+        let mut found = NO_LAYER;
+        let ends = whole.match_indices('.').map(|m| m.0);
+        let ends: Vec<usize> = ends.chain([whole.len()]).collect();
+        for end in ends {
+            let at = self.layers.iter().position(|l| *l == whole[..end]);
+            let at = at.unwrap_or_else(|| {
+                self.layers.push(whole[..end].to_string());
+                self.layers.len() - 1
+            });
+            found = at.min(usize::from(NO_LAYER) - 1) as u16;
+        }
+        if self.ranks.len() < self.layers.len() {
+            self.rank();
+        }
+        found
     }
 
-    fn at_block(
-        &mut self,
-        head: &str,
-        body: &str,
-        place: &Place,
-        depth: usize,
-        imports: &mut Vec<String>,
-    ) {
+    /// Finds how much each layer counts: after all that are in it, and after those that came
+    /// before it in the same one.
+    fn rank(&mut self) {
+        let place = |name: &str| self.layers.iter().position(|l| l == name);
+        let key = |name: &String| -> Vec<usize> {
+            let ends = name.match_indices('.').map(|m| m.0).chain([name.len()]);
+            let each = ends.map(|end| place(&name[..end]).unwrap_or(0));
+            each.chain([usize::MAX]).collect()
+        };
+        let mut order: Vec<(Vec<usize>, usize)> = Vec::new();
+        for (at, name) in self.layers.iter().enumerate() {
+            order.push((key(name), at));
+        }
+        order.sort();
+        self.ranks = alloc::vec![0; self.layers.len()];
+        for (rank, (_, at)) in order.into_iter().enumerate() {
+            self.ranks[at] = rank.min(usize::from(NO_LAYER) - 1) as u16;
+        }
+    }
+
+    fn at_block(&mut self, head: &str, body: &str, place: &Place, depth: usize) {
         let end = head
             .find(|c: char| !c.is_ascii_alphabetic() && c != '-')
             .unwrap_or(head.len());
@@ -599,6 +688,12 @@ impl Sheets {
                 let all = all.iter().filter(|d| d.name == name);
                 all.map(|d| d.value.trim()).next_back()
             };
+            // One that does not say all it has to is none.
+            let any = said("syntax").map(|s| s.trim_matches(['"', '\'']).trim() == "*");
+            let first = said("initial-value").is_some();
+            if said("inherits").is_none() || !any.is_some_and(|any| any || first) {
+                return;
+            }
             let known = Registration {
                 inherits: said("inherits") != Some("false"),
                 first: said("initial-value").map(String::from),
@@ -629,12 +724,12 @@ impl Sheets {
                     return;
                 }
             }
-            "layer" => inner.layer = self.layer(rest),
+            "layer" => inner.layer = self.layer(rest, place),
             "scope" | "document" | "starting-style" => return,
             _ => return,
         }
         // Inside a rule the declarations are that rule's own.
-        self.block(body, &inner, depth + 1, imports);
+        self.block(body, &inner, depth + 1);
     }
 
     fn rule(&mut self, head: &str, mut decls: Vec<Decl>, place: &Place) {
@@ -724,6 +819,10 @@ impl Sheets {
         self.rules.push(Rule {
             needs,
             selectors: selectors.into(),
+            heavy: decls
+                .iter()
+                .any(|d| d.important)
+                .then(|| decls.iter().filter(|d| d.important).cloned().collect()),
             decls: decls.into(),
             media: place.media.clone(),
             layer: place.layer,
@@ -921,12 +1020,28 @@ impl Sheets {
             }
         }
         dom.now.set(0);
+        for one in &mut found {
+            one.1 = self
+                .ranks
+                .get(usize::from(one.1))
+                .copied()
+                .unwrap_or(NO_LAYER);
+        }
         found.sort_unstable();
         // The same rule by its lighter selectors is only said again.
-        found
+        let mut all: Vec<&[Decl]> = found
             .iter()
             .map(|f| self.rules[f.3 as usize].decls.as_ref())
-            .collect()
+            .collect();
+        // Of what is `!important` the first layer, and the innermost shadow, count most. All
+        // of it is said once more in that order, where the order is another.
+        found.retain(|f| self.rules[f.3 as usize].heavy.is_some());
+        if found.iter().any(|f| (f.0, f.1) != (found[0].0, found[0].1)) {
+            found.sort_by_key(|f| (Reverse((f.0, f.1)), f.2, f.3));
+            let heavy = found.iter().map(|f| &self.rules[f.3 as usize].heavy);
+            all.extend(heavy.flatten().map(|h| h.as_ref()));
+        }
+        all
     }
 }
 
@@ -988,6 +1103,67 @@ fn without_comments(text: &str) -> String {
         i += 1;
     }
     out.push_str(&text[from..]);
+    out
+}
+
+/// A sheet that another asks for by `@import`, and what it is to count under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Import {
+    pub address: String,
+    pub when: String,
+}
+
+/// What a sheet asks for before its first rule.
+pub fn imports(text: &str) -> Vec<Import> {
+    let mut out = Vec::new();
+    if !text.to_ascii_lowercase().contains("@import") {
+        return out;
+    }
+    let text = without_comments(text);
+    let mut rest = &text[..];
+    while let Some((head, None, after)) = next_item(rest) {
+        rest = after;
+        let head = head.trim();
+        let Some(said) = strip_word(head, "@import").map(str::trim) else {
+            // Only these may stand before one.
+            let passes = ["@layer", "@charset"];
+            match passes.iter().any(|w| strip_word(head, w).is_some()) {
+                true => continue,
+                false => break,
+            }
+        };
+        let (address, when) = match strip_word(said, "url(").and_then(to_close) {
+            Some((inner, when)) => (inner.trim().trim_matches(['"', '\'']), when),
+            None => match said.chars().next() {
+                Some(quote @ ('"' | '\'')) => {
+                    said[1..].split_once(quote).unwrap_or((&said[1..], ""))
+                }
+                _ => continue,
+            },
+        };
+        if !address.is_empty() && out.len() < 64 {
+            out.push(Import {
+                address: address.to_string(),
+                when: when.trim().to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// The rules and the statements a sheet, or the inside of one of its rules, is made of.
+pub fn split_rules(text: &str) -> Vec<String> {
+    let text = without_comments(text);
+    let (mut rest, mut out) = (&text[..], Vec::new());
+    while let Some((head, body, after)) = next_item(rest) {
+        rest = after;
+        let head = head.trim();
+        match body {
+            Some(body) => out.push(alloc::format!("{head}{{{body}}}")),
+            None if head.is_empty() => {}
+            None => out.push(head.to_string()),
+        }
+    }
     out
 }
 

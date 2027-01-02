@@ -108,7 +108,7 @@ macro_rules! as_in_a_browser {
     )*};
 }
 
-as_in_a_browser! { tree events loading net kinds shade reading choices paths xml waits addresses customs countries frames }
+as_in_a_browser! { tree events loading net kinds shade reading choices paths xml waits addresses customs countries weekdays frames }
 
 #[test]
 fn what_a_script_wants_of_the_app_is_told() {

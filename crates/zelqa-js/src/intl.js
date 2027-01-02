@@ -380,13 +380,13 @@ function patternOf(s) {
     const date = s.ds && d.ds[ST.indexOf(s.ds)]; if (!t || !date) return t || date; return d.gs[ST.indexOf(s.ds)].replace('{D}', date).replace('{T}', t);
   }
   let date = '', time = ''; const key = dateKey(o);
-  if (key !== '----') { date = d.k[key]; if (o.weekday === 'narrow') date = date.replace(/\{[egEF]\}/, '{f}'); if (o.month === 'narrow') date = date.replace(/\{[AaBbGIJKL]\}/, '{c}'); }
+  if (key !== '----') { date = d.k[key]; if (o.weekday === 'narrow') date = date.replace(/\{[egEFOPQR]\}/, '{f}'); if (o.month === 'narrow') date = date.replace(/\{[AaBbGIJKL]\}/, '{c}'); }
   if (o.era) { const alone = d.k['-n--']; date = date.includes(alone) ? date.replace(alone, () => d.er) : date.replace(/\{[yY]\}/, y => d.er.replace('{y}', y)) || '{r}'; } if (o.era && !date.includes('{r}')) date += ' {r}';
   if (o.hour) { const key = twelve + SHORT[o.hour]; time = o.minute === '2-digit' && d.t[key + (o.second ? 'Ms' : 'M')] || d.t[key + (o.second ? 'ms' : o.minute ? 'm' : '')]; }
   else if (o.minute && o.second) time = d.t.ms; else if (o.minute) time = d.t.m; else if (o.second) time = d.t.s;
   if (o.fractionalSecondDigits) time = /\{[st]\}/.test(time) ? time.replace(/(\{[st]\})/, '$1' + (s.digits ? s.it.n.s[0] : /\}(.*)\{S\}/.exec(d.fs)?.[1] ?? '.') + '{S}') : time ? time + ' {S}' : '{S}';
   if (o.dayPeriod && !/\{p\}/.test(time)) time = time ? time + ' {p}' : '{p}';
-  let out = date && time && key.endsWith('---') && key[0] !== '-' ? d.gw.replace(/\{[EF]\}/, t => o.weekday === 'long' ? t : date).replace('{T}', () => time) : date && time ? (d.gk[o.month === 'long' ? o.weekday ? 0 : 1 : o.month === 'short' ? 2 : 3]).replace('{D}', () => date).replace('{T}', () => time) : date || time;
+  let out = date && time && key.endsWith('---') && key[0] !== '-' ? (o.hour && !o.minute ? d.gh : d.gw).replace(/\{[EeF]\}/, t => o.weekday === 'long' ? t : date).replace('{T}', () => time) : date && time ? (d.gk[o.month === 'long' ? o.weekday ? 0 : 1 : o.month === 'short' ? 2 : 3]).replace('{D}', () => date).replace('{T}', () => time) : date || time;
   if (o.timeZoneName) out = time ? out.replace(time, () => o.hour && !o.minute && twelve === usual && o.hour === 'numeric' ? d.hz : d.tz.includes('{T}') ? d.tz.replace('{T}', () => time) : time + ' {z}') : d.dz.includes('{T}') ? d.dz.replace('{T}', () => date) : date ? date + ', {z}' : '{z}';
   return out;
 }
@@ -410,7 +410,7 @@ function dateField(s, f, k) {
   const hour = () => s.hc === 'h12' ? f.h % 12 || 12 : s.hc === 'h11' ? f.h % 12 : s.hc === 'h24' ? f.h || 24 : f.h, year = s.thai ? f.y + 543 : f.y < 1 ? 1 - f.y : f.y;
   switch (k) {
     case 'd': return is('day', one(f.d)); case 'D': return is('day', two(f.d)); case 'm': return is('month', one(f.m + 1)); case 'M': return is('month', two(f.m + 1));
-    case 'A': case 'a': case 'B': case 'b': case 'c': return is('month', names(d, k)[f.m]); case 'E': case 'e': case 'f': case 'F': case 'g': return is('weekday', names(d, k)[f.w]);
+    case 'A': case 'a': case 'B': case 'b': case 'c': return is('month', names(d, k)[f.m]); case 'E': case 'e': case 'f': case 'F': case 'g': case 'O': case 'P': case 'Q': case 'R': return is('weekday', names(d, k)[f.w]);
     case 'y': return is('year', one(year)); case 'Y': return is('year', two(year % 100)); case 'r': return is('era', s.thai ? d.en[1] : d.en[f.y < 1 ? 0 : 1]);
     case 'h': return is('hour', s.o.hour === '2-digit' ? two(hour()) : one(hour())); case 'H': return is('hour', two(hour())); case 'i': return is('minute', two(f.i)); case 'j': return is('minute', one(f.i)); case 's': return is('second', two(f.s)); case 't': return is('second', one(f.s));
     case 'S': return is('fractionalSecond', inDigits(String(f.ms).padStart(3, '0').slice(0, s.o.fractionalSecondDigits ?? 3), s.digits)); case 'p': return is('dayPeriod', d.af && s.ts ? d.af[f.h] : d.ap[f.h < 12 ? 0 : 1]); case 'z': return is('timeZoneName', zoneWords(s, f.t, f.off));
@@ -431,11 +431,11 @@ function rangeParts(s, a, b) {
     if (date !== '----') { const t = /\{[hH]\}.*\{i\}(\s*\{p\})?|\{p\}.*\{i\}/.exec(s.pattern); if (t) pattern = s.pattern.slice(0, t.index) + pattern + s.pattern.slice(t.index + t[0].length); }
   }
   if (!pattern) return [...tag(one, 'startRange'), { type: 'literal', value: d.rs, source: 'shared' }, ...tag(two, 'endRange')];
-  const month = /\{([AaBbcGIJKL])\}/.exec(pattern)?.[1], week = /\{([EFegf])\}/.exec(pattern)?.[1], hour = /\{([hH])\}/.exec(pattern)?.[1]; let other = false; const shared = new Set(pattern.includes('{>') ? [] : ['x']);
+  const month = /\{([AaBbcGIJKL])\}/.exec(pattern)?.[1], week = /\{([EFegfOPQR])\}/.exec(pattern)?.[1], hour = /\{([hH])\}/.exec(pattern)?.[1]; let other = false; const shared = new Set(pattern.includes('{>') ? [] : ['x']);
   const ends = [...pattern.matchAll(/\{>(.)\}/g)].map(m => m[1].toLowerCase()), starts = [...pattern.matchAll(/\{([^>])\}/g)].map(m => m[1].toLowerCase());
   const split = pattern.indexOf('{>');
   return fill(pattern, k => {
-    if (k[0] === '>') { k = k[1]; if (/[AaBbc]/.test(k)) k = month ?? k; if (/[EFegf]/.test(k)) k = week ?? k; if (k === 'h') k = hour ?? k; other = true; return { ...dateField(s, y, k), source: 'endRange' }; }
+    if (k[0] === '>') { k = k[1]; if (/[AaBbcGIJKL]/.test(k)) k = month ?? k; if (/[EFegfOPQR]/.test(k)) k = week ?? k; if (k === 'h') k = hour ?? k; other = true; return { ...dateField(s, y, k), source: 'endRange' }; }
     const both = { ...dateField(s, x, k) }; both.source = ends.includes(k.toLowerCase()) || starts.filter(q => q === k.toLowerCase()).length > 1 || (k === 'd' || k === 'D') ? 'startRange' : 'shared'; return both;
   }).map(p => p.source ? p : { ...p, source: 'shared' });
 }

@@ -71,6 +71,7 @@ fn product(a: &[u32], b: &[u32]) -> Vec<u32> {
     out
 }
 
+#[inline]
 fn by_small(a: &[u32], b: u32) -> (Vec<u32>, u32) {
     let (mut out, mut left) = (vec![0; a.len()], 0u64);
     for n in (0..a.len()).rev() {
@@ -102,6 +103,9 @@ fn down(a: &[u32], by: usize) -> Vec<u32> {
     });
     each.collect()
 }
+
+/// The most tens that go in one part.
+const TENS: u32 = 1_000_000_000;
 
 /// How often `b` goes in `a`, and what is left: long division, two parts at a time.
 fn division(a: &[u32], b: &[u32]) -> (Vec<u32>, Vec<u32>) {
@@ -385,23 +389,64 @@ impl Big {
             return None;
         }
         let mut parts: Vec<u32> = Vec::new();
-        for c in digits.chars() {
-            let mut over = u64::from(c.to_digit(base)?);
-            for part in &mut parts {
-                over += u64::from(*part) * u64::from(base);
-                *part = over as u32;
-                over >>= 32;
+        if base.is_power_of_two() {
+            // Each digit is some bits by itself.
+            let each = base.trailing_zeros() as usize;
+            parts.resize(digits.len() * each / 32 + 1, 0);
+            for (n, c) in digits.chars().rev().enumerate() {
+                let (at, digit) = (n * each, u64::from(c.to_digit(base)?));
+                let put = digit << (at % 32);
+                parts[at / 32] |= put as u32;
+                if put >> 32 > 0 {
+                    parts[at / 32 + 1] |= (put >> 32) as u32;
+                }
             }
-            if over > 0 {
-                parts.push(over as u32);
+        } else {
+            // As many digits at a time as one part holds.
+            let (mut step, mut value) = (1u32, 0u32);
+            for (n, c) in digits.chars().enumerate() {
+                value = value * base + c.to_digit(base)?;
+                step *= base;
+                if step.checked_mul(base).is_some() && n + 1 < digits.len() {
+                    continue;
+                }
+                let mut over = u64::from(value);
+                for part in &mut parts {
+                    over += u64::from(*part) * u64::from(step);
+                    *part = over as u32;
+                    over >>= 32;
+                }
+                if over > 0 {
+                    parts.push(over as u32);
+                }
+                (step, value) = (1, 0);
             }
         }
-        Some(made(neg, parts))
+        let made = made(neg, parts);
+        (made.parts.len() <= MOST_BITS / 32 + 1).then_some(made)
+    }
+
+    /// Written in a base where each digit is some bits by itself.
+    fn in_bits(&self, base: u32) -> String {
+        let each = base.trailing_zeros() as usize;
+        let count = (self.parts.len() * 32).div_ceil(each);
+        let digit = |n: usize| {
+            let (at, by) = (n * each / 32, n * each % 32);
+            let two = [at, at + 1].map(|at| u64::from(self.parts.get(at).copied().unwrap_or(0)));
+            let bits = (two[0] | two[1] << 32) >> by;
+            char::from_digit(bits as u32 & (base - 1), base).unwrap_or('0')
+        };
+        let mut out = String::from(if self.neg { "-" } else { "" });
+        out.extend((0..count).rev().map(digit).skip_while(|c| *c == '0'));
+        out
     }
 
     pub fn written(&self, base: u32) -> String {
         if self.is_zero() {
             return "0".into();
+        }
+        if base.is_power_of_two() {
+            return self.in_bits(base);
         }
         // As many digits at a time as one part holds.
         let (mut step, mut count) = (base, 1);
@@ -411,7 +456,11 @@ impl Big {
         let mut out = Vec::new();
         let mut left = self.parts.clone();
         while !left.is_empty() {
-            let (rest, mut digits) = by_small(&left, step);
+            // By a number that is known beforehand it goes much faster.
+            let (rest, mut digits) = match step {
+                TENS => by_small(&left, TENS),
+                step => by_small(&left, step),
+            };
             left = made(false, rest).parts;
             for _ in 0..count {
                 if left.is_empty() && digits == 0 {

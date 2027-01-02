@@ -231,8 +231,6 @@
     get implementation() { return { hasFeature: () => true, createHTMLDocument: (t = '') => detached(`<title>${t}</title><body></body>`), createDocument: (space, name, type) => { const doc = detachedXml('<a/>', space === spaceOf.html ? 'application/xhtml+xml' : space === spaceOf.svg ? 'image/svg+xml' : 'application/xml'); doc.firstChild.remove(); if (name) doc.appendChild(document.createElementNS(space, name)); return doc; } }; },
     get fonts() { return fonts; },
     get timeline() { return { currentTime: performance.now() }; },
-    get adoptedStyleSheets() { return mine(this).sheets || (mine(this).sheets = []); },
-    set adoptedStyleSheets(all) { mine(this).sheets = all; adopt(this, all); },
   });
   handlers(Document.prototype, events + ' readystatechange visibilitychange selectionchange DOMContentLoaded');
   const fonts = hide(new EventTarget(), {
@@ -363,63 +361,184 @@
 
   // ----- sheets -----
 
-  const splitRules = text => {
-    const out = [];
-    let deep = 0, from = 0;
-    text = text.replace(/\/\*[^]*?\*\//g, '');
-    for (let i = 0; i < text.length; i++) {
-      const c = text[i];
-      if (c === '{') deep++;
-      else if (c === '}' && --deep <= 0 || c === ';' && deep === 0) {
-        const one = text.slice(from, i + 1).trim();
-        if (one) out.push(one);
-        from = i + 1;
-        deep = 0;
-      }
-    }
-    return out;
+  // What scripts have changed in the sheets is written down in one go: before anything asks
+  // how the page looks, and at the latest when the script is done.
+  const unwritten = new Set();
+  const writeDown = () => {
+    const all = [...unwritten];
+    unwritten.clear();
+    for (const one of all) one.write();
   };
-  const ruled = text => {
-    text = String(text);
-    const at = text.indexOf('{'), head = text.slice(0, at).trim();
-    let body = text.slice(at + 1, text.lastIndexOf('}'));
-    const rule = { cssText: text, type: head.startsWith('@media') ? 4 : head.startsWith('@') ? 7 : 1, parentStyleSheet: null };
-    if (rule.type === 1) {
-      rule.selectorText = head;
-      rule.style = new CSSStyleDeclaration(() => body, v => { body = v; rule.cssText = head + '{' + v + '}'; });
-    } else {
-      rule.conditionText = head.replace(/^@\S+\s*/, '');
-      rule.cssRules = at > 0 ? splitRules(body).map(ruled) : [];
+  for (const name of ['place', 'style', 'size', 'inside', 'tracks', 'under', 'scroll']) {
+    const ask = N[name];
+    N[name] = (...a) => { if (unwritten.size) writeDown(); return ask(...a); };
+  }
+  const soil = one => {
+    if (!unwritten.size) queueMicrotask(writeDown);
+    unwritten.add(one);
+  };
+  // A rule keeps the words it was made of until something in it is changed.
+  const changedIn = rule => {
+    for (; rule && !(rule instanceof CSSStyleSheet); rule = rule[state].up) rule[state].raw = null;
+    if (rule) { rule[state].text = null; dirty(rule); }
+  };
+  const rawOf = rule => {
+    const r = rule[state];
+    if (r.raw !== null) return r.raw;
+    return r.raw = r.kids ? r.head + '{' + r.body + r.kids.map(rawOf).join('\n') + '}' : r.head + '{' + r.body + '}';
+  };
+  const grouping = /^@(media|supports|container|layer|scope|starting-style|document|(-\w+-)?keyframes)/i;
+  const shown = text => text.split('\n').map(l => '  ' + l).join('\n');
+  const rulePlan = Object.getOwnPropertyDescriptors({
+    get cssText() {
+      const r = this[state];
+      if (r.head === null) return r.raw.replace(/;?$/, ';');
+      if (r.kids && !this.style) return r.kids.length ? r.head + (r.kids[0].keyText ? ' { \n' : ' {\n') + r.kids.map(k => shown(k.cssText)).join('\n') + '\n}' : r.head + ' { }';
+      const own = this.style ? this.style.cssText : r.body.trim();
+      if (!r.kids?.length) return own ? r.head + ' { ' + own + ' }' : r.head + ' { }';
+      return r.head + ' {\n' + (own ? '  ' + own + '\n' : '') + r.kids.map(k => shown(k.cssText)).join('\n') + '\n}';
+    },
+    set cssText(v) { },
+  }).cssText;
+  const insertIn = (owner, kids, up, text, at) => {
+    at = at === undefined ? 0 : at >>> 0;
+    if (at > kids.length) throw new DOMException(`Failed to execute 'insertRule' on '${owner}': The index provided (${at}) is larger than the maximum index (${kids.length}).`, 'IndexSizeError');
+    const all = N.splitRules(String(text));
+    if (all.length !== 1 || !all[0].includes('{') && !/^@(import|layer|namespace|charset)/i.test(all[0])) throw new DOMException(`Failed to execute 'insertRule' on '${owner}': Failed to parse the rule '${text}'.`, 'SyntaxError');
+    kids.splice(at, 0, ruled(all[0], up));
+    return at;
+  };
+  const deleteIn = (owner, kids, at) => {
+    if (!(at >>> 0 < kids.length)) throw new DOMException(`Failed to execute 'deleteRule' on '${owner}': The index provided (${at}) is larger than the maximum index (${kids.length - 1}).`, 'IndexSizeError');
+    kids.splice(at, 1);
+  };
+  const ruled = (raw, up) => {
+    const open = raw.indexOf('{'), rule = {}, r = { up, raw, head: null, body: '', kids: null };
+    Object.defineProperty(rule, state, { value: r });
+    Object.defineProperty(rule, 'cssText', { ...rulePlan, enumerable: true, configurable: true });
+    if (open < 0) return rule;
+    const close = raw.lastIndexOf('}'), inner = raw.slice(open + 1, close > open ? close : raw.length);
+    r.head = raw.slice(0, open).trim().replace(/\s+/g, ' ');
+    const group = grouping.test(r.head);
+    r.body = inner;
+    if (group || inner.includes('{')) {
+      const all = N.splitRules(inner), isRule = s => s.endsWith('}') && !s.startsWith('--');
+      r.kids = all.filter(isRule).map(s => ruled(s, rule));
+      r.body = group ? '' : all.filter(s => !isRule(s)).map(s => s.replace(/;?$/, ';')).join(' ');
+      Object.defineProperty(rule, 'cssRules', { get: () => r.kids, enumerable: true, configurable: true });
+      rule.insertRule = (text, at) => { at = insertIn('CSSGroupingRule', r.kids, rule, text, at); changedIn(rule); return at; };
+      rule.deleteRule = at => { deleteIn('CSSGroupingRule', r.kids, at); changedIn(rule); };
     }
+    if (group) {
+      rule.conditionText = r.head.replace(/^@\S+\s*/, '');
+      if (/keyframes/i.test(r.head)) {
+        rule.appendRule = text => { rule.insertRule(text, r.kids.length); };
+        rule.findRule = key => r.kids.find(k => k[state].head === String(key).replace(/^from$/, '0%').replace(/^to$/, '100%') || k[state].head === String(key)) ?? null;
+      }
+      return rule;
+    }
+    const style = new CSSStyleDeclaration(() => r.body, v => { r.body = v; changedIn(rule); }, /^@(font-face|property)/i.test(r.head));
+    Object.defineProperty(rule, 'style', { get: () => style, set(v) { style.cssText = v; }, enumerable: true, configurable: true });
+    if (r.head.startsWith('@')) return rule;
+    if (!(up instanceof CSSStyleSheet) && /keyframes/i.test(up[state].head)) r.head = r.head.replace(/\bfrom\b/gi, '0%').replace(/\bto\b/gi, '100%');
+    const named = { get: () => r.head, set(v) { if (N.isSelector(String(v))) { r.head = String(v); changedIn(rule); } }, enumerable: true, configurable: true };
+    Object.defineProperty(rule, up instanceof CSSStyleSheet || !/keyframes/i.test(up[state].head) ? 'selectorText' : 'keyText', named);
     return rule;
   };
-  const redress = sheet => {
+  // What a sheet says now, for the page it is put on.
+  const saidBy = sheet => {
     const s = sheet[state];
-    if (s.also) s.also();
-    if (s.el && s.el.localName === 'style') N.rules(s.el, s.rules.map(r => r.cssText).join('\n'));
+    if (s.off) return '';
+    s.text ??= rulesOf(sheet).map(rawOf).join('\n');
+    return s.media ? `@media ${s.media}{${s.text}}` : s.text;
+  };
+  const rulesOf = sheet => {
+    const s = sheet[state], text = s.el && s.el.localName === 'style' ? s.el.textContent : '';
+    if (text !== s.base) {
+      s.base = text;
+      s.rules = text ? N.splitRules(text).map(one => ruled(one, sheet)) : [];
+      s.text = null;
+    }
+    return s.rules;
+  };
+  const dirty = sheet => {
+    const s = sheet[state];
+    if (s.el?.localName === 'style') soil(s);
+    for (const holder of s.on) soil(holder);
   };
   class CSSStyleSheet {
-    constructor(el) { Object.defineProperty(this, state, { value: { el: el instanceof Element ? el : null, rules: [], base: null, also: null } }); this.disabled = false; }
+    constructor(el) {
+      const own = el instanceof Element ? el : null, how = own ? {} : el || {};
+      const s = { el: own, rules: [], base: own ? null : '', text: null, on: new Set(), off: !!how.disabled, media: own ? '' : String(how.media?.mediaText ?? how.media ?? '') };
+      s.write = () => N.rules(s.el, saidBy(this) || ' ');
+      Object.defineProperty(this, state, { value: s });
+    }
     get ownerNode() { return this[state].el; }
+    get parentStyleSheet() { return null; }
+    get title() { return this[state].el?.title || null; }
     get href() { const el = this[state].el; return el && el.href || null; }
     get type() { return 'text/css'; }
-    get media() { return { mediaText: '', length: 0 }; }
-    get cssRules() {
-      const s = this[state], text = s.el && s.el.localName === 'style' ? s.el.textContent : '';
-      if (text && text !== s.base) {
-        s.base = text;
-        s.rules = splitRules(text).map(ruled);
-      }
-      return s.rules;
+    get media() { return hold(this, 'media', () => mediaList(() => this[state].el ? this[state].el.media : this[state].media, v => { const s = this[state]; if (s.el) s.el.media = v; else { s.media = v; dirty(this); } })); }
+    get disabled() { const s = this[state]; return s.el?.localName === 'link' ? s.el.disabled : s.off; }
+    set disabled(v) {
+      const s = this[state];
+      if (s.el?.localName === 'link') { s.el.disabled = !!v; return; }
+      if (s.off === !!v) return;
+      s.off = !!v;
+      dirty(this);
     }
+    get cssRules() { return rulesOf(this); }
     get rules() { return this.cssRules; }
-    insertRule(text, at = 0) { this.cssRules.splice(at, 0, ruled(text)); redress(this); return at; }
-    deleteRule(at) { this.cssRules.splice(at, 1); redress(this); }
-    addRule(a, b) { this.insertRule(a + '{' + b + '}', this.cssRules.length); return -1; }
-    removeRule(at) { this.deleteRule(at); }
-    replaceSync(text) { this[state].rules = splitRules(String(text)).map(ruled); redress(this); }
-    replace(text) { this.replaceSync(text); return Promise.resolve(this); }
+    insertRule(text, at) {
+      const s = this[state], all = rulesOf(this), last = all.length;
+      at = insertIn('CSSStyleSheet', all, this, text, at);
+      // Put last, as most are, it is only added to what there is.
+      s.text = at === last && s.text !== null ? s.text + '\n' + rawOf(all[at]) : null;
+      dirty(this);
+      return at;
+    }
+    deleteRule(at) { deleteIn('CSSStyleSheet', rulesOf(this), at); this[state].text = null; dirty(this); }
+    addRule(a, b, at = this.cssRules.length) { this.insertRule(a + '{' + b + '}', at); return -1; }
+    removeRule(at = 0) { this.deleteRule(at); }
+    replaceSync(text) {
+      const s = this[state];
+      if (s.el) throw new DOMException("Failed to execute 'replaceSync' on 'CSSStyleSheet': Can't call replaceSync on non-constructed CSSStyleSheets.", 'NotAllowedError');
+      s.rules = N.splitRules(String(text)).filter(one => !/^@import/i.test(one)).map(one => ruled(one, this));
+      s.text = null;
+      dirty(this);
+    }
+    replace(text) { try { this.replaceSync(text); return Promise.resolve(this); } catch (e) { return Promise.reject(e); } }
   }
+  const mediaList = (get, set) => {
+    const all = () => get().split(',').map(s => s.trim()).filter(Boolean), list = {
+      get mediaText() { return all().join(', '); }, set mediaText(v) { set(String(v)); }, get length() { return all().length; },
+      item: i => all()[i] ?? null, appendMedium(m) { if (!all().includes(m)) set([...all(), m].join(', ')); }, deleteMedium(m) { set(all().filter(x => x !== m).join(', ')); }, toString: () => all().join(', '),
+    };
+    return list;
+  };
+  // Sheets that are made by scripts and put on the page or a shadow, as a list that minds
+  // what is put in it.
+  const putOn = at => hold(at, 'put', () => {
+    const holder = { at, list: null, all: [] };
+    const fits = s => { if (!(s instanceof CSSStyleSheet) || s[state].el) throw new DOMException("Failed to set the 'adoptedStyleSheets' property: Can't adopt non-constructed stylesheets.", 'NotAllowedError'); return s; };
+    holder.write = () => {
+      for (const s of holder.all) s[state].on.delete(holder);
+      for (const s of holder.all = [...holder.list]) s[state].on.add(holder);
+      N.rules(at, holder.all.filter((s, i, all) => all.lastIndexOf(s) === i).map(saidBy).join('\n'));
+    };
+    holder.set = all => {
+      holder.list = new Proxy([...all].map(fits), {
+        set(t, k, v) { if (typeof k === 'string' && /^\d+$/.test(k)) fits(v); t[k] = v; soil(holder); return true; },
+        deleteProperty(t, k) { delete t[k]; soil(holder); return true; },
+      });
+      soil(holder);
+    };
+    holder.list = new Proxy([], {});
+    return holder;
+  });
+  const adopted = { get adoptedStyleSheets() { const held = putOn(this); if (!held.ready) { held.ready = true; held.set([]); } return held.list; }, set adoptedStyleSheets(all) { const held = putOn(this); held.ready = true; held.set(all); } };
+  hide(Document.prototype, adopted);
+  hide(ShadowRoot.prototype, adopted);
 
   // ----- shapes -----
 

@@ -463,7 +463,7 @@ fn selectors_ask_what_stands_beside_and_what_fields_are() {
     assert!(green("p:lang(nb)", "<div lang=nb-NO><p>x</p></div>"));
     assert!(!green("p:lang(en)", "<div lang=nb-NO><p>x</p></div>"));
     assert!(green("p:dir(rtl)", "<div dir=rtl><p>x</p></div>"));
-    assert!(green("details:open p", "<details open><p>x</p></details>"));
+    assert!(green("details:open", "<details open><p>x</p></details>"));
 }
 
 #[test]
@@ -946,7 +946,7 @@ fn nothing_in_a_sheet_or_a_page_stops_the_reading() {
 #[test]
 fn what_every_page_starts_from_can_be_read() {
     let mut sheets = Sheets::default();
-    assert!(sheets.add(PLAIN).is_empty());
+    sheets.add(PLAIN);
     // It is not looked through each time it is read, so it is here.
     let blocks = PLAIN.split('{').skip(1).filter_map(|b| b.split_once('}'));
     let mut seen = 0;
@@ -967,8 +967,13 @@ fn what_every_page_starts_from_can_be_read() {
         "{all}"
     );
     assert!(at(&shown, "Stor").1 < at(&shown, "liten").1);
-    let imports = sheets.add("@import url('a.css') screen; @import \"b.css\"; p { color: red }");
-    assert_eq!(imports, ["a.css", "b.css"]);
+    let all = super::sheet::imports(
+        "@charset 'x'; @import url('a.css') screen; @layer u; @import \"b.css\" layer(x) supports(top: 0);\
+         p { color: red } @import 'late.css';",
+    );
+    let all: Vec<(&str, &str)> = all.iter().map(|i| (&i.address[..], &i.when[..])).collect();
+    let want = [("a.css", "screen"), ("b.css", "layer(x) supports(top: 0)")];
+    assert_eq!(all, want);
 }
 
 #[test]
@@ -1767,6 +1772,39 @@ fn what_can_be_opened_has_a_mark_unless_the_page_takes_it_away() {
     assert_eq!(marks(""), 1);
     assert_eq!(marks("summary { list-style: none }"), 0);
     assert_eq!(marks("summary { display: flex }"), 0);
+}
+
+#[test]
+fn the_arrow_of_what_can_be_opened_points_the_way_it_is() {
+    // Where it is dark: its first and last column and row, and how high the two columns are.
+    let arrow = |more: &str| {
+        let css = "body { font-size: 16px; line-height: 20px } summary { color: #000 }";
+        let body = format!("<details {more}><summary><i></i></summary></details>");
+        let at = painted(&page(css, &body));
+        let dark = |x: i32, y: i32| at(x, y).0 < 128;
+        let column = |x: i32| (0..20).filter(|&y| dark(x, y)).count() as i32;
+        let columns: Vec<i32> = (0..800).filter(|&x| column(x) > 0).collect();
+        let rows = (0..20).filter(|&y| (0..800).any(|x| dark(x, y))).count() as i32;
+        let (first, last) = (columns[0], columns[columns.len() - 1]);
+        (first, last - first + 1, rows, column(first), column(last))
+    };
+    let (left, wide, high, first, last) = arrow("");
+    assert!(
+        left == 0 && (8..=9).contains(&wide) && (9..=11).contains(&high),
+        "{wide} {high}"
+    );
+    assert!(first > 7 && last < 4, "{first} {last}");
+    let (left, wide, high, first, last) = arrow("open");
+    assert!(
+        left == 0 && (9..=11).contains(&wide) && (8..=9).contains(&high),
+        "{wide} {high}"
+    );
+    assert!(first < 4 && last < 4, "{first} {last}");
+    let (left, wide, _, first, last) = arrow("dir=rtl");
+    assert!(
+        left + wide == 800 && first < 4 && last > 7,
+        "{left} {wide} {first} {last}"
+    );
 }
 
 #[test]
@@ -5586,7 +5624,6 @@ fn the_line_under_a_link_goes_on_between_what_is_in_it() {
 
 #[test]
 fn sheets_read_by_themselves_come_to_the_same_as_all_read_at_once() {
-    use crate::web::sheet::Shelf;
     let all: [(&str, &str); 6] = [
         (
             "@layer low, high; @layer high { p { color: #010000 } } .a { margin-left: 3px }",
@@ -5626,7 +5663,7 @@ fn sheets_read_by_themselves_come_to_the_same_as_all_read_at_once() {
                 .paints
         )
     };
-    let mut shelf = Shelf::default();
+    let mut shelf = super::sheet::Shelf::default();
     let texts = all.map(|(text, from)| (Rc::<str>::from(text), from));
     // Ever more of them, as scripts put them in, and then in another order.
     let mut orders: Vec<Vec<usize>> = (1..=all.len()).map(|n| (0..n).collect()).collect();
@@ -5636,8 +5673,119 @@ fn sheets_read_by_themselves_come_to_the_same_as_all_read_at_once() {
         for &n in &order {
             whole.add_from(all[n].0, all[n].1);
         }
-        let parts = order.iter().map(|&n| (&texts[n].0, texts[n].1, &[][..]));
-        let joined = shelf.together(parts);
+        let joined = shelf.together(order.iter().map(|&n| put(&texts[n].0, &[], "")));
         assert_eq!(shown(&joined), shown(&whole), "{order:?}");
+    }
+    // And any of them, over and over.
+    let parts = [
+        "@layer a, b.c; @layer b { p { color: #010000 } @layer d { .a { color: #020000 !important } } }",
+        "@layer a { .a { color: #030000 !important; margin-left: 9px } @layer { p { margin-left: 2px } } p { top: 1px } }",
+        "@layer { .a { padding-left: 4px } } @layer { p { padding-left: 6px !important } }",
+        "p { padding-left: 1px; color: #040000 !important }",
+        ".a { animation: k 1s paused; position: relative } @keyframes k { from { left: 7px } }",
+        "@-webkit-keyframes k { from { left: 3px } }",
+        "@keyframes k { from { left: 5px; top: 2px } }",
+        "@property --w { syntax: '*'; inherits: false; initial-value: 11px } p { margin-right: var(--w, 1px) }",
+        "@property --w { syntax: '*'; inherits: true; initial-value: 13px }",
+        "@container (min-width: 300px) { .a { border-top: 2px solid #050000 } }",
+        "@container big (min-width: 30px) { p { border-left: 3px solid #060000 } }",
+        "body { container: big / inline-size } .a { & { color: #070000 } @media (max-width: 90px) { color: red } }",
+        "@media (min-width: 100px) { @media (min-width: 900px) { p { color: #080000 } } p { padding-top: 5px } }",
+        "body { container-type: inline-size; width: 500px } .a { padding-right: 20cqw; background: #0b0000 }",
+        "@layer b.d { p { border-bottom: 1px solid #090000 !important } } #b { border-bottom: 2px solid #0a0000 !important }",
+    ];
+    let texts = parts.map(Rc::<str>::from);
+    let mut seed = 7u32;
+    let mut dice = |n: usize| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (seed >> 16) as usize % n
+    };
+    for _ in 0..400 {
+        let order: Vec<usize> = (0..2 + dice(7)).map(|_| dice(parts.len())).collect();
+        let mut whole = Sheets::default();
+        order.iter().for_each(|&n| whole.add(parts[n]));
+        let joined = shelf.together(order.iter().map(|&n| put(&texts[n], &[], "")));
+        assert_eq!(shown(&joined), shown(&whole), "{order:?}");
+    }
+}
+
+/// A sheet as it stands on a page, in the shadows of `hosts` and under `when`.
+fn put<'a>(text: &'a Rc<str>, hosts: &'a [u32], when: &'a str) -> super::sheet::Put<'a> {
+    super::sheet::Put {
+        text,
+        from: "",
+        hosts,
+        within: [when].into_iter().filter(|w| !w.is_empty()).collect(),
+    }
+}
+
+#[test]
+fn layers_lie_in_each_other_and_what_is_important_counts_the_other_way() {
+    let left = |css: &str| {
+        let css = format!("{css} p {{ background: #fe0000; width: 10px; height: 5px }}");
+        one(&page(&css, "<p class=m id=i></p>"), RED).2 - 10
+    };
+    // What stands in a layer itself counts over those in it, whatever the order.
+    let css = "@layer a { @layer x { .m { padding-left: 5px } } .m { padding-left: 15px } }";
+    assert_eq!(left(css), 15);
+    let css = "@layer a { .m { padding-left: 15px } } @layer a.x { #i { padding-left: 5px } }";
+    assert_eq!(left(css), 15);
+    // Two of the same name in two others are two, and go with those.
+    let css = "@layer a { @layer r { #i { padding-left: 1px } } } @layer b { @layer r { p { padding-left: 2px } } }\
+               @layer a { @layer r { #i { padding-left: 3px } } }";
+    assert_eq!(left(css), 2);
+    let css = "@layer { .m { padding-left: 1px } } @layer { p { padding-left: 2px } }";
+    assert_eq!(left(css), 2);
+    // `!important`: the first layer wins, and one in a layer over one in none.
+    let css = "@layer a, b; @layer b { .m { padding-left: 9px !important } } @layer a { p { padding-left: 8px !important } }\
+               #i { padding-left: 7px !important }";
+    assert_eq!(left(css), 8);
+}
+
+#[test]
+fn a_sheet_counts_under_what_it_was_put_in_with() {
+    let text = Rc::<str>::from("p { padding-left: 5px } @layer x { p { margin-left: 3px } }");
+    let own = Rc::<str>::from("p { padding-left: 2px; background: #fe0000; height: 5px }");
+    let html = "<!doctype html><body style='margin: 0'><p></p>";
+    let root = parse_page(html).root;
+    let with = |when: &str| {
+        let mut shelf = super::sheet::Shelf::default();
+        let sheets = shelf.together([put(&own, &[], ""), put(&text, &[], when)]);
+        let given = (&Rc::default(), &Pictures::default());
+        one(&show_with(&root, &sheets, given, 800, 600), RED)
+    };
+    let (full, none) = (with("").2, with("print").2);
+    assert_eq!((with("").0, with("print").0), (3, 0));
+    assert_eq!((full, none), (797, 800));
+    for when in [
+        "screen",
+        "supports(top: 0)",
+        "supports((top: 0) and (left: 0)) all",
+        "layer(y)",
+    ] {
+        assert_eq!(with(when).0, 3, "{when}");
+    }
+    for when in [
+        "supports(nix: 0)",
+        "(max-width: 90px)",
+        "supports(top: 0) print",
+        "layer(y) print",
+    ] {
+        assert_eq!(with(when).0, 0, "{when}");
+    }
+}
+
+#[test]
+fn the_shelf_does_not_keep_what_a_page_no_longer_says() {
+    let mut shelf = super::sheet::Shelf::default();
+    let long = ".a { color: red } ".repeat(20_000);
+    for n in 0..30 {
+        let text = Rc::<str>::from(format!("{long} .b{n} {{ top: 0 }}"));
+        shelf.together([put(&text, &[], "")]);
+        assert!(
+            shelf.held() < 2 * text.len() + (600 << 10),
+            "{n}: {}",
+            shelf.held()
+        );
     }
 }

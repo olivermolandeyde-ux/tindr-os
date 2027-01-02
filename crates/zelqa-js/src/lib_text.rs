@@ -88,6 +88,30 @@ pub fn upper(text: &Text) -> Text {
     )
 }
 
+/// The text, where the first of each pair is already the second when the language is one
+/// that has an i with a dot and one without.
+fn dotted(vm: &mut Vm, a: Args, one: [char; 2], other: [char; 2]) -> Res<Text> {
+    let text = this_text(vm, a)?;
+    let mut language = vm.arg(a, 0);
+    if matches!(language, Value::Obj(_)) {
+        language = crate::base::item(vm, &language, 0)?;
+    }
+    let Value::Str(language) = language else {
+        return Ok(text);
+    };
+    let language = language.read().to_ascii_lowercase();
+    if !matches!(language.split('-').next(), Some("tr" | "az")) {
+        return Ok(text);
+    }
+    let text = text.read();
+    let turned = text.chars().map(|c| match c {
+        c if c == one[0] => one[1],
+        c if c == other[0] => other[1],
+        c => c,
+    });
+    Ok(Text::from(turned.collect::<String>()))
+}
+
 fn pad(vm: &mut Vm, a: Args, before: bool) -> Res {
     let text = this_text(vm, a)?;
     let len = vm.arg(a, 0);
@@ -600,10 +624,12 @@ fn set_up_strings(vm: &mut Vm) {
             Ok(Value::Str(upper(&this_text(vm, a)?)))
         }),
         ("toLocaleLowerCase", 0, |vm, a| {
-            Ok(Value::Str(lower(&this_text(vm, a)?)))
+            let text = dotted(vm, a, ['İ', 'i'], ['I', 'ı'])?;
+            Ok(Value::Str(lower(&text)))
         }),
         ("toLocaleUpperCase", 0, |vm, a| {
-            Ok(Value::Str(upper(&this_text(vm, a)?)))
+            let text = dotted(vm, a, ['i', 'İ'], ['ı', 'I'])?;
+            Ok(Value::Str(upper(&text)))
         }),
         ("trim", 0, |vm, a| {
             Ok(Value::Str(number::trim(&this_text(vm, a)?, true, true)))

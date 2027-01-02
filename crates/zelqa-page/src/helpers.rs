@@ -276,6 +276,11 @@ const ALL: &[(&str, u32, Native)] = &[
         let chosen = el.as_ref().and_then(|el| pictures::source(el, window));
         Ok(chosen.map_or(Value::Null, |v| Value::Str(Text::from(v))))
     }),
+    ("holds", 1, |vm, a| {
+        let more = vm.arg(a, 0);
+        page(vm).held_by += vm.to_num(&more)? as i32;
+        Ok(Value::Undef)
+    }),
     ("pixels", 1, |vm, a| {
         let id = node_of(vm, a, 0);
         let size = page(vm).pictures.get(&id).copied();

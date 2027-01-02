@@ -1,0 +1,11 @@
+<!doctype html><script>
+const t=(n,f)=>{let v;try{v=JSON.stringify(f());}catch(e){v='! '+e.name}console.log(n+' '+v)};
+// Every day of the week and every month, by itself, with more, and from one to another.
+const A=['en','nb','sv','da','fi','de','fr','es','pt','it','pl','cs','sk','hu','el','ru','uk','bg','hr','lt','lv','et','ro','tr','ar','he','fa','hi','th','vi','id','ja','ko','zh','sw','ca','nl'];
+const days=[...Array(7).keys()].map(d=>Date.UTC(2026,0,3+d,12)),months=[...Array(12).keys()].map(m=>Date.UTC(2026,m,15,12));
+for(const l of A){for(const o of [{weekday:'long'},{weekday:'long',day:'numeric',month:'long',year:'numeric'},{weekday:'short',day:'numeric'},{weekday:'long',hour:'numeric'},{weekday:'long',day:'numeric',month:'short'}])t('w '+l+JSON.stringify(o),()=>{const f=new Intl.DateTimeFormat(l,{timeZone:'UTC',...o});return days.map(d=>f.format(d))});
+for(const o of [{month:'long'},{month:'long',year:'numeric'},{month:'short',day:'numeric'},{dateStyle:'medium'},{dateStyle:'long'}])t('m '+l+JSON.stringify(o),()=>{const f=new Intl.DateTimeFormat(l,{timeZone:'UTC',...o});return months.map(d=>f.format(d)).concat(months.map((d,i)=>f.formatRange(d,months[(i+3)%12]+(i>8?365*864e5:0))))});}
+t('dots',()=>['tr','az','en',['tr-TR']].map(l=>['i\u0131I\u0130'.toLocaleUpperCase(l),'i\u0131I\u0130'.toLocaleLowerCase(l)]));
+// What the clock is ahead by on every day that a change may come on.
+for(const z of ['Europe/Oslo','America/New_York','Australia/Sydney','America/Santiago','Africa/Casablanca'])t('c '+z,()=>{const f=new Intl.DateTimeFormat('en',{timeZone:z,hour:'2-digit',hour12:false}),s=[];for(const y of [1996,2015,2026,2040])for(let d=0,was='';d<366;d++){const n=Date.UTC(y,0,1,12)+d*864e5,h=f.format(n);if(h!==was)s.push(new Date(n).toISOString().slice(0,10)+' '+h);was=h;}return s;});
+</script>

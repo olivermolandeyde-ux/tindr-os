@@ -1,0 +1,47 @@
+4 | 1 | true | true | false | false | text/css | null
+CSSStyleRule | .x { color: red; margin: 1px 2px; } | 1
+CSSMediaRule | @media (min-width: 10px) {
+  .y { color: blue; }
+  .z::before { content: "}"; }
+} | 4
+CSSKeyframesRule | @keyframes k { 
+  0% { top: 0px; }
+  100% { top: 5px; }
+} | 7
+CSSFontFaceRule | @font-face { font-family: F; src: url("f.woff2"); } | 5
+.x | red | (min-width: 10px) | (min-width: 10px) | 2
+"}" | k | 0% | 5px | F
+true | true | null
+rgb(0, 128, 0) | .x { color: green; margin: 1px 2px; }
+rgb(0, 255, 0) | .x { color: lime !important; margin: 1px 2px; }
+rgb(0, 0, 0) | .x { margin: 1px 2px; }
+rgb(1, 2, 3)
+rgb(0, 128, 128) | rgb(0, 128, 128) | .y, .x
+4 | rgb(0, 128, 128) | 5 | 0 | b { top: 0px; }
+4 | rgb(0, 128, 128)
+IndexSizeError | SyntaxError | SyntaxError | IndexSizeError | SyntaxError
+0 | 3 | rgb(255, 215, 0)
+2 | rgb(0, 128, 128)
+rgb(0, 0, 0) | true | true
+rgb(0, 128, 128) | false
+rgb(0, 0, 0)
+rgb(0, 0, 0) | print
+rgb(0, 128, 128) | screen
+rgb(255, 192, 203)
+rgb(165, 42, 42) | 1 | false
+2 | 0 | rgb(165, 42, 42) | null | null
+1 | rgb(128, 128, 0) | rgb(128, 128, 0) | 1
+rgb(255, 127, 80)
+rgb(128, 128, 0)
+rgb(0, 255, 255)
+rgb(0, 255, 255) | print
+rgb(0, 0, 0)
+rgb(0, 255, 255)
+true
+rgb(165, 42, 42) | 0
+NotAllowedError | NotAllowedError
+rgb(210, 180, 140) | true
+null | false
+rgb(221, 160, 221) | 2 | 1 | 1px
+rgb(205, 133, 63)
+null | rgb(165, 42, 42) | 1

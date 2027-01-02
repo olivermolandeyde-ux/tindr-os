@@ -18,7 +18,7 @@ use super::look::{
     Across, Counts, Display, EVEN, Hang, INTER, Letters, LineHeight, Look, Piece, Position, SERIF,
     Sign, Spaces, Window, family, looked,
 };
-use super::pictures::{Pictures, chosen, said_wide, source, waits};
+use super::pictures::{Pictures, chosen, said_wide, sharpness, source, waits};
 use super::sheet::{Beside, Decl, Holding, Sheets, valid_declarations};
 use super::value::{Ink, Len, filled, round};
 use super::{signs, ways};
@@ -218,8 +218,8 @@ dialog:modal { position: fixed; top: 0; bottom: 0; overflow: auto; max-width: ca
   max-height: calc(100% - 6px - 2em); z-index: 2147483647; box-shadow: 0 0 0 4000px rgba(0, 0, 0, .1) }
 button { display: inline-block; box-sizing: border-box; padding: 1px 6px; border: 2px outset #767676; border-radius: 3px;
   background: #efefef; color: #000; text-align: center; font-size: 13.333px; line-height: normal }
-summary { display: list-item } details > summary { list-style: disclosure-closed inside }
-details[open] > summary { list-style-type: disclosure-open }
+details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside }
+details[open] > summary:first-of-type { list-style-type: disclosure-open }
 [hidden] { display: none }
 input { border: 2px inset #767676 } textarea, select { border: 1px solid #767676 }
 input, textarea, select { display: inline-block; border-radius: 3px;
@@ -228,13 +228,14 @@ input, textarea, select { display: inline-block; border-radius: 3px;
 textarea { padding: 2px; white-space: pre-wrap; font-family: monospace }
 select { box-sizing: border-box; padding: 0 }
 input[type=file] { border: 0; padding: 0; background: transparent }
-input[type=submit], input[type=button], input[type=reset], input[type=image], input::file-selector-button { padding: 1px 6px;
+input[type=submit], input[type=button], input[type=reset], input::file-selector-button { padding: 1px 6px;
   box-sizing: border-box; background: #efefef; text-align: center }
 input::file-selector-button { display: inline-block; border: 2px outset #767676; border-radius: 3px; color: #000;
   margin-right: 4px }
 input[type=checkbox], input[type=radio] { border: 0; background: transparent; box-sizing: border-box; padding: 0; margin: 3px 3px 3px 4px }
 input[type=radio] { border-radius: 50% } input[type=search] { box-sizing: border-box }
-input[type=range] { border: 0; background: transparent; padding: 0; margin: 2px; width: 129px; height: 16px }
+input[type=range] { border: 0; background: transparent; padding: 0; margin: 2px }
+input[type=image] { border: 0; padding: 0; background: transparent }
 input[type=color] { box-sizing: border-box; padding: 5px; width: 50px; height: 27px; background: #efefef }
 input[type=hidden] { display: none }
 input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible {
@@ -309,6 +310,21 @@ impl Maker<'_> {
         if let Some(held) = self.held_by(at) {
             window.held = held;
         }
+        // A picture is as large as the source that was taken for it says, when that does.
+        let taken = (el.tag == "img" && beside.is_none())
+            .then(|| chosen(self.dom, at, (self.window.wide, self.window.high)))
+            .filter(|t| t.attr("width").is_some() || t.attr("height").is_some());
+        let sized = taken.filter(|t| !core::ptr::eq(*t, el)).map(|taken| {
+            let mut sized = el.clone();
+            sized.attrs.retain(|a| a.0 != "width" && a.0 != "height");
+            let of = taken
+                .attrs
+                .iter()
+                .filter(|a| a.0 == "width" || a.0 == "height");
+            sized.attrs.extend(of.cloned());
+            sized
+        });
+        let el = sized.as_ref().unwrap_or(el);
         let mut look = looked(el, parent, &said, &own, &window);
         let mut more = Vec::new();
         if look.moving.is_some() {
@@ -436,6 +452,7 @@ impl Maker<'_> {
                 el.tag.as_str(),
                 "img" | "canvas" | "iframe" | "video" | "embed"
             )
+            || el.tag == "input" && fields::control(el).is_none()
         {
             self.picture(at, look, link, out);
             return;
@@ -509,10 +526,32 @@ impl Maker<'_> {
             }
         }
         self.drawn(at, &look, Beside::Before, link, &mut kids);
+        // What can be opened begins with what it is called, wherever that is said.
+        let called = (el.tag == "details").then(|| {
+            let mut all = node.children.iter().filter_map(|c| match c {
+                Child::Element(one) => Some(*one),
+                Child::Text(_) => None,
+            });
+            all.find(|&one| self.dom.nodes[one].el.tag == "summary")
+        });
+        match called {
+            Some(Some(summary)) => self.make(summary, &look, link, &mut kids),
+            Some(None) => {
+                let mut own = look.child();
+                own.display = Display::Block;
+                let own = Rc::new(own);
+                let mut words: Vec<Bx> = self.arrow(at, &own, !closed).into_iter().collect();
+                words.push(self.words("Detaljer", &child_of(&own), link));
+                let mut made = finished(own, words, link);
+                made.at = Some(at);
+                kids.push(made);
+            }
+            None => {}
+        }
         for child in &node.children {
             match child {
                 Child::Element(inner) => {
-                    if !closed || self.dom.nodes[*inner].el.tag == "summary" {
+                    if !closed && called != Some(Some(*inner)) {
                         self.make(*inner, &look, link, &mut kids);
                     }
                 }
@@ -611,13 +650,15 @@ impl Maker<'_> {
         // As wide as the page says it is shown, where the file was one of a set.
         let set = from.filter(|_| from != el.attr("src") && !later);
         let said_wide = set.and_then(|_| said_wide(taken, window));
+        let sharp = sharpness(taken, window);
         let own = Rc::make_mut(&mut look);
         let in_line = own.display == Display::Inline;
         if in_line {
             own.display = Display::InlineBlock;
         }
         let mut kids = Vec::new();
-        let pictured = el.tag == "img" || super::pictures::is_pictured(el);
+        let pictured =
+            matches!(el.tag.as_str(), "img" | "input") || super::pictures::is_pictured(el);
         if !pictured {
             // As large as it says, or as they are; its shape is its own.
             let said = |name: &str, or: f32| {
@@ -649,9 +690,11 @@ impl Maker<'_> {
         }
         let shown = here.is_some();
         let natural = shown && own.width.is_auto() && own.height.is_auto();
-        let natural_wide = here
-            .as_ref()
-            .map_or(0, |pix| said_wide.map_or(pix.wide, |w| w as i32));
+        let natural_wide = here.as_ref().map_or(0, |pix| match (said_wide, sharp) {
+            (Some(w), _) => w as i32,
+            (None, Some(sharp)) => round(pix.wide as f32 / sharp).max(1),
+            _ => pix.wide,
+        });
         // Until it is here, the page may still have said what shape it has.
         let said = |name: &str| {
             let v = taken.attr(name).or(el.attr(name))?;
@@ -695,7 +738,11 @@ impl Maker<'_> {
                 }
                 let inner = child_of(own);
                 let quiet = name.trim().is_empty();
-                if gone && !mute && el.tag == "img" && !(quiet && el.attr("alt") == Some("")) {
+                if gone
+                    && !mute
+                    && matches!(el.tag.as_str(), "img" | "input")
+                    && !(quiet && el.attr("alt") == Some(""))
+                {
                     kids.push(missing(&inner));
                 }
                 if !quiet && (gone || link.is_some()) {
@@ -910,6 +957,16 @@ impl Maker<'_> {
                 }
             }
             _ => {
+                // One to slide along is as long as it is, unless it is stretched.
+                if kind == Control::Slide {
+                    natural_wide = 129;
+                    if own.width.is_auto() {
+                        own.width = Len::px(129.0);
+                    }
+                    if own.height.is_auto() {
+                        own.height = Len::px(16.0);
+                    }
+                }
                 let rows = if kind == Control::Area {
                     said("rows", 2.0)
                 } else {
@@ -1225,7 +1282,8 @@ impl Maker<'_> {
             return kids.push(self.hinted(said, look));
         };
         look.ink = own.ink;
-        look.ink.a = (f32::from(own.ink.a) * own.opacity.clamp(0.0, 1.0)) as u8;
+        let seen = own.opacity.clamp(0.0, 1.0) * own.faint;
+        look.ink.a = round(f32::from(own.ink.a) * seen) as u8;
         (look.px, look.bold, look.weight) = (own.px, own.bold, own.weight);
         (look.italic, look.family, look.tall) = (own.italic, own.family, own.tall);
         look.families.clone_from(&own.families);
@@ -1514,14 +1572,21 @@ impl Maker<'_> {
         let size = px * 0.66;
         let (half, long) = (round(size / 2.0), round(size * 0.86));
         own.border_ink = [Ink::NONE; 4];
-        let side = if open { 0 } else { 3 };
+        // It points the way the words go.
+        let side = match open {
+            true => 0,
+            false if look.leftward => 1,
+            false => 3,
+        };
         own.border_ink[side] = own.ink;
-        own.border = match open {
-            true => [long, half, 0, half],
-            false => [half, 0, half, long],
+        own.border = match side {
+            0 => [long, half, 0, half],
+            1 => [half, long, half, 0],
+            _ => [half, 0, half, long],
         };
         let wide = (own.border[1] + own.border[3]) as f32;
-        own.margin[1] = Len::px(size + px * 0.4 - wide);
+        let after = if look.leftward { 3 } else { 1 };
+        own.margin[after] = Len::px(size + px * 0.4 - wide);
         if open {
             own.margin[2] = Len::px(size * 0.07);
         }

@@ -81,6 +81,8 @@ pub fn control(el: &Element) -> Option<Control> {
             "hidden" => Control::Hidden,
             "checkbox" => Control::Tick,
             "radio" => Control::Radio,
+            // That one is a picture, and is made as others are.
+            "image" if el.attr("src").is_some() => return None,
             "submit" | "image" => Control::Submit,
             "reset" => Control::Reset,
             "button" | "file" => Control::Plain,

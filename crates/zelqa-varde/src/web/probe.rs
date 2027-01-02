@@ -169,6 +169,105 @@ mod tests {
         out
     }
 
+    /// What `page` writes when the web has these files.
+    fn lines_with(page: &str, files: &[(&str, &str)], most: f64) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut probe = Probe::new(page, "https://x.test/a", (800, 600));
+        let mut fetch = |ask: &Ask| {
+            let name = ask.url.strip_prefix("https://x.test/")?;
+            let found = files.iter().find(|f| f.0 == name)?;
+            Some((200, Vec::new(), found.1.as_bytes().to_vec()))
+        };
+        probe.run(most, &mut fetch, &mut |_, line| {
+            out.push(line.to_string());
+            false
+        });
+        out
+    }
+
+    #[test]
+    fn a_sheet_that_asks_for_others_counts_right_after_them_and_under_what_it_says() {
+        let files = [
+            ("paper.css", "p { display: none }"),
+            ("five.css", "p { padding-left: 5px; margin-left: 5px }"),
+            (
+                "asks.css",
+                "@import 'five.css'; @import url(round.css) layer(x); p { margin-left: 6px }",
+            ),
+            ("round.css", "@import 'asks.css'; p { top: 7px !important }"),
+            (
+                "late.css",
+                "@import 'five.css' (max-width: 90px); p { left: 1px }",
+            ),
+        ];
+        let page = "<style>@import url(paper.css) print; @import 'paper.css' supports(nix: 1); p { padding-left: 2px; margin-left: 2px }</style>\
+            <link rel=stylesheet href=asks.css><style>p { left: 9px }</style><link rel=stylesheet href=late.css>\
+            <p style='position: relative'>x<script>addEventListener('load', () => { const c = getComputedStyle(document.querySelector('p'));\
+            console.log(c.display, c.paddingLeft, c.marginLeft, c.top, c.left); document.querySelector('link').disabled = true;\
+            setTimeout(() => console.log(c.paddingLeft, c.marginLeft, c.top, c.left), 50); })</script>";
+        assert_eq!(
+            lines_with(page, &files, 500.0),
+            ["block 5px 6px 7px 1px", "2px 2px 0px 1px"]
+        );
+        // As many sheets as a page likes.
+        let links: String = (0..90)
+            .map(|n| alloc::format!("<link rel=stylesheet href={n}.css>"))
+            .collect();
+        let all: Vec<(String, String)> = (0..90)
+            .map(|n| {
+                (
+                    alloc::format!("{n}.css"),
+                    alloc::format!("p {{ left: {n}px }}"),
+                )
+            })
+            .collect();
+        let files: Vec<(&str, &str)> = all.iter().map(|f| (&f.0[..], &f.1[..])).collect();
+        let page = links
+            + "<p style='position: relative'>x<script>addEventListener('load', () =>\
+               console.log(getComputedStyle(document.querySelector('p')).left))</script>";
+        assert_eq!(lines_with(&page, &files, 500.0), ["89px"]);
+    }
+
+    #[test]
+    fn a_page_is_all_there_when_its_pictures_are() {
+        let files = [(
+            "b.svg",
+            "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'></svg>",
+        )];
+        let page = "<img id=a src=b.svg><img id=b src=gone.png><img id=c loading=lazy src=late.svg><img id=d srcset='b.svg 2x'>\
+            <picture><source srcset=b.svg width=20 height=30><img id=e width=5 height=5></picture>\
+            <picture><source srcset='b.svg 600w' sizes=33px><img id=g srcset='b.svg 600w' sizes=44px></picture>\
+            <script>const { log } = console; for (const i of [a, b]) { i.onload = () => log('load', i.id); i.onerror = () => log('error', i.id); }\
+            log(a.complete, document.readyState); addEventListener('DOMContentLoaded', () => log('read'));\
+            addEventListener('load', () => log('all', a.naturalWidth, a.complete, b.complete, d.naturalWidth, d.offsetWidth, e.offsetWidth, e.offsetHeight, g.offsetWidth));</script>";
+        let mut said = lines_with(page, &files, 500.0);
+        said[2..4].sort();
+        let want = [
+            "false loading",
+            "read",
+            "error b",
+            "load a",
+            "all 80 true true 40 40 20 30 33",
+        ];
+        assert_eq!(said, want);
+    }
+
+    /// The pages of `zelqa-page` that are about how things look say here, where there is
+    /// something to look at, the same as in a grown browser.
+    #[test]
+    fn sheets_that_scripts_change_say_and_do_as_in_a_browser() {
+        let page = include_str!("../../../zelqa-page/testdata/sheets.html");
+        let want = include_str!("../../../zelqa-page/testdata/sheets.txt");
+        let said = lines(page, 700.0).join("\n");
+        if let Ok(to) = std::env::var("DUMP") {
+            std::fs::write(to, &said).unwrap();
+        }
+        for (n, (said, want)) in said.lines().zip(want.lines()).enumerate() {
+            assert_eq!(said, want, "line {}", n + 1);
+        }
+        assert_eq!(said.lines().count(), want.lines().count());
+    }
+
     #[test]
     fn what_moves_by_itself_is_shown_on_its_way_and_tells_when_it_ends() {
         let page = "<style>@keyframes inn{from{opacity:0}}\

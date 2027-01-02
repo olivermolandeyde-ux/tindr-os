@@ -20,7 +20,7 @@ use zelqa_browser::web::letters::{Fonts, Name, SYSTEM};
 use zelqa_browser::web::moves::Moves;
 use zelqa_browser::web::out::{Shown, show_filled};
 use zelqa_browser::web::pictures::{self, FROM, Pictures, Pix, source};
-use zelqa_browser::web::sheet::{Beside, HOST, SHADE, Sheets, Shelf};
+use zelqa_browser::web::sheet::{Beside, HOST, Import, Put, SHADE, Sheets, Shelf, imports};
 use zelqa_browser::web::style::{Styled, Which, looked_at, styled};
 use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
 use zelqa_gfx::TextFace;
@@ -34,8 +34,8 @@ pub(crate) use frames::lets;
 use crate::app::Key;
 
 /// The most style text of a page that is read, and the most sheets it may name.
-const MAX_STYLE: usize = 4 * 1024 * 1024;
-const MOST_SHEETS: usize = 40;
+const MAX_STYLE: usize = 8 * 1024 * 1024;
+const MOST_SHEETS: usize = 400;
 const MAX_TITLE: usize = 70;
 /// What a page says whose scripts have run and left it empty.
 const BARE: &str = "Siden er tom: skriptene på den viste ingenting.";
@@ -59,6 +59,50 @@ struct Said {
     asked: bool,
     /// What casts the shadows it stands in; nothing for one of the page itself.
     hosts: Vec<u32>,
+    /// What it counts under: what its element says of `media`, or what the sheet that asked
+    /// for it says, the outermost first.
+    within: Vec<String>,
+    /// The address of the sheet that asked for it, which it counts right before.
+    by: Option<String>,
+}
+
+/// All of the sheets that have come, in the order they count: those a page names, each
+/// after what it asks for itself.
+fn in_order<'a>(named: &'a [Said], asked_for: &'a [Said]) -> Vec<Put<'a>> {
+    fn put<'a>(
+        one: &'a Said,
+        hosts: &'a [u32],
+        within: &[&'a str],
+        asked_for: &'a [Said],
+        around: &mut Vec<&'a str>,
+        out: &mut Vec<Put<'a>>,
+    ) {
+        let (Some(text), from) = (&one.text, one.address.as_deref().unwrap_or("")) else {
+            return;
+        };
+        // One that asks for itself in the end, or a page that never ends, goes no further.
+        if around.contains(&from) || out.len() > 2000 {
+            return;
+        }
+        let mut within = within.to_vec();
+        within.extend(one.within.iter().map(String::as_str));
+        around.push(from);
+        for other in asked_for.iter().filter(|o| o.by.as_deref() == Some(from)) {
+            put(other, hosts, &within, asked_for, around, out);
+        }
+        around.pop();
+        out.push(Put {
+            text,
+            from,
+            hosts,
+            within,
+        });
+    }
+    let mut out = Vec::new();
+    for one in named {
+        put(one, &one.hosts, &[], asked_for, &mut Vec::new(), &mut out);
+    }
+    out
 }
 
 /// A page laid out: the width and height it was for, its parts, and its paper.
@@ -162,22 +206,14 @@ impl Measured {
         }
         let mut fresh = self.fresh.borrow_mut();
         let same = |(a, b): (&Said, &Said)| {
-            a.address == b.address && a.hosts == b.hosts && a.text == b.text
+            a.address == b.address && a.hosts == b.hosts && a.text == b.text && a.within == b.within
         };
         if new.len() != fresh.0.len() || !new.iter().zip(&fresh.0).all(same) {
-            let all = self.said[self.named..].iter().chain(&new);
-            let sheets = sheets_of(&mut self.shelf.borrow_mut(), all);
+            let all = in_order(&new, &self.said[self.named..]);
+            let sheets = self.shelf.borrow_mut().together(all);
             *fresh = (new, Rc::new(sheets));
         }
     }
-}
-
-/// All of the sheets that have come, in this order.
-fn sheets_of<'a>(shelf: &mut Shelf, all: impl Iterator<Item = &'a Said>) -> Sheets {
-    shelf.together(all.filter_map(|one| {
-        let from = one.address.as_deref().unwrap_or("");
-        Some((one.text.as_ref()?, from, &one.hosts[..]))
-    }))
 }
 
 impl zelqa_page::Measure for Measured {
@@ -303,7 +339,7 @@ pub struct Page {
     /// Something that moves by itself has come further than it was when it was laid out.
     moved: Cell<bool>,
     /// Pictures that scripts wait for: the element, and what the page calls it.
-    awaited: RefCell<Vec<(u32, String)>>,
+    awaited: RefCell<Vec<(u32, String, f32)>>,
     /// Pictures have come since they were told.
     came: Cell<bool>,
     /// The pages in it; how deep in others it stands itself, and whether one around it is
@@ -603,6 +639,7 @@ impl Page {
             && new.iter().zip(&said[..named]).all(|(new, old)| {
                 new.address == old.address
                     && new.hosts == old.hosts
+                    && new.within == old.within
                     && (new.text.is_none() || new.text == old.text)
             });
         if same {
@@ -682,10 +719,11 @@ impl Page {
                     if !pictures::waits(&el) {
                         self.pictures.get(source);
                     }
-                    awaited.push((el.key, source.to_string()));
+                    let sharp = pictures::sharpness(&el, window).unwrap_or(1.0);
+                    awaited.push((el.key, source.to_string(), sharp));
                     self.came.set(true);
                 }
-                None => scripts.pictured(el.key, None, now),
+                None => scripts.pictured(el.key, None, 1.0, now),
             }
         }
         if !self.came.take() {
@@ -693,10 +731,10 @@ impl Page {
         }
         let mut told = false;
         let mut n = 0;
-        while let Some((key, source)) = awaited.get(n) {
+        while let Some((key, source, sharp)) = awaited.get(n) {
             match self.pictures.is_here(source) {
                 Some(pix) => {
-                    scripts.pictured(*key, pix, now);
+                    scripts.pictured(*key, pix, *sharp, now);
                     awaited.remove(n);
                     told = true;
                 }
@@ -1115,8 +1153,12 @@ impl Page {
     pub(crate) fn wants(&self) -> Option<(usize, String)> {
         let mut said = self.said.borrow_mut();
         let at = said.iter().position(|s| !s.asked && s.text.is_none())?;
-        said[at].asked = true;
         let address = said[at].address.clone()?;
+        // All that are of this address come with it.
+        let same = said
+            .iter_mut()
+            .filter(|s| s.address.as_ref() == Some(&address));
+        same.for_each(|s| s.asked = true);
         Some((said[at].id, address))
     }
 
@@ -1135,26 +1177,33 @@ impl Page {
         let Some(at) = said.iter().position(|s| s.id == at) else {
             return;
         };
-        // What it names in turn counts before it.
         let from = said[at].address.clone().unwrap_or_default();
-        let imports = Sheets::default().add(&text);
-        said[at].text = Some(Rc::from(text));
-        for name in imports.into_iter().rev() {
-            let address = zelqa_fetch::Url::parse(&from).and_then(|u| u.join(&name));
+        let imports = imports(&text);
+        let text: Rc<str> = Rc::from(text);
+        for one in said.iter_mut() {
+            if one.text.is_none() && one.address.as_ref() == Some(&from) {
+                one.text = Some(text.clone());
+            }
+        }
+        for Import { address, when } in imports {
+            let address = zelqa_fetch::Url::parse(&from).and_then(|u| u.join(&address));
             let Some(address) = address.map(|u| u.text()) else {
                 continue;
             };
-            let known = said.iter().any(|s| s.address.as_ref() == Some(&address));
-            if !known && said.len() < MOST_SHEETS {
-                // The numbers of those under way must stay, so it stands last in the list
-                // and says itself where it belongs.
-                let hosts = said[at].hosts.clone();
+            let known = said
+                .iter()
+                .position(|s| s.address.as_ref() == Some(&address));
+            if said.len() < MOST_SHEETS {
+                let text = known.and_then(|at| said[at].text.clone());
+                // It stands last in the list, and says itself where it belongs.
                 said.push(Said {
                     id: self.new_id(),
                     address: Some(address),
-                    text: None,
-                    asked: false,
-                    hosts,
+                    text,
+                    asked: known.is_some(),
+                    hosts: Vec::new(),
+                    within: Vec::from([when]),
+                    by: Some(from.clone()),
                 });
             }
         }
@@ -1270,9 +1319,8 @@ impl Page {
         let made = held.get_or_insert_with(|| {
             let said = self.said.borrow();
             let named = self.named.get();
-            // Those that other sheets named come before all that names them.
-            let all = said[named..].iter().chain(&said[..named]);
-            Rc::new(sheets_of(&mut self.shelf.borrow_mut(), all))
+            let all = in_order(&said[..named], &said[named..]);
+            Rc::new(self.shelf.borrow_mut().together(all))
         });
         made.clone()
     }
@@ -2084,11 +2132,12 @@ fn words(text: &str) -> String {
 fn take_styles(el: &Element, base: &str, host: u32, out: &mut Vec<Said>) {
     let host = el.attr(SHADE).and_then(|k| k.parse().ok()).unwrap_or(host);
     let hosts = || -> Vec<u32> { (host != 0).then_some(host).into_iter().collect() };
-    let held = |out: &mut Vec<Said>, address: &str, text: Option<&str>| {
+    let held = |out: &mut Vec<Said>, address: &str, text: Option<&str>, within: &[String]| {
         let same = |s: &&mut Said| {
             !s.hosts.is_empty()
                 && s.address.as_deref() == Some(address)
                 && s.text.as_deref() == text
+                && s.within == within
         };
         let old = out.iter_mut().find(same).filter(|_| host != 0);
         if let Some(old) = old {
@@ -2103,9 +2152,9 @@ fn take_styles(el: &Element, base: &str, host: u32, out: &mut Vec<Said>) {
     let css = kind.is_empty() || kind == "text/css";
     // Said for paper, or for something else that is not this screen.
     let media = el.attr("media").unwrap_or("").to_ascii_lowercase();
-    let wrapped = |text: String| match media.trim() {
-        "" | "all" | "screen" => text,
-        media => format!("@media {media} {{{text}}}"),
+    let within: Vec<String> = match media.trim() {
+        "" | "all" | "screen" => Vec::new(),
+        media => Vec::from([media.to_string()]),
     };
     if el.tag == "style" && css {
         let read: usize = out
@@ -2115,51 +2164,56 @@ fn take_styles(el: &Element, base: &str, host: u32, out: &mut Vec<Said>) {
             .sum();
         // What it names in turn counts before it.
         let own = el.text();
-        let named = match own.contains("@import") {
-            true => Sheets::default().add(&own),
-            false => Vec::new(),
-        };
-        for name in named {
-            let address = zelqa_fetch::Url::parse(base).and_then(|u| u.join(&name));
+        for Import { address, when } in imports(&own) {
+            let address = zelqa_fetch::Url::parse(base).and_then(|u| u.join(&address));
             let Some(address) = address.map(|a| a.text()) else {
                 continue;
             };
-            if out.len() < MOST_SHEETS && !held(out, &address, None) {
+            let mut within = within.clone();
+            within.extend((!when.is_empty()).then_some(when));
+            if out.len() < MOST_SHEETS && !held(out, &address, None, &within) {
                 out.push(Said {
                     id: out.len(),
                     address: Some(address),
                     text: None,
                     asked: false,
                     hosts: hosts(),
+                    within,
+                    by: None,
                 });
             }
         }
-        let text = wrapped(own);
-        if !held(out, base, Some(&text)) && read + text.len() <= MAX_STYLE {
+        let text = own;
+        if !held(out, base, Some(&text), &within) && read + text.len() <= MAX_STYLE {
             out.push(Said {
                 id: out.len(),
                 address: Some(base.to_string()),
                 text: Some(Rc::from(text)),
                 asked: true,
                 hosts: hosts(),
+                within,
+                by: None,
             });
         }
         return;
     }
-    if el.tag == "link" && css && out.len() < MOST_SHEETS && media.trim() != "print" {
+    let is_on = media.trim() != "print" && el.attr("disabled").is_none();
+    if el.tag == "link" && css && out.len() < MOST_SHEETS && is_on {
         let rel = el.attr("rel").unwrap_or("").to_ascii_lowercase();
         let mut rel = rel.split_ascii_whitespace();
         let sheet = rel.clone().any(|r| r == "stylesheet") && !rel.any(|r| r == "alternate");
         let href = el.attr("href").filter(|h| sheet && !h.trim().is_empty());
         let address = href.and_then(|h| zelqa_fetch::Url::parse(base)?.join(h.trim()));
         let address = address.map(|a| a.text());
-        if let Some(address) = address.filter(|a| !held(out, a, None)) {
+        if let Some(address) = address.filter(|a| !held(out, a, None, &within)) {
             out.push(Said {
                 id: out.len(),
                 address: Some(address),
                 text: None,
                 asked: false,
                 hosts: hosts(),
+                within,
+                by: None,
             });
         }
         return;

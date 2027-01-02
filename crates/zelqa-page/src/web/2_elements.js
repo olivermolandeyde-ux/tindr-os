@@ -353,10 +353,18 @@
     m.busy = !!(made.getAttribute.call(el, 'src') || made.getAttribute.call(el, 'srcset'));
     if (m.busy) N.want(el);
   };
-  H.pictures = () => { for (const el of document.images) if (!mine(el).asked) wants(el); };
+  // `first` is for those of the page as it was read: it is not all there before they are.
+  H.pictures = first => {
+    for (const el of document.images) {
+      const m = mine(el);
+      if (!m.asked) wants(el);
+      if (first && m.busy && el.loading !== 'lazy') { m.held = true; N.holds(1); }
+    }
+  };
   H.pictured = (el, good) => {
     const m = mine(el), waits = m.waits ?? [];
     m.busy = false; m.good = good; m.waits = [];
+    if (m.held) { m.held = false; N.holds(-1); }
     for (const [yes, no] of waits) good ? yes() : no(new DOMException('The picture could not be shown.', 'EncodingError'));
     el.dispatchEvent(new Event(good ? 'load' : 'error'));
   };
@@ -370,7 +378,7 @@
     // How large it is, when the page has it; until then as the page says.
     get naturalWidth() { return N.pixels(this)?.[0] ?? (mine(this).good ? parseInt(made.getAttribute.call(this, 'width')) || 1 : 0); },
     get naturalHeight() { return N.pixels(this)?.[1] ?? (mine(this).good ? parseInt(made.getAttribute.call(this, 'height')) || 1 : 0); },
-    get complete() { return !mine(this).busy; },
+    get complete() { const m = mine(this); return m.asked ? !m.busy : !made.getAttribute.call(this, 'src') && !made.hasAttribute.call(this, 'srcset'); },
     get width() { return parseInt(made.getAttribute.call(this, 'width')) || this.offsetWidth || this.naturalWidth; }, set width(v) { made.setAttribute.call(this, 'width', v); },
     get height() { return parseInt(made.getAttribute.call(this, 'height')) || this.offsetHeight || this.naturalHeight; }, set height(v) { made.setAttribute.call(this, 'height', v); },
     get currentSrc() { const one = N.chosen(this); try { return one ? new URL(one, document.baseURI).href : ''; } catch { return one; } },
@@ -387,13 +395,17 @@
   text('type charset crossOrigin integrity referrerPolicy fetchPriority', script);
   flag('defer noModule', script);
   dressed.HTMLScriptElement.supports = t => t === 'classic' || t === 'module' || t === 'importmap';
-  const sheetOf = el => hold(el, 'sheet', () => new CSSStyleSheet(el));
+  // A `<style>` that says something else has another sheet.
+  const sheetOf = el => {
+    const s = hold(el, 'sheet', () => new CSSStyleSheet(el)), { base } = s[state];
+    return base === null || el.localName !== 'style' || base === el.textContent ? s : el[cached].sheet = new CSSStyleSheet(el);
+  };
   const link = kind('HTMLLinkElement', 'link', { get sheet() { return this.rel === 'stylesheet' && this.isConnected ? sheetOf(this) : null; } });
   links('href', link);
   list(link, 'relList', 'rel');
   text('rel media type as crossOrigin integrity hreflang sizes imageSrcset imageSizes fetchPriority referrerPolicy', link);
   flag('disabled', link);
-  text('media type', kind('HTMLStyleElement', 'style', { get sheet() { return this.isConnected ? sheetOf(this) : null; }, disabled: false }));
+  text('media type', kind('HTMLStyleElement', 'style', { get sheet() { return this.isConnected ? sheetOf(this) : null; }, get disabled() { return this.sheet?.disabled ?? false; }, set disabled(v) { if (this.sheet) this.sheet.disabled = v; } }));
   text('name content httpEquiv charset media', kind('HTMLMetaElement', 'meta'), { httpEquiv: 'http-equiv' });
   links('href', kind('HTMLBaseElement', 'base'));
   kind('HTMLTitleElement', 'title', { get text() { return this.textContent; }, set text(v) { this.textContent = v; } });
@@ -722,6 +734,11 @@
       if (undo) undo();
       return;
     }
+    // What can be opened and says no name for it is opened by the line we gave it.
+    if (!field && el.localName === 'details' && !el.querySelector(':scope > summary') && event.clientY - el.getBoundingClientRect().top < parseFloat(N.style(el, '', 'font-size')) * 1.5) {
+      el.open = !el.open;
+      el.dispatchEvent(new Event('toggle'));
+    }
     if (!field || field.disabled) return;
     if (field.localName === 'option') {
       const s = field.closest('select');
@@ -799,7 +816,7 @@
     anyShades = true;
     shades.add(new WeakRef(root));
     Object.setPrototypeOf(root, ShadowRoot.prototype);
-    Object.defineProperty(root, state, { value: { mode: how.mode, focus: !!how.delegatesFocus, clone: !!how.clonable, sheets: [], written } });
+    Object.defineProperty(root, state, { value: { mode: how.mode, focus: !!how.delegatesFocus, clone: !!how.clonable, written } });
     return root;
   };
   // The shadow of an element, also one that is written out in the page.
@@ -843,16 +860,7 @@
     elementsFromPoint(x, y) { const e = this.elementFromPoint(x, y); return e ? [e] : []; },
     getSelection() { return G.getSelection(); }, getAnimations() { return []; },
     get innerHTML() { return N.markup(this); }, set innerHTML(v) { N.setMarkup(this, v); }, getHTML() { return N.markup(this); }, setHTMLUnsafe(v) { N.setMarkup(this, v); },
-    get adoptedStyleSheets() { return this[state].sheets; },
-    set adoptedStyleSheets(all) { this[state].sheets = all; adopt(this, all); },
   });
-  // Sheets that are made by scripts and put on: a `<style>` with what they say.
-  const adopt = (at, all) => {
-    const dress = () => N.rules(at, all.filter(s => !s.disabled).map(s => s.cssRules.map(r => r.cssText).join('\n')).join('\n'));
-    for (const s of all) s[state].also = dress;
-    dress();
-  };
-
   // ----- elements of the page's own -----
 
   const seenBy = new WeakMap();

@@ -4,6 +4,7 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -493,11 +494,16 @@ pub fn touch(vm: &mut Vm, id: Id) {
     let mut at = id;
     while let Some(n) = node_mut(vm, at) {
         n.touched = version;
-        at = if n.parent == NONE && n.kind == FRAGMENT {
+        let up = if n.parent == NONE && n.kind == FRAGMENT {
             n.inner
         } else {
             n.parent
         };
+        let p = page(vm);
+        if at == p.doc {
+            p.stirred = version;
+        }
+        at = up;
     }
 }
 
@@ -1607,11 +1613,26 @@ const HELPERS: &[Do] = &[
     }),
     ("rules", 2, |vm, a| {
         let (id, text) = (node_arg(vm, a, 0)?, string_arg(vm, a, 1)?);
+        // Those of a `<style>` count only as long as it says what it did then.
+        let text = match node(vm, id).is_some_and(|n| &*n.tag == "style") {
+            true => format!("{}\0{text}", said_in(vm, id)),
+            false => text,
+        };
         if let Some(n) = node_mut(vm, id) {
             n.rules = text;
         }
-        page(vm).changed();
+        touch(vm, id);
         Ok(Value::Undef)
+    }),
+    ("splitRules", 1, |vm, a| {
+        let text = string_arg(vm, a, 0)?;
+        let all = zelqa_browser::web::sheet::split_rules(&text);
+        let all = all.iter().map(|one| vm.text(one)).collect();
+        Ok(vm.list(all))
+    }),
+    ("isSelector", 1, |vm, a| {
+        let text = string_arg(vm, a, 0)?;
+        Ok(Value::Bool(read_selectors(&text).is_some()))
     }),
     ("byId", 1, |vm, a| {
         let id = string_arg(vm, a, 0)?;
@@ -1721,8 +1742,12 @@ pub fn picture_of(vm: &Vm, id: Id, depth: u32) -> Option<html::Node> {
             el.attrs.push((OLD_WAYS.to_string(), String::new()));
         }
         "style" if !n.rules.is_empty() => {
-            el.children.push(html::Node::Text(n.rules.clone()));
-            return Some(html::Node::Element(el));
+            if let Some((was, text)) = n.rules.split_once('\0')
+                && was == said_in(vm, id)
+            {
+                el.children.push(html::Node::Text(text.to_string()));
+                return Some(html::Node::Element(el));
+            }
         }
         _ => {}
     }
@@ -1754,6 +1779,17 @@ pub fn picture_of(vm: &Vm, id: Id, depth: u32) -> Option<html::Node> {
 /// Whether it is an element of the page's own that no script has said what is.
 fn is_unknown(vm: &Vm, n: &Node) -> bool {
     n.kind == ELEMENT && !n.drawn && n.tag.contains('-') && !page_of(vm).defined.contains(&n.tag)
+}
+
+/// The words that stand in an element itself.
+fn said_in(vm: &Vm, id: Id) -> String {
+    let mut all = String::new();
+    for child in children(vm, id) {
+        if let Some(html::Node::Text(text)) = picture_of(vm, child, 1) {
+            all.push_str(&text);
+        }
+    }
+    all
 }
 
 /// What scripts have put on a page or a shadow of sheets, as a `<style>`.
@@ -1820,7 +1856,7 @@ fn fill_places(vm: &Vm, host: Id, made: &mut html::Node, around: Id, depth: u32)
 
 /// How many elements are laid out in all for scripts that ask, before the app has had its
 /// turn: past that only the part that is asked about is.
-const FULL_ROOM: u32 = 40_000;
+const FULL_ROOM: u32 = 100_000;
 
 /// The parts of one element, as the lines of a link, are one place.
 pub fn join(all: Vec<(u32, crate::state::Place)>) -> BTreeMap<Id, crate::state::Place> {
@@ -1835,9 +1871,10 @@ pub fn join(all: Vec<(u32, crate::state::Place)>) -> BTreeMap<Id, crate::state::
     places
 }
 
-/// Where the element stands, as far as can be told: where it did when the page was laid
-/// out, unless it has been changed. Then it is laid out by itself, inside all that holds
-/// it but without the rest of the page, which is quick.
+/// Where the element stands. When anything on the page has changed since it was laid out it
+/// is laid out anew, since a rule or a neighbour moves what is not changed itself. Only a
+/// script that asks again and again of a page it keeps changing is in the end told where
+/// things stood, and then what it has changed is laid out by itself.
 pub fn place_of(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
     let mut place = stood_at(vm, id)?;
     // What a script has scrolled since then has taken what is in it along.
@@ -1859,10 +1896,12 @@ pub fn inside_of(vm: &mut Vm, id: Id) -> Option<(i32, i32)> {
     stood_at(vm, id)?;
     let touched = node(vm, id)?.touched;
     let p = page(vm);
-    if p.laid && touched <= p.laid_at && p.places.contains_key(&id) {
+    if p.laid && p.stirred <= p.laid_at {
         p.inside.get(&id).copied()
-    } else if p.full_at == p.version {
+    } else if p.full_at > 0 && p.full_at >= p.stirred {
         p.full_inside.get(&id).copied()
+    } else if p.laid && touched <= p.laid_at && p.places.contains_key(&id) {
+        p.inside.get(&id).copied()
     } else {
         None
     }
@@ -1872,14 +1911,14 @@ fn stood_at(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
     let touched = node(vm, id)?.touched;
     let p = page(vm);
     let known = p.places.get(&id).copied();
-    if p.laid && touched <= p.laid_at && known.is_some() {
+    if p.laid && p.stirred <= p.laid_at {
         return known;
     }
     let Some(measure) = p.measure.clone() else {
         return known;
     };
     // The whole page, while that is quick; it is exact.
-    if p.full_at == p.version {
+    if p.full_at > 0 && p.full_at >= p.stirred {
         return p.full.get(&id).copied();
     }
     if p.fulls < FULL_ROOM / (p.places.len() as u32 + 20) {
@@ -1895,6 +1934,9 @@ fn stood_at(vm: &mut Vm, id: Id) -> Option<crate::state::Place> {
         }
     }
     let p = page(vm);
+    if p.laid && touched <= p.laid_at && known.is_some() {
+        return known;
+    }
     if p.measured_at != p.version {
         p.measured_at = p.version;
         p.measured.clear();

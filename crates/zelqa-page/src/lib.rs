@@ -288,8 +288,9 @@ impl Scripts {
         each.collect()
     }
 
-    /// The picture of an element has come, or did not.
-    pub fn pictured(&mut self, key: u32, pix: Option<Rc<Pix>>, now: f64) {
+    /// The picture of an element has come, or did not. So many of its pixels go to one of
+    /// the page.
+    pub fn pictured(&mut self, key: u32, pix: Option<Rc<Pix>>, sharp: f32, now: f64) {
         if nodes::node(&self.vm, key).is_none() {
             return;
         }
@@ -298,7 +299,8 @@ impl Scripts {
             let wide = pix.wide.max(1) as u32;
             let high = (pix.h as u32 * wide).div_ceil(pix.w.max(1) as u32);
             let p = page(&mut self.vm);
-            p.pictures.insert(key, (wide, high));
+            let on_page = |v: u32| ((v as f32 / sharp + 0.5) as u32).max(1);
+            p.pictures.insert(key, (on_page(wide), on_page(high)));
             p.images.insert(key, pix);
         }
         self.begin(now);

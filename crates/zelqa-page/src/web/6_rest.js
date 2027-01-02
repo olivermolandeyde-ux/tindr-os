@@ -253,7 +253,6 @@
     Object.assign(rule, { type, parentStyleSheet: sheet, parentRule: parent });
     if (type === 4) rule.media = Object.assign(Object.create(MediaList.prototype), { mediaText: rule.conditionText, length: rule.conditionText.split(',').length });
     if (type === 7) rule.name = rule.conditionText;
-    if (type === 5) rule.style = new CSSStyleDeclaration(() => rule.cssText.slice(rule.cssText.indexOf('{') + 1, rule.cssText.lastIndexOf('}')), () => { }, true);
     if (rule.cssRules) { rule.cssRules.forEach(r => dressRule(r, sheet, rule)); Object.setPrototypeOf(rule.cssRules, CSSRuleList.prototype); }
     return rule;
   };

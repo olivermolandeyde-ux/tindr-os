@@ -514,7 +514,8 @@ impl Loader {
             return true;
         }
         let late = page(vm).now > self.until;
-        let waits = !self.loose.is_empty() || !self.turns.is_empty();
+        let pictures = page(vm).held_by > 0 && page(vm).measure.is_some();
+        let waits = !self.loose.is_empty() || !self.turns.is_empty() || pictures;
         if self.stage == Stage::Read && (!waits || late) {
             self.stage = Stage::Whole;
             reach(vm, "complete");

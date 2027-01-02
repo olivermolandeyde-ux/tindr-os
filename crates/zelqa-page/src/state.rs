@@ -168,6 +168,8 @@ pub struct Page {
     pub fulls: u32,
     /// The page as it was when it was laid out last, and what has been measured since.
     pub laid_at: u64,
+    /// The last version in which something in the document itself was changed.
+    pub stirred: u64,
     pub measured: BTreeMap<Id, Option<Place>>,
     pub measured_at: u64,
     /// The page has been laid out, so that what has no place is not seen.
@@ -187,6 +189,8 @@ pub struct Page {
     /// Pictures that have come, by the element they are of; and those to be fetched.
     pub images: BTreeMap<Id, Rc<Pix>>,
     pub wants: Vec<Id>,
+    /// How many pictures the page has to have before all of it is there.
+    pub held_by: i32,
     /// What it has said to other pages.
     pub letters: Vec<Letter>,
     /// What `blob:` addresses stand for.
@@ -257,6 +261,7 @@ impl Page {
             full_at: 0,
             fulls: 0,
             laid_at: 0,
+            stirred: 0,
             measured: BTreeMap::new(),
             measured_at: 0,
             laid: false,
@@ -270,6 +275,7 @@ impl Page {
             painted: false,
             images: BTreeMap::new(),
             wants: Vec::new(),
+            held_by: 0,
             letters: Vec::new(),
             blobs: BTreeMap::new(),
         }

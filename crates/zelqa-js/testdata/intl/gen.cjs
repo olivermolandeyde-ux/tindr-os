@@ -74,22 +74,28 @@ function gen(loc, ZONES) {
   // A day whose names tell apart as many of the ways of writing them as can be, at 09:05:03.
   let best = -1, pm = 2, pd = 7; for (let m = 0; m < 8; m++) for (let d = 1; d < 10; d++) { if (d === m + 1) continue; const w = new Date(day(m, d)).getUTCDay();
     const n = new Set('AaBbc'.split('').map(k => names[k][m])).size * 10 + new Set([...'EFegf'].map(k => names[k] && names[k][w])).size; if (n > best) { best = n; pm = m; pd = d; } }
+  // Which lists the names come from that are written now; a word that is in none of them is a fault here.
+  let here = { month: null, weekday: null }; const lost = v => { (out.bad ??= []).push(v); return v; };
+  const nameOf = (type, v, n) => { const all = type === 'month' ? 'AaBbcGIJKL' : 'EFegfOPQR', fits = k => names[k] && (n === undefined ? names[k].includes(v) : names[k][n] === v); return here[type] && fits(here[type]) ? here[type] : [...all].find(fits); };
   const probe = day(pm, pd), wd = new Date(probe).getUTCDay(), pds = String(pd), pms = String(pm + 1); const token = p => { const v = p.value;
     switch (p.type) { case 'day': return v === pds ? '{d}' : v === '0' + pds ? '{D}' : v;
-      case 'month': if (v === pms) return '{m}'; if (v === '0' + pms) return '{M}'; for (const k of 'AaBbc') if (names[k] && names[k][pm] === v) return `{${k}}`; return v;
-      case 'weekday': for (const k of 'EFegf') if (names[k] && names[k][wd] === v) return `{${k}}`; return v;
+      case 'month': if (v === pms) return '{m}'; if (v === '0' + pms) return '{M}'; { const k = nameOf('month', v, pm); return k ? `{${k}}` : /\p{L}/u.test(v) ? lost(v) : v; }
+      case 'weekday': { const k = nameOf('weekday', v, wd); return k ? `{${k}}` : lost(v); }
       case 'year': case 'relatedYear': return /^\d\d$/.test(v) ? '{Y}' : '{y}'; case 'hour': return v === '9' ? '{h}' : v === '09' ? '{H}' : v;
       case 'minute': return v === '5' ? '{j}' : '{i}'; case 'second': return v === '3' ? '{t}' : '{s}'; case 'dayPeriod': return '{p}'; case 'timeZoneName': return '{z}'; case 'era': return '{r}'; case 'fractionalSecond': return '{S}'; default: return v; } };
   // Which of the lists of names a way of writing takes them from: told by all twelve months.
   const lists = new Map(); const listOf = o => { const key = JSON.stringify(o); let k = lists.get(key); if (k) return k; const v = [...Array(12).keys()].map(m => get(fm(o, day(m, pd)), 'month')); const same = k => names[k] && names[k].every((n, i) => n === v[i]);
     k = [...'aAbBcGIJKL'].find(same); if (!k) { k = [...'GIJKL'].find(k => !names[k]); names[k] = v; } lists.set(key, k); return k; };
-  const dp = (o, t = probe) => { const p = fm(o, t), m = get(p, 'month'), k = m && !/^\d/.test(m) && t === probe ? listOf(o) : null; return p.map(x => x.type === 'month' && k ? `{${k}}` : token(x)).join(''); };
+  const weekLists = new Map(); const weekOf = o => { const key = JSON.stringify(o); let k = weekLists.get(key); if (k) return k; const v = [...Array(7).keys()].map(n => get(fm(o, day(pm, pd) + ((n - wd + 7) % 7) * 864e5), 'weekday')); const same = k => names[k] && names[k].every((n, i) => n === v[i]);
+    k = [...'EeFgfOPQR'].find(same); if (!k) { k = [...'OPQR'].find(k => !names[k]) ?? lost(v); names[k] = v; } weekLists.set(key, k); return k; };
+  const said = (o, p) => { const m = get(p, 'month'); here = { month: m && !/^\d/.test(m) ? listOf(o) : null, weekday: get(p, 'weekday') ? weekOf(o) : null }; };
+  const dp = (o, t = probe) => { const p = fm(o, t); said(o, p); return p.map(token).join(''); };
   const K = T.k = {}, W = { '-': null, s: 'short', l: 'long' }, Y = { '-': null, n: 'numeric', 2: '2-digit' }, M = { '-': null, n: 'numeric', 2: '2-digit', s: 'short', l: 'long' };
   const opt = (w, y, m, d) => { const o = {}; if (W[w]) o.weekday = W[w]; if (Y[y]) o.year = Y[y]; if (M[m]) o.month = M[m]; if (Y[d]) o.day = Y[d]; return o; };
   for (const w in W) for (const y in Y) for (const m in M) for (const d in Y) { const o = opt(w, y, m, d); if (!Object.keys(o).length) continue; K[w + y + m + d] = dp(o); }
   T.t = {}; for (const c of [0, 1]) for (const h of ['n', '2']) for (const x of ['', 'm', 'ms']) { const o = { hour: Y[h], hour12: !!c }; if (x) o.minute = 'numeric'; if (x === 'ms') o.second = 'numeric'; T.t[c + h + x] = dp(o); }
   T.t.ms = dp({ minute: 'numeric', second: 'numeric' }); T.t.m = dp({ minute: 'numeric' }); T.t.s = dp({ second: 'numeric' });
-  T.hz = dp({ hour: 'numeric', timeZoneName: 'short' }); T.gw = dp({ weekday: 'long', hour: 'numeric', minute: 'numeric' }).replace(dp({ hour: 'numeric', minute: 'numeric' }), '{T}');
+  T.hz = dp({ hour: 'numeric', timeZoneName: 'short' }); T.gw = dp({ weekday: 'long', hour: 'numeric', minute: 'numeric' }).replace(dp({ hour: 'numeric', minute: 'numeric' }), '{T}'); T.gh = dp({ weekday: 'long', hour: 'numeric' }).replace(dp({ hour: 'numeric' }), '{T}');
   for (const c of [0, 1]) for (const x of ['M', 'Ms']) { const v = dp({ hour: 'numeric', minute: '2-digit', ...(x === 'Ms' ? { second: '2-digit' } : {}), hour12: !!c }); if (v !== T.t[c + 'n' + x.toLowerCase()]) T.t[c + 'n' + x] = v; }
   T.tz = dp({ hour: 'numeric', minute: 'numeric', second: 'numeric', timeZoneName: 'short' }).replace(dp({ hour: 'numeric', minute: 'numeric', second: 'numeric' }), '{T}');
   T.dz = dp({ year: 'numeric', month: 'numeric', day: 'numeric', timeZoneName: 'short' }).replace(dp({ year: 'numeric', month: 'numeric', day: 'numeric' }), '{T}');
@@ -99,12 +105,12 @@ function gen(loc, ZONES) {
   const ST = ['full', 'long', 'medium', 'short']; T.ds = ST.map(s => dp({ dateStyle: s })); T.ts = ST.map(s => dp({ timeStyle: s }));
   T.gs = ST.map((s, n) => dp({ dateStyle: s, timeStyle: 'short' }).replace(T.ds[n], '{D}').replace(T.ts[3], '{T}'));
   const hm = dp({ hour: 'numeric', minute: 'numeric' }); T.gk = ['lnln', '-nln', '-nsn', '-nnn'].map(k => dp({ ...opt(...k), hour: 'numeric', minute: 'numeric' }).replace(K[k], '{D}').replace(hm, '{T}'));
-  T.r = {}; const rp = (o, a, b) => new Intl.DateTimeFormat(C, { ...utc, ...o }).formatRangeToParts(a, b);
-  const t2 = (parts, key) => { const a = Date.UTC(2019, 2, 7, 9, 5); let o = ''; for (const p of parts) { let t = token(p); if (p.source === 'endRange' && p.type !== 'literal') {
-      const other = { day: ['12', '12'], month: null, year: null }[p.type]; t = p.type === 'day' ? '{d}' : p.type === 'month' ? (/^\d+$/.test(p.value) ? (p.value.length > 1 ? '{M}' : '{m}') : [...'AaBbc'].map(k => names[k] && names[k].includes(p.value) ? `{${k}}` : '').find(x => x) || p.value) : p.type === 'year' ? (p.value.length === 2 ? '{Y}' : '{y}') : p.type === 'weekday' ? [...'EFegf'].map(k => names[k] && names[k].includes(p.value) ? `{${k}}` : '').find(x => x) || p.value : p.type === 'hour' ? '{h}' : p.type === 'minute' ? '{i}' : p.type === 'dayPeriod' ? '{p}' : t;
+  T.r = {}; const rp = (o, a, b) => { said(o, fm(o, a)); return new Intl.DateTimeFormat(C, { ...utc, ...o }).formatRangeToParts(a, b); };
+  const t2 = (parts, key) => { const a = Date.UTC(2019, 2, 7, 9, 5); let o = ''; for (const p of parts) { const named = p.type === 'month' || p.type === 'weekday', late = p.type !== 'literal' && (p.source === 'endRange' || p.type === 'month' && !/^\d/.test(p.value) && !nameOf('month', p.value, pm)); let t = late && named ? '' : token(p); if (late) {
+      const other = { day: ['12', '12'], month: null, year: null }[p.type]; t = p.type === 'day' ? '{d}' : p.type === 'month' ? (/^\d+$/.test(p.value) ? (p.value.length > 1 ? '{M}' : '{m}') : `{${nameOf('month', p.value) ?? lost(p.value)}}`) : p.type === 'year' ? (p.value.length === 2 ? '{Y}' : '{y}') : p.type === 'weekday' ? `{${nameOf('weekday', p.value) ?? lost(p.value)}}` : p.type === 'hour' ? '{h}' : p.type === 'minute' ? '{i}' : p.type === 'dayPeriod' ? '{p}' : t;
       t = t.replace('{', '{>'); } o += t; } return o; };
   const ends = { d: day(pm, 12), M: day(pm + 2, 12), y: day(pm + 2, 12, 2021) };
-  for (const key of ['-nnn', '--sn', '-nsn', '--ln', '-nln', 's-sn', 'snsn', 'l-ln', 'lnln', '--s-', '-ns-', '-nl-', '-n--', '--nn', '---n']) for (const d in ends) { const full = key === '-nnn' || 1; const r = t2(rp(opt(...key), probe, ends[d])); T.r[key + d] = r; }
+  for (const key of ['-nnn', '--sn', '-nsn', '--ln', '--l-', '-nln', 's-sn', 'snsn', 'l-ln', 'lnln', '--s-', '-ns-', '-nl-', '-n--', '--nn', '---n']) for (const d in ends) { const full = key === '-nnn' || 1; const r = t2(rp(opt(...key), probe, ends[d])); T.r[key + d] = r; }
   for (const c of [0, 1]) { const o = { hour: 'numeric', minute: 'numeric', hour12: !!c }; T.r['t' + c] = t2(rp(o, probe, probe + 36e5)); T.r['t' + c + 'p'] = t2(rp(o, probe, probe + 6 * 36e5)); }
   T.rs = (rp({ dateStyle: 'short', timeStyle: 'short' }, probe, ends.y).find(p => p.source === 'shared' && p.type === 'literal') || { value: ' – ' }).value;
   putNames();
@@ -152,6 +158,7 @@ function genNames(loc) { // what countries, languages and currencies are called
   const likely = await p.evaluate(ls => Object.fromEntries(ls.map(l => [l, new Intl.Locale(l).maximize().toString()])), [...new Set(LOCALES.concat('af am ar as az be bg bn bo br bs ca ceb ckb cs cy da de dz ee el en eo es et eu fa ff fi fil fo fr fy ga gd gl gsw gu ha haw he hi hr hu hy id ig is it ja jv ka kk kl km kn ko kok ku ky la lb ln lo lt lv mg mi mk ml mn mr ms mt my nb ne nl nn no nso ny om or pa pl ps pt qu rm ro ru rw sa sd se si sk sl sm sn so sq sr st su sv sw ta te tg th ti tk tn to tr tt ug uk ur uz ve vi wo xh yi yo yue zh zu'.split(' ')))]);
   const reps = Object.keys(all.en.z).filter(z => z !== 'g'); const zones = await p.evaluate(reps => { const n = (z, t, s, l = 'en') => new Intl.DateTimeFormat(l, { timeZone: z, timeZoneName: s }).formatToParts(t).find(x => x.type === 'timeZoneName').value; const sum = Date.UTC(2023, 6, 1), win = Date.UTC(2023, 0, 1);
     const sig = z => [n(z, win, 'long'), n(z, sum, 'long')].join('|'); const by = Object.fromEntries(reps.map(z => [sig(z), z])); const o = {}; for (const z of Intl.supportedValuesOf('timeZone')) o[z] = by[sig(z)] && by[sig(z)] !== z ? by[sig(z)] : by[sig(z)] ? 1 : 0; return o; }, reps);
+  const bad = Object.entries(all).filter(x => x[1].bad).map(x => x[0] + ': ' + [...new Set(x[1].bad)].join(', ')); if (bad.length) throw new Error('names of no list\n' + bad.join('\n'));
   let text = '', index = ''; const put = (k, v) => { const s = JSON.stringify(v); index += k + ' ' + Buffer.byteLength(s) + '\n'; text += s; };
   put('*', { cd: digits, nus, sup, zones, likely, all: LOCALES, up: Object.fromEntries(LOCALES.map(l => [l, parent(l)]).filter(x => x[1])) });
   for (const k in all) { const [l, n] = k.split('/'); let v = all[k]; const up = parent(l); if (up) v = less(v, all[up + (n ? '/n' : '')]); put(k, v); }

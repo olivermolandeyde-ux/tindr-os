@@ -692,6 +692,8 @@ impl Flow {
     fn is_closed(look: &Look) -> bool {
         look.cut
             || look.closed
+            || look.sealed
+            || look.contained
             || look.framed == Framed::Box
             || look.columned.any()
             || look.float.is_some()
@@ -783,7 +785,12 @@ impl Flow {
                     _ => avail,
                 }
             }
-            _ if room.fits || table || look.width == Len::MaxContent => {
+            // A button is as wide as what it says, also as a block.
+            _ if room.fits
+                || table
+                || look.width == Len::MaxContent
+                || look.control && look.width.is_auto() =>
+            {
                 let (least, most) = self.wants(b);
                 avail.min(most).max(least)
             }

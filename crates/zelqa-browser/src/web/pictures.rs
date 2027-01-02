@@ -297,6 +297,14 @@ fn sharp_enough(set: &str) -> Option<(f32, &str)> {
     best
 }
 
+/// How many pixels of the file go to one of the page, for a picture from a set that says so.
+pub fn sharpness(el: &Element, window: (f32, f32)) -> Option<f32> {
+    let set = el.attr("srcset")?;
+    let (sharp, address) = sharp_enough(set)?;
+    let taken = sharp != 1.0 && wide_enough(set, 1).is_none();
+    (taken && source(el, window) == Some(address)).then_some(sharp)
+}
+
 /// How wide a picture from a set by widths is, by its `sizes`: that, and not the pixels
 /// of the file that was taken, is its own width.
 pub fn said_wide(el: &Element, (wide, high): (f32, f32)) -> Option<f32> {

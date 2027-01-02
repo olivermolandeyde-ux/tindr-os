@@ -379,6 +379,8 @@ pub struct Look {
     /// How wide it is does not follow from what it holds, which may then measure
     /// itself by it.
     pub sealed: bool,
+    /// It keeps what is in it to itself by `contain` or `content-visibility`.
+    pub contained: bool,
     /// Above or below the line, for the small letters of notes and powers.
     pub raised: i32,
     /// How far over the line around it it stands itself, in pixels.
@@ -590,6 +592,7 @@ impl Look {
             faint: 1.0,
             holds: None,
             sealed: false,
+            contained: false,
             cut: false,
             clip: None,
             barless: false,
@@ -1092,7 +1095,11 @@ fn hints(el: &Element, look: &mut Look) {
             | "hr"
             | "object"
             | "embed"
-    ) {
+    ) || el.tag == "input"
+        && el
+            .attr("type")
+            .is_some_and(|t| t.eq_ignore_ascii_case("image"))
+    {
         if let Some(w) = pixels("width") {
             look.width = w;
         }
@@ -2241,6 +2248,11 @@ fn set(
                 .contains("size")
                 .then(|| Rc::from(look.holds.as_deref().unwrap_or("")));
         }
+        "contain" => {
+            let keeps = ["layout", "paint", "content", "strict"];
+            look.contained = value.split(' ').any(|w| keeps.contains(&w));
+        }
+        "content-visibility" => look.contained = value != "visible",
         "container-name" if value != "none" => look.holds = Some(Rc::from(value)),
         "container" => {
             let (named, kind) = value.split_once('/').unwrap_or((value, ""));
@@ -2265,15 +2277,21 @@ fn set(
         }
         "float" => {
             look.float = match value {
-                "left" | "inline-start" => Some(Side::Left),
-                "right" | "inline-end" => Some(Side::Right),
+                "left" => Some(Side::Left),
+                "right" => Some(Side::Right),
+                "inline-start" if parent.leftward => Some(Side::Right),
+                "inline-start" => Some(Side::Left),
+                "inline-end" if parent.leftward => Some(Side::Left),
+                "inline-end" => Some(Side::Right),
                 _ => None,
             };
         }
         "clear" => {
             look.clear = match value {
-                "left" | "inline-start" => [true, false],
-                "right" | "inline-end" => [false, true],
+                "left" => [true, false],
+                "right" => [false, true],
+                "inline-start" => [!parent.leftward, parent.leftward],
+                "inline-end" => [parent.leftward, !parent.leftward],
                 "both" => [true; 2],
                 _ => [false; 2],
             };

@@ -1,0 +1,36 @@
+<!doctype html><html><head><style id=a>.x{color:red;margin:1px 2px}
+/* } */ @media (min-width: 10px) { .y { color: blue } .z::before { content: "}" } }
+@keyframes k { 0% { top: 0px } 100% { top: 5px } } @font-face { font-family: F; src: url("f.woff2") }</style></head><body><p class=x>a</p><p class=y>b</p>
+<script>
+const out = (...a) => console.log(a.map(v => typeof v === 'string' ? v : JSON.stringify(v)).join(' | '));
+const fails = f => { try { return 'ok ' + f(); } catch (e) { return e.name; } };
+const col = s => getComputedStyle(document.querySelector(s)).color;
+const a = document.getElementById('a'), s = a.sheet;
+out(s.cssRules.length, document.styleSheets.length, s.ownerNode === a, s === document.styleSheets[0], s.disabled, a.disabled, s.type, s.href);
+for (const r of s.cssRules) out(r.constructor.name, r.cssText, r.type);
+out(s.cssRules[0].selectorText, s.cssRules[0].style.color, s.cssRules[1].conditionText, s.cssRules[1].media.mediaText, s.cssRules[1].cssRules.length);
+out(s.cssRules[1].cssRules[1].style.content, s.cssRules[2].name, s.cssRules[2].cssRules[0].keyText, s.cssRules[2].cssRules[1].style.top, s.cssRules[3].style.fontFamily);
+out(s.cssRules[1].cssRules[0].parentRule === s.cssRules[1], s.cssRules[0].parentStyleSheet === s, s.cssRules[0].parentRule);
+s.cssRules[0].style.color = 'green'; out(col('.x'), s.cssRules[0].cssText);
+s.cssRules[0].style.setProperty('color', 'lime', 'important'); out(col('.x'), s.cssRules[0].cssText);
+s.cssRules[0].style.removeProperty('color'); out(col('.x'), s.cssRules[0].cssText);
+s.cssRules[1].cssRules[0].style.color = 'rgb(1, 2, 3)'; out(col('.y'));
+s.cssRules[0].selectorText = '.y, .x'; s.cssRules[0].style.cssText = 'color: teal !important'; out(col('.x'), col('.y'), s.cssRules[0].selectorText);
+out(s.insertRule('p { color: navy !important }', s.cssRules.length), col('.x'), s.cssRules.length, s.insertRule('b { top: 0px }'), s.cssRules[0].cssText);
+s.deleteRule(0); s.deleteRule(s.cssRules.length - 1); out(s.cssRules.length, col('.x'));
+out(fails(() => s.insertRule('p{}', 99)), fails(() => s.insertRule('p')), fails(() => s.insertRule('')), fails(() => s.deleteRule(99)), fails(() => s.insertRule('p{} b{}')));
+const m = s.cssRules[1]; out(m.insertRule('.x { color: gold !important }', 0), m.cssRules.length, col('.x')); m.deleteRule(0); out(m.cssRules.length, col('.x'));
+a.disabled = true; out(col('.x'), s.disabled, a.disabled); a.disabled = false; out(col('.x'), s.disabled); s.disabled = true; out(col('.x')); s.disabled = false;
+a.media = 'print'; out(col('.x'), s.media.mediaText); a.media = 'screen'; out(col('.x'), s.media.mediaText); a.removeAttribute('media');
+s.insertRule('.x { color: pink !important }', s.cssRules.length); out(col('.x')); a.textContent = '.x { color: brown }'; out(col('.x'), a.sheet.cssRules.length, a.sheet === s);
+const c = new CSSStyleSheet(); c.replaceSync('.x { color: olive !important } @import "x.css"; .y { color: olive }');
+out(c.cssRules.length, document.adoptedStyleSheets.length, col('.x'), c.ownerNode, c.href);
+document.adoptedStyleSheets.push(c); out(document.adoptedStyleSheets.length, col('.x'), col('.y'), document.styleSheets.length);
+c.insertRule('.x { color: coral !important }', 2); out(col('.x')); c.cssRules[2].style.color = 'aqua'; out(col('.x')); c.cssRules[2].style.setProperty('color', 'aqua', 'important'); out(col('.x'));
+const d = new CSSStyleSheet({ media: 'print' }); d.replaceSync('.x { color: black !important }'); document.adoptedStyleSheets = [c, d]; out(col('.x'), d.media.mediaText); d.media.mediaText = 'all'; out(col('.x'));
+d.disabled = true; out(col('.x')); const e = new CSSStyleSheet({ disabled: true }); out(e.disabled);
+document.adoptedStyleSheets = []; out(col('.x'), document.adoptedStyleSheets.length); out(fails(() => { document.adoptedStyleSheets = [a.sheet]; }), fails(() => a.sheet.replaceSync('')));
+const h = document.createElement('div'); document.body.append(h); const r = h.attachShadow({ mode: 'open' }); r.innerHTML = '<i>x</i>'; r.adoptedStyleSheets = [c]; c.replaceSync('i { color: tan }'); out(getComputedStyle(r.querySelector('i')).color, r.adoptedStyleSheets[0] === c);
+const n = document.createElement('style'); out(n.sheet, n.disabled); n.append('.x { color: '); document.head.append(n); n.append('plum } .n { top: 1px; .in & { color: red } }'); out(col('.x'), n.sheet.cssRules.length, n.sheet.cssRules[1].cssRules.length, n.sheet.cssRules[1].style.top);
+n.sheet.cssRules[0].style = 'color: peru'; out(col('.x')); n.remove(); out(n.sheet, col('.x'), document.styleSheets.length);
+</script></body></html>

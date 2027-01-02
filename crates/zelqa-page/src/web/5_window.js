@@ -472,6 +472,7 @@
       ready = s === 'read' ? 'interactive' : s;
       document.dispatchEvent(new Event('readystatechange'));
     }
+    if (s === 'interactive') H.pictures(true);
     if (s === 'interactive') document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
     if (s !== 'complete') return;
     H.pictures();

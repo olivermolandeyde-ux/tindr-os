@@ -21,3 +21,8 @@ t(16, () => /(?<=(?:ab){80})c/.exec(long + 'c').index);
 t(17, () => /(?=(?:ab){80}(c))/.exec(long + 'c').index);
 t(18, () => /^(?:\d{1,3}\.){3}\d{1,3}$/.test('192.168.1.10'));
 t(19, () => /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test('min-side.eksempel.no'));
+// Large whole numbers go to the nearest there is, and a tie to the even one.
+for (const e of [53n, 64n, 100n, 127n, 900n]) for (const more of [0n, 1n, 2n ** (e - 53n), 2n ** (e - 53n) + 1n, 3n * 2n ** (e - 53n), 3n * 2n ** (e - 53n) - 1n, 3n * 2n ** (e - 53n) + 1n]) {
+  const v = 2n ** e + more;
+  console.log(String(e), Number(v), Number(-v), v > Number(v), v === BigInt(Number(v)));
+}
