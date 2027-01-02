@@ -76,3 +76,8 @@ qYZlo | 1 | 1
 0 | 0
 null | InvalidStateError | InvalidStateError
 0 | 0
+1a | a
+1b
+1c
+null
+2a | 2

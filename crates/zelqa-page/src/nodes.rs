@@ -8,6 +8,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use zelqa_browser::html::{self, COMMENT, OLD_WAYS, Of, parse_inside, parse_whole};
 use zelqa_browser::html5::read_xml;
@@ -1072,6 +1073,8 @@ fn set_attr(vm: &mut Vm, a: Args) -> Res {
 
 struct Seen<'v> {
     vm: &'v Vm,
+    /// The list that was asked of last, and what is taken in it.
+    taken: Cell<Option<(Id, Option<Id>)>>,
     scope: Option<u32>,
     page: &'v Page,
 }
@@ -1119,7 +1122,23 @@ impl Live for Seen<'_> {
         !children(self.vm, at).iter().any(real)
     }
     fn ticked(&self, at: u32) -> bool {
-        match node(self.vm, at).and_then(|n| n.on) {
+        let Some(n) = node(self.vm, at) else {
+            return false;
+        };
+        if &*n.tag == "option" {
+            // Of those of a list one is taken, also when nobody has said which.
+            let mut up = n.parent;
+            while let Some(around) = node(self.vm, up) {
+                if &*around.tag == "select" && around.attr("multiple").is_none() {
+                    return chosen_in(self, up) == Some(at);
+                }
+                up = match &*around.tag {
+                    "optgroup" => around.parent,
+                    _ => break,
+                };
+            }
+        }
+        match n.on {
             Some(on) => on,
             None => self.attr(at, "checked").is_some() || self.attr(at, "selected").is_some(),
         }
@@ -1147,30 +1166,7 @@ fn written_in(seen: &Seen<'_>, at: Id) -> String {
         return String::new();
     };
     if &*n.tag == "select" {
-        let mut options = Vec::new();
-        let mut next = onward(seen.vm, at, at);
-        while next != NONE {
-            if node(seen.vm, next).is_some_and(|n| &*n.tag == "option") {
-                options.push(next);
-            }
-            next = onward(seen.vm, at, next);
-        }
-        let taken = n
-            .value
-            .as_ref()
-            .and_then(|v| v.read().parse::<usize>().ok());
-        let has = |o: &&Id, name: &str| seen.attr(**o, name).is_some();
-        let many = n.attr("multiple").is_some();
-        let chosen = match taken {
-            _ if many => options.iter().find(|o| seen.ticked(**o)),
-            Some(taken) => options.get(taken),
-            None => options
-                .iter()
-                .rev()
-                .find(|o| has(o, "selected"))
-                .or_else(|| options.iter().find(|o| !has(o, "disabled"))),
-        };
-        return chosen.map_or_else(String::new, |&o| match seen.attr(o, "value") {
+        return chosen_in(seen, at).map_or_else(String::new, |o| match seen.attr(o, "value") {
             Some(v) => v.to_string(),
             None => said_in(seen.vm, o).trim().to_string(),
         });
@@ -1182,6 +1178,41 @@ fn written_in(seen: &Seen<'_>, at: Id) -> String {
     }
 }
 
+/// The option of a list that is taken, or the first of them.
+fn chosen_in(seen: &Seen<'_>, at: Id) -> Option<Id> {
+    if let Some((_, taken)) = seen.taken.get().filter(|t| t.0 == at) {
+        return taken;
+    }
+    let n = node(seen.vm, at)?;
+    let mut options = Vec::new();
+    let mut next = onward(seen.vm, at, at);
+    while next != NONE {
+        if node(seen.vm, next).is_some_and(|n| &*n.tag == "option") {
+            options.push(next);
+        }
+        next = onward(seen.vm, at, next);
+    }
+    // Less than nothing when a script has taken none.
+    let taken = n
+        .value
+        .as_ref()
+        .map(|v| v.read().parse().unwrap_or(usize::MAX));
+    let has = |o: &&Id, name: &str| seen.attr(**o, name).is_some();
+    let many = n.attr("multiple").is_some();
+    let chosen = match taken {
+        _ if many => options.iter().find(|o| seen.ticked(**o)),
+        Some(taken) => options.get(taken),
+        None => options
+            .iter()
+            .rev()
+            .find(|o| has(o, "selected"))
+            .or_else(|| options.iter().find(|o| !has(o, "disabled"))),
+    };
+    let chosen = chosen.copied();
+    seen.taken.set(Some((at, chosen)));
+    chosen
+}
+
 /// Asks something of the field `at` as it is now.
 pub fn as_field<T>(vm: &Vm, at: Id, ask: impl Fn(&faults::Held<'_>) -> T) -> Option<T> {
     let n = node(vm, at)?;
@@ -1189,6 +1220,7 @@ pub fn as_field<T>(vm: &Vm, at: Id, ask: impl Fn(&faults::Held<'_>) -> T) -> Opt
         return None;
     }
     let seen = Seen {
+        taken: Cell::new(None),
         vm,
         scope: None,
         page: page_of(vm),
@@ -1229,6 +1261,7 @@ fn find(vm: &mut Vm, a: Args, most: usize) -> Res<Vec<Value>> {
     let all = selectors(vm, &text)?;
     let scope = node(vm, top).filter(|n| n.kind == ELEMENT).map(|_| top);
     let seen = Seen {
+        taken: Cell::new(None),
         vm,
         scope,
         page: page_of(vm),
@@ -1260,6 +1293,7 @@ fn closest(vm: &mut Vm, a: Args, only: bool) -> Res<Id> {
     let text = string_arg(vm, a, 0)?;
     let all = selectors(vm, &text)?;
     let seen = Seen {
+        taken: Cell::new(None),
         vm,
         scope: Some(id),
         page: page_of(vm),

@@ -2355,6 +2355,12 @@ impl<'b> Inside<'b> {
 pub struct InsideOf<'b>(Inside<'b>);
 
 impl InsideOf<'_> {
+    /// Its first line is here, when that is known.
+    pub fn on_line(mut self, base: Option<i32>) -> Self {
+        self.0.base = base.or(self.0.base);
+        self
+    }
+
     /// So much of it, from the top, stands over it and not in it.
     pub fn after(mut self, above: (i32, i32)) -> Self {
         self.0.above = above;

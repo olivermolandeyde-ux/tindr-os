@@ -418,6 +418,8 @@ pub struct Look {
     pub closed: bool,
     /// Stands over a table.
     pub caption: bool,
+    /// It is a table that stands in a line.
+    pub lined_table: bool,
     /// The page is shown as in the old days.
     pub old: bool,
     /// It would have stood in a line, had it not been taken out of it.
@@ -599,6 +601,7 @@ impl Look {
             scrolls: [false; 2],
             closed: false,
             caption: false,
+            lined_table: false,
             old: false,
             was_inline: false,
             joins: false,
@@ -792,15 +795,16 @@ impl Look {
     }
 
     pub fn is_block(&self) -> bool {
-        !matches!(
-            self.display,
-            Display::Inline
-                | Display::InlineBlock
-                | Display::InlineFlex
-                | Display::InlineGrid
-                | Display::Contents
-                | Display::None
-        )
+        !self.lined_table
+            && !matches!(
+                self.display,
+                Display::Inline
+                    | Display::InlineBlock
+                    | Display::InlineFlex
+                    | Display::InlineGrid
+                    | Display::Contents
+                    | Display::None
+            )
     }
 
     pub fn is_free(&self) -> bool {
@@ -982,6 +986,7 @@ pub fn looked(
     if look.is_free() || look.float.is_some() || laid {
         look.was_inline = !look.is_block();
         look.display = as_block(look.display);
+        look.lined_table = false;
     }
     // Part of a line is no box that is moved or faded: its words are.
     if look.display == Display::Inline {
@@ -1063,6 +1068,9 @@ pub fn as_block(display: Display) -> Display {
         Display::Inline | Display::InlineBlock => Display::Block,
         Display::InlineFlex => Display::Flex,
         Display::InlineGrid => Display::Grid,
+        Display::Cell | Display::Row | Display::Group | Display::Column | Display::Columns => {
+            Display::Block
+        }
         other => other,
     }
 }
@@ -2217,6 +2225,7 @@ fn set(
             look.item = value.contains("list-item");
             look.closed = value == "flow-root";
             look.caption = value == "table-caption";
+            look.lined_table = value == "inline-table" || value == "inline table";
             look.stands = match value {
                 "table-header-group" => Stands::First,
                 "table-footer-group" => Stands::Last,
@@ -2232,7 +2241,7 @@ fn set(
                 "inline-flex" | "inline flex" => Display::InlineFlex,
                 "grid" | "block grid" => Display::Grid,
                 "inline-grid" => Display::InlineGrid,
-                "table" | "inline-table" => Display::Table,
+                "table" | "inline-table" | "block table" | "inline table" => Display::Table,
                 "table-row-group" | "table-header-group" | "table-footer-group" => Display::Group,
                 "table-row" => Display::Row,
                 "table-cell" => Display::Cell,

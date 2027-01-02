@@ -220,7 +220,7 @@ button { display: inline-block; box-sizing: border-box; padding: 1px 6px; border
   background: #efefef; color: #000; text-align: center; font-size: 13.333px; line-height: normal }
 details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside }
 details[open] > summary:first-of-type { list-style-type: disclosure-open }
-[hidden] { display: none }
+[hidden] { display: none } annotation, annotation-xml { display: none }
 input { border: 2px inset #767676 } textarea, select { border: 1px solid #767676 }
 input, textarea, select { display: inline-block; border-radius: 3px;
   background: #fff; color: #000; font-size: 13.333px; font-weight: normal; text-align: start; text-indent: 0;
@@ -593,6 +593,7 @@ impl Maker<'_> {
             return;
         }
         if look.display == Display::Inline {
+            kids = in_tables(&look, kids);
             // Blocks inside part of a line make a block of it.
             let holds = kids.iter().any(|k| k.is_block() && !k.is_aside());
             if holds {
@@ -1705,6 +1706,42 @@ fn child_of(look: &Look) -> Rc<Look> {
     Rc::new(look.child())
 }
 
+/// Cells and rows that stand in no table get one round them.
+fn in_tables(look: &Look, kids: Vec<Bx>) -> Vec<Bx> {
+    let is_part = |k: &Bx| {
+        let display = k.look.display;
+        matches!(display, Display::Cell | Display::Row | Display::Group) && !k.is_aside()
+    };
+    if !kids.iter().any(is_part) {
+        return kids;
+    }
+    let mut out = Vec::with_capacity(kids.len());
+    let mut kids = kids.into_iter().peekable();
+    while let Some(kid) = kids.next() {
+        if !is_part(&kid) {
+            out.push(kid);
+            continue;
+        }
+        let (mut parts, mut blank) = (Vec::from([kid]), None);
+        // What is only room between them is nothing.
+        while let Some(next) = kids.next_if(|k| is_part(k) || blank.is_none() && k.is_blank()) {
+            match is_part(&next) {
+                true => {
+                    blank = None;
+                    parts.push(next);
+                }
+                false => blank = Some(next),
+            }
+        }
+        let mut own = look.child();
+        own.display = Display::Table;
+        own.lined_table = look.display == Display::Inline;
+        out.push(finished(Rc::new(own), parts, None));
+        out.extend(blank);
+    }
+    out
+}
+
 /// A box with its children in order: where some are blocks, all are.
 #[inline(never)]
 fn finished(look: Rc<Look>, kids: Vec<Bx>, link: Option<usize>) -> Bx {
@@ -1712,9 +1749,14 @@ fn finished(look: Rc<Look>, kids: Vec<Bx>, link: Option<usize>) -> Bx {
         look.display,
         Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
     );
+    let row = matches!(look.display, Display::Table | Display::Group | Display::Row);
+    let kids = if row || outer {
+        kids
+    } else {
+        in_tables(&look, kids)
+    };
     let blocks = kids.iter().any(|k| k.is_block() && !k.is_aside());
     let mut out: Vec<Bx> = Vec::with_capacity(kids.len());
-    let row = matches!(look.display, Display::Table | Display::Group | Display::Row);
     if look.display != Display::Inline && (outer || blocks || row) {
         let plain = {
             let mut plain = look.child();
@@ -1759,6 +1801,7 @@ fn finished(look: Rc<Look>, kids: Vec<Bx>, link: Option<usize>) -> Bx {
             if !kid.look.is_block() {
                 let own = Rc::make_mut(&mut kid.look);
                 own.display = super::look::as_block(own.display);
+                own.lined_table = false;
             }
             // The margins inside one of them stay inside it.
             if outer && !kid.look.closed {

@@ -612,7 +612,7 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
         }
         let mut cells = Vec::with_capacity(row.cells.len());
         // Those that stand on one line, and how far that is down.
-        let (mut line, mut below) = (0, 0);
+        let (mut line, mut below) = (0, None);
         for (cell, at) in &row.cells {
             let end = (at + usize::from(cell.span.0)).min(count);
             // What is no cell goes across them all.
@@ -636,7 +636,8 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
                 let own = line_from(&frag);
                 line = line.max(own);
                 if last == n {
-                    below = below.max(frag.h - own);
+                    // Less than nothing, where its words stand under its foot.
+                    below = below.max(Some(frag.h - own));
                 }
             }
             if last == n {
@@ -649,7 +650,7 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
             }
             cells.push((frag, n, last));
         }
-        own.high = own.high.max(line + below);
+        own.high = own.high.max(line + below.unwrap_or(-line));
         if own.fallen {
             own.high = 0;
         }
@@ -848,5 +849,21 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     for kid in b.kids.iter().filter(|k| k.look.caption && k.look.below) {
         block(flow, kid, &mut low, &mut kids);
     }
-    InsideOf::new(kids, low.max(0), &free).after((above, low - under))
+    // It stands on the line of its first row, or on the foot of what is in that when no
+    // cell in it stands on one.
+    let first = rows.first().map(|row| {
+        let on_line = row.cells.iter().any(|c| stands_on_line(c.0));
+        let under = row
+            .cells
+            .iter()
+            .map(|c| super::flow::around(&c.0.look, w)[2]);
+        tops[0]
+            + match on_line {
+                true => lines[0],
+                false => highs[0] - under.min().unwrap_or(0),
+            }
+    });
+    InsideOf::new(kids, low.max(0), &free)
+        .after((above, low - under))
+        .on_line(first)
 }
