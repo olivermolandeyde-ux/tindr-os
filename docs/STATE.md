@@ -1,6 +1,7 @@
 STATUS: CONTINUE
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
+- **Nå (2. januar 2027, gren `claude/ui-grunnmur`):** nettleseren har egen JavaScript-motor, DOM, CSS, skrifter, skjemaer med kontroll, `Intl` og BigInt. Ekte sider (YouTube, NRK, VG, Finn, React, MDN, Bootstrap) ser ut som i Chromium. Fjerde ferske gransking ga 4/4/4; nesten alle funnene er rettet, og en femte pågår. **Neste:** funnene fra den, `srcdoc`-rammer, video og lyd, og fart i skriptmotoren. **Venter på Oliver:** prøve på HP-en og i VMware.
 - **Nå (27. desember, natt, gren `claude/ui-grunnmur`):** bilder og skjemaer i nettleseren er ferdige og godkjent (5/5), også nedtrekksliste for valg (5/5). **Neste:** JavaScript (Oliver ba om å få beskjed først, så han kan bytte til Opus), deretter én samlet prøve på HP-en. **Venter på Oliver:** Surfy (GitHub Actions stanses av betaling eller forbruksgrense, se `docs/NEEDS-OLIVER.md`).
 - **Nå (26. desember, natt, gren `claude/ui-grunnmur`):** CSS og sidenes egne skrifter er på plass i nettleseren (`docs/nett-plan.md` punkt 8 og 9). **Neste:** bilder og skjemaer, så Surfy på serveren, så skript, så én prøve på HP-en.
 - **Nå (26. desember, kveld, gren `claude/ui-grunnmur`):** Wi-Fi på HP-en (Intel BE201) er på nett, og nettleseren åpner ekte sider (wifi23, se `docs/wifi-plan.md`). **Neste:** CSS i nettleseren (Olivers funn); huske passordet over omstart; høyere fart, WPA3 og åpne nett; Intel 9560 (`8086:31dc`). Fersk vurdering av Bruker-siden og av Wi-Fi-siden med tilkobling gjenstår.

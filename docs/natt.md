@@ -275,3 +275,9 @@ kommandokøen, så vi kan snakke tilbake.
 - Ekte nettsider: NRK, Yr, Finn, React, Vue, MDN og Bootstrap ser ut som i Chromium. Dagbladet er lik
   til den venter på samtykke fra en adresse som er sperret her.
 - XML og adresser leses etter standarden. Seks feil som ekte sider viste, er rettet.
+- Skrifter som glir på alle akser, kniping mellom bokstaver, og ligaturer: ikonskrifter som Material Icons vises.
+- `Intl` for 104 språk og alle tidssoner, store heltall av enhver lengde, `<picture>` og skarpe bilder.
+- Fjerde vurdering: 4/4/4. Nesten alle 28 funnene er rettet: målinger i skript, `@import`, lag, felt som kontrolleres med en
+  boble som sier hva som mangler, skrift fra høyre til venstre, finske datoer, `load` som venter på bildene.
+- Kort med `subgrid`, som på Finn, er like Chromium. 256 oppsett med fasit ligger nå i repoet.
+- Fart: Finn bilsøk sto stille i 8–10 s, nå under 4 s. YouTube bruker 18 % mindre tid.
